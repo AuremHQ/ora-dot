@@ -1,0 +1,99 @@
+"""ORA dot server — FastAPI app.
+
+Binds loopback only (127.0.0.1) for the local slice. Serves the built
+React frontend from frontend/dist when it exists; otherwise a small
+placeholder page that says the frontend is not built yet.
+"""
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import browser, pairing
+from .access import DeviceAuthMiddleware
+from .api import (
+    audit_router, browser_router, chat_router, documents_router,
+    health_router, memory_router, notes_router, pairing_router,
+    setup_router, skills_router, tools_router,
+)
+from .config import settings
+from .database import Database
+from .models import OllamaAdapter
+from .skills import load_skills
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
+
+PLACEHOLDER = """<!doctype html><html><head><meta charset="utf-8"><title>ORA dot</title></head>
+<body style="font-family:sans-serif;max-width:640px;margin:60px auto">
+<h1>ORA dot</h1><p>Backend is running. The React frontend is not built yet —
+run <code>npm run build</code> in <code>frontend/</code>, then reload.</p>
+<p>API: <a href="/api/health">/api/health</a> · <a href="/api/audit">/api/audit</a></p>
+</body></html>"""
+
+
+def create_app() -> FastAPI:
+    db = Database(settings.db_path)
+    # Phase 5: if the owner already set a default model, use it —
+    # the owner's choice wins over the environment default.
+    owner = pairing.get_owner(db)
+    if owner is not None and owner.get("default_model"):
+        settings.model = owner["default_model"]
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        # Stop the isolated browser worker, if it was started.
+        browser.close_worker()
+
+    app = FastAPI(title="ORA dot", version="0.1.0", lifespan=lifespan)
+    app.state.db = db
+    app.state.settings = settings
+    app.state.adapter = OllamaAdapter(settings)
+    # A broken skill file fails startup loudly — it must not ship silently.
+    app.state.skills = load_skills()
+    # Phase 5: phones over the tunnel / LAN get nothing until paired.
+    app.add_middleware(DeviceAuthMiddleware)
+
+    app.include_router(health_router)
+    app.include_router(chat_router)
+    app.include_router(tools_router)
+    app.include_router(audit_router)
+    app.include_router(skills_router)
+    app.include_router(memory_router)
+    app.include_router(documents_router)
+    app.include_router(notes_router)
+    app.include_router(browser_router)
+    app.include_router(setup_router)
+    app.include_router(pairing_router)
+
+    if FRONTEND_DIST.is_dir():
+        app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")
+    else:
+
+        @app.get("/", response_class=HTMLResponse)
+        def _placeholder():
+            return PLACEHOLDER
+
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run(
+        "ora_dot.main:app",
+        host=settings.host,
+        port=settings.port,
+        reload=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

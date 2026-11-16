@@ -1,0 +1,166 @@
+"""Tests for Phase 6: the Windows installer.
+
+The installer is NSIS 3, built by installer/package.py (payload) +
+makensis (the .exe). What is checked here, on the VM:
+  - package.py stages exactly the app — backend, built frontend,
+    requirements, launcher — and nothing else (no user data, no venv,
+    no __pycache__, no secrets), with a manifest whose hashes match.
+  - package.py fails loudly when the built frontend is missing.
+  - The .nsi script contains every required install step and its
+    version matches the app version.
+  - The launcher does the first-run work (Ollama up, model pull,
+    server start, browser open).
+  - makensis compiles the .nsi into a real ORADotSetup.exe.
+The .exe itself cannot be *run* on this VM (it is a Windows program);
+running it on a Windows PC is documented in installer/BUILD.md.
+"""
+
+import hashlib
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+INSTALLER_DIR = REPO_ROOT / "installer"
+NSI = INSTALLER_DIR / "ora-dot.nsi"
+LAUNCHER = INSTALLER_DIR / "launch-ora-dot.bat"
+
+
+def _load_package_module():
+    spec = importlib.util.spec_from_file_location(
+        "ora_dot_installer_package", INSTALLER_DIR / "package.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _app_version():
+    text = (REPO_ROOT / "backend" / "ora_dot" / "__init__.py").read_text(
+        encoding="utf-8"
+    )
+    return re.search(r'__version__\s*=\s*"([^"]+)"', text).group(1)
+
+
+def test_package_stages_payload(tmp_path):
+    pkg = _load_package_module()
+    staging = tmp_path / "ora-dot"
+    manifest = pkg.package(staging)
+
+    assert manifest["name"] == "ORA dot"
+    assert manifest["version"] == _app_version()
+    # The app itself.
+    assert (staging / "backend" / "ora_dot" / "main.py").is_file()
+    assert (staging / "backend" / "ora_dot" / "skills").is_dir()
+    assert (staging / "frontend" / "dist" / "index.html").is_file()
+    assert (staging / "requirements.txt").is_file()
+    assert (staging / "launch-ora-dot.bat").is_file()
+    assert (staging / "manifest.json").is_file()
+    # Manifest hashes match the files on disk.
+    listed = {f["path"]: f for f in manifest["files"]}
+    assert len(listed) == len(manifest["files"])  # no duplicate paths
+    for rel, entry in listed.items():
+        data = (staging / rel).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+        assert len(data) == entry["bytes"]
+    assert manifest["total_bytes"] == sum(f["bytes"] for f in manifest["files"])
+    assert manifest["total_bytes"] > 0
+
+
+def test_package_excludes_state_and_secrets(tmp_path):
+    pkg = _load_package_module()
+    staging = tmp_path / "ora-dot"
+    pkg.package(staging)
+    staged = [p.relative_to(staging).as_posix() for p in staging.rglob("*")
+              if p.is_file()]
+    assert not any("__pycache__" in p for p in staged)
+    assert not any(p.startswith("data/") for p in staged)
+    assert not any(p.endswith(".sqlite3") for p in staged)
+    assert not any(p.endswith(".env") for p in staged)
+    assert not any(p.endswith((".pem", ".key")) for p in staged)
+    assert not any(".venv" in p for p in staged)
+    assert not any("node_modules" in p for p in staged)
+
+
+def test_package_fails_without_frontend(tmp_path):
+    pkg = _load_package_module()
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "backend" / "ora_dot").mkdir(parents=True)
+    (fake_repo / "backend" / "ora_dot" / "__init__.py").write_text(
+        '__version__ = "0.1.0"\n', encoding="utf-8"
+    )
+    (fake_repo / "frontend").mkdir()
+    # No frontend/dist/index.html — the packager must refuse.
+    pkg.REPO_ROOT = fake_repo
+    with pytest.raises(SystemExit, match="frontend/dist"):
+        pkg.package(tmp_path / "staging")
+
+
+def test_nsi_has_every_required_step():
+    text = NSI.read_text(encoding="utf-8")
+    # Version matches the app — one source of truth.
+    assert f'!define VERSION "{_app_version()}"' in text
+    # Python 3.12+ check + download fallback.
+    assert "sys.version_info >= (3, 12)" in text
+    assert "NSISdl::Download" in text
+    assert "python.org" in text
+    # Ollama check + download fallback.
+    assert "ollama --version" in text
+    assert "ollama.com" in text
+    # venv + dependencies + browser worker.
+    assert "-m venv" in text
+    assert "pip install" in text and "requirements.txt" in text
+    assert "playwright install chromium" in text
+    # Shortcuts, uninstaller, registry entry.
+    assert "CreateShortCut" in text
+    assert "$DESKTOP" in text and "$SMPROGRAMS" in text
+    assert "WriteUninstaller" in text
+    assert "CurrentVersion\\Uninstall" in text
+    # Per-user install, no admin.
+    assert "RequestExecutionLevel user" in text
+    assert "$LOCALAPPDATA" in text
+    # Uninstall asks before deleting user data.
+    assert "Also delete your ORA dot data" in text
+    # Ships the staged payload.
+    assert "staging/ora-dot" in text
+
+
+def test_launcher_has_first_run_steps():
+    text = LAUNCHER.read_text(encoding="utf-8")
+    assert "ollama serve" in text
+    assert "ollama pull qwen3:8b" in text
+    assert "ora_dot.main" in text
+    assert "127.0.0.1:8898" in text
+    assert "ORA_DOT_DATA_DIR" in text
+    assert "%LOCALAPPDATA%" in text
+    assert "venv\\Scripts\\python.exe" in text
+    # Data goes to the per-user app-data folder, never the repo.
+    assert "ORA dot\\data" in text
+
+
+def test_nsi_compiles_to_real_exe():
+    makensis = shutil.which("makensis")
+    if makensis is None:
+        pytest.skip("makensis not installed (sudo apt-get install nsis)")
+    pkg = _load_package_module()
+    pkg.package()  # stage the real payload at installer/staging/ora-dot
+    exe = INSTALLER_DIR / "ORADotSetup.exe"
+    if exe.exists():
+        exe.unlink()
+    result = subprocess.run(
+        [makensis, str(NSI)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert exe.is_file()
+    assert exe.stat().st_size > 100_000  # a real installer, not a stub
+    assert exe.read_bytes()[:2] == b"MZ"  # a Windows PE executable

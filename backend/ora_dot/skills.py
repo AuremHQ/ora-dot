@@ -1,0 +1,307 @@
+"""Skills — bounded declarative packages for ORA dot (Phase 2).
+
+A skill is a small JSON file in ``backend/ora_dot/skills/`` — data, not
+code. Each skill says:
+
+- ``name`` — the skill id (must match the file name).
+- ``description`` — one line, shown to the user.
+- ``keywords`` — words and phrases that route a request to this skill.
+- ``tools`` — the tools this skill may use (a subset of the tools the
+  app has: shell, files, memory, documents, notes, browser).
+- ``system_prompt`` — extra instructions for the model while this skill
+  is active.
+- ``output`` — the structured result the skill returns: a list of fields
+  (name, type, description). The model is asked to return its final
+  answer as one JSON object with exactly those fields.
+
+One skill per request. The agent picks the skill by keyword match
+(explicit ``skill`` in the request wins; anything unmatched falls back
+to ``general-assistant``). No approval cards — the audit log is the
+record of what the skill did, same as every other action.
+"""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+
+KNOWN_TOOLS = {
+    "shell", "read_file", "write_file", "list_dir",
+    # Phase 3: memory proposes, document store, notes.
+    "remember", "search_documents", "save_document",
+    "search_notes", "save_note",
+    # Phase 4: the isolated browser worker.
+    "browser_open", "browser_read", "browser_click", "browser_fill",
+    "browser_download", "browser_close",
+}
+FIELD_TYPES = {"string", "array", "number", "boolean"}
+FALLBACK_SKILL = "general-assistant"
+
+# The 15-skill starter pack, in order. Order is the tie-breaker when two
+# skills match the same number of keywords.
+STARTER_SKILLS = [
+    "general-assistant",
+    "code-explain",
+    "code-write",
+    "code-fix",
+    "code-review",
+    "test-author",
+    "document-summarize",
+    "document-draft",
+    "document-compare",
+    "research-public-web",
+    "workspace-plan",
+    "notes-organize",
+    "files-organize",
+    "spreadsheet-analyze",
+    "schedule-task",
+]
+
+
+class SkillError(ValueError):
+    """A skill file is missing something or says something wrong."""
+
+
+@dataclass
+class SkillField:
+    name: str
+    type: str
+    description: str
+
+
+@dataclass
+class Skill:
+    name: str
+    description: str
+    keywords: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    system_prompt: str = ""
+    output_fields: list[SkillField] = field(default_factory=list)
+
+    def public(self) -> dict:
+        """What the API shows for one skill (everything except internals)."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "tools": list(self.tools),
+            "output_fields": [
+                {"name": f.name, "type": f.type, "description": f.description}
+                for f in self.output_fields
+            ],
+        }
+
+
+def _require_str(data: dict, key: str, where: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise SkillError(f"{where}: '{key}' must be a non-empty string")
+    return value
+
+
+def _require_str_list(data: dict, key: str, where: str) -> list[str]:
+    value = data.get(key)
+    if not isinstance(value, list) or not all(
+        isinstance(v, str) and v.strip() for v in value
+    ):
+        raise SkillError(f"{where}: '{key}' must be a list of non-empty strings")
+    return value
+
+
+def parse_skill(data: dict, where: str) -> Skill:
+    """Validate one skill dict (from a JSON file) and build a Skill."""
+    name = _require_str(data, "name", where)
+    description = _require_str(data, "description", where)
+    keywords = _require_str_list(data, "keywords", where)
+    tools = _require_str_list(data, "tools", where)
+    if not tools:
+        raise SkillError(f"{where}: 'tools' must not be empty")
+    unknown = sorted(set(tools) - KNOWN_TOOLS)
+    if unknown:
+        raise SkillError(f"{where}: unknown tool(s): {', '.join(unknown)}")
+    system_prompt = _require_str(data, "system_prompt", where)
+
+    raw_fields = data.get("output_fields")
+    if not isinstance(raw_fields, list) or not raw_fields:
+        raise SkillError(f"{where}: 'output_fields' must be a non-empty list")
+    fields = []
+    seen = set()
+    for i, raw in enumerate(raw_fields):
+        if not isinstance(raw, dict):
+            raise SkillError(f"{where}: output_fields[{i}] must be an object")
+        fname = _require_str(raw, "name", f"{where} output_fields[{i}]")
+        ftype = _require_str(raw, "type", f"{where} output_fields[{i}]")
+        if ftype not in FIELD_TYPES:
+            raise SkillError(
+                f"{where}: output_fields[{i}] type must be one of "
+                f"{sorted(FIELD_TYPES)}, got '{ftype}'"
+            )
+        fdesc = _require_str(raw, "description", f"{where} output_fields[{i}]")
+        if fname in seen:
+            raise SkillError(f"{where}: duplicate output field '{fname}'")
+        seen.add(fname)
+        fields.append(SkillField(name=fname, type=ftype, description=fdesc))
+
+    return Skill(
+        name=name,
+        description=description,
+        keywords=keywords,
+        tools=tools,
+        system_prompt=system_prompt,
+        output_fields=fields,
+    )
+
+
+def load_skills(skills_dir: Path | str = SKILLS_DIR) -> dict[str, Skill]:
+    """Load every ``*.json`` skill in a directory. Raises SkillError on the
+    first bad file — a broken skill must not silently ship."""
+    directory = Path(skills_dir)
+    if not directory.is_dir():
+        raise SkillError(f"skills directory not found: {directory}")
+    skills: dict[str, Skill] = {}
+    for path in sorted(directory.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise SkillError(f"{path.name}: not valid JSON: {e}") from e
+        if not isinstance(data, dict):
+            raise SkillError(f"{path.name}: skill file must be a JSON object")
+        skill = parse_skill(data, path.name)
+        if skill.name != path.stem:
+            raise SkillError(
+                f"{path.name}: skill name '{skill.name}' must match file name '{path.stem}'"
+            )
+        if skill.name in skills:
+            raise SkillError(f"duplicate skill name: {skill.name}")
+        skills[skill.name] = skill
+    if not skills:
+        raise SkillError(f"no skills found in {directory}")
+    return skills
+
+
+def match_skill(
+    message: str, skills: dict[str, Skill], explicit: str | None = None
+) -> Skill:
+    """Pick one skill for a request.
+
+    An explicit skill name wins (unknown names fall back, never crash).
+    Otherwise the skill whose keywords match the message most wins;
+    ties go to the earlier skill in the starter-pack order. No match
+    at all falls back to general-assistant.
+    """
+    fallback = skills.get(FALLBACK_SKILL)
+    if explicit:
+        chosen = skills.get(explicit)
+        if chosen is not None:
+            return chosen
+    text = (message or "").lower()
+    best: Skill | None = None
+    best_score = 0
+    for name in STARTER_SKILLS:
+        skill = skills.get(name)
+        if skill is None:
+            continue
+        score = sum(1 for kw in skill.keywords if kw.lower() in text)
+        if score > best_score:
+            best, best_score = skill, score
+    if best is not None:
+        return best
+    if fallback is not None:
+        return fallback
+    # Last resort: first skill in starter order, or any skill at all.
+    for name in STARTER_SKILLS:
+        if name in skills:
+            return skills[name]
+    return next(iter(skills.values()))
+
+
+def structured_instruction(skill: Skill) -> str:
+    """The instruction that asks the model for this skill's structured
+    output — appended to the system prompt for the request."""
+    lines = [
+        "Return your final answer as ONE JSON object, and nothing else "
+        "outside it, with exactly these fields:",
+    ]
+    for f in skill.output_fields:
+        lines.append(f'- "{f.name}" ({f.type}): {f.description}')
+    lines.append(
+        "If a field does not apply, use an empty string or an empty list. "
+        "Do not add other fields."
+    )
+    return "\n".join(lines)
+
+
+def _type_ok(value, ftype: str) -> bool:
+    if ftype == "string":
+        return isinstance(value, str)
+    if ftype == "array":
+        return isinstance(value, list)
+    if ftype == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if ftype == "boolean":
+        return isinstance(value, bool)
+    return False
+
+
+def _find_json_object(text: str) -> str | None:
+    """Find the first {...} block in text, honouring nested braces and
+    quoted strings. Returns None when the braces never balance."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start : i + 1]
+    return None
+
+
+def parse_structured(reply: str, skill: Skill) -> dict | None:
+    """Parse the model's reply into the skill's structured output.
+
+    Accepts the whole reply as JSON, or one JSON object embedded in
+    prose. Returns None when the reply is not valid JSON for this
+    skill — the plain-text reply still stands, the turn does not fail.
+    """
+    text = (reply or "").strip()
+    if not text:
+        return None
+    candidate = None
+    try:
+        candidate = json.loads(text)
+    except (ValueError, TypeError):
+        raw = _find_json_object(text)
+        if raw is None:
+            return None
+        try:
+            candidate = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(candidate, dict):
+        return None
+    out: dict = {}
+    for f in skill.output_fields:
+        if f.name not in candidate:
+            return None
+        value = candidate[f.name]
+        if not _type_ok(value, f.type):
+            return None
+        out[f.name] = value
+    return out

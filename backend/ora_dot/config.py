@@ -1,0 +1,84 @@
+"""Settings for ORA dot. Everything is overridable by environment variable.
+
+Defaults are for the local machine: Ollama on localhost, model qwen3:8b
+(same as the harness), data in the repo's data/ dir on the VM.
+A real install points ORA_DOT_DATA_DIR at the app-data folder.
+"""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _default_data_dir() -> Path:
+    # <repo>/data by default; override with ORA_DOT_DATA_DIR.
+    # config.py is at <repo>/backend/ora_dot/config.py -> parents[2] is <repo>.
+    return Path(__file__).resolve().parents[2] / "data"
+
+
+@dataclass
+class Settings:
+    data_dir: Path = _default_data_dir()
+    ollama_url: str = "http://localhost:11434"
+    model: str = "qwen3:8b"
+    host: str = "127.0.0.1"
+    port: int = 8898
+    workdir: Path = Path.home()
+    max_tool_rounds: int = 5
+    chat_timeout_seconds: float = 300.0
+    tool_timeout_seconds: int = 60
+    # Phase 4: the isolated browser worker. Downloads land in
+    # <data_dir>/downloads; the worker's Chromium profile lives in
+    # <data_dir>/browser-profile. Both are derived, not configured.
+    browser_timeout_seconds: int = 60
+    # Phase 5: the public address the phone reaches the app at — a
+    # tunnel URL (like the harness mobile link) or a LAN address.
+    # Empty means "this machine only": the pairing QR then shows the
+    # loopback URL, which works for on-device testing but not for a
+    # real phone. Set ORA_DOT_PUBLIC_URL to the tunnel URL to pair a
+    # phone for real.
+    public_url: str = ""
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        s = cls()
+        if v := os.environ.get("ORA_DOT_DATA_DIR"):
+            s.data_dir = Path(v)
+        if v := os.environ.get("ORA_DOT_OLLAMA_URL"):
+            s.ollama_url = v.rstrip("/")
+        if v := os.environ.get("ORA_DOT_MODEL"):
+            s.model = v
+        if v := os.environ.get("ORA_DOT_HOST"):
+            s.host = v
+        if v := os.environ.get("ORA_DOT_PORT"):
+            s.port = int(v)
+        if v := os.environ.get("ORA_DOT_WORKDIR"):
+            s.workdir = Path(v)
+        if v := os.environ.get("ORA_DOT_BROWSER_TIMEOUT"):
+            s.browser_timeout_seconds = int(v)
+        if v := os.environ.get("ORA_DOT_PUBLIC_URL"):
+            s.public_url = v.rstrip("/")
+        return s
+
+    @property
+    def base_url(self) -> str:
+        """The address the pairing QR points at: the public URL when
+        one is configured, else this machine's loopback address."""
+        if self.public_url:
+            return self.public_url
+        return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "ora.sqlite3"
+
+    @property
+    def downloads_dir(self) -> Path:
+        return self.data_dir / "downloads"
+
+    @property
+    def browser_profile_dir(self) -> Path:
+        return self.data_dir / "browser-profile"
+
+
+settings = Settings.from_env()

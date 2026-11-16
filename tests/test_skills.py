@@ -1,0 +1,266 @@
+"""Tests for the Phase 2 skill system (no Ollama needed).
+
+Covers: the loader (all 15 starter skills, bad files rejected), the
+matcher (one skill per request, explicit override, fallback), structured
+output parsing (valid JSON, embedded JSON, bad JSON falls back plainly),
+the agent integration (skill tools restricted, structured returned,
+skill audited), and the API endpoints.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+
+from ora_dot import agent, audit, skills
+from ora_dot.config import Settings
+from ora_dot.database import Database
+
+EXPECTED_SKILLS = skills.STARTER_SKILLS
+
+
+def test_loader_loads_all_starter_skills():
+    registry = skills.load_skills()
+    assert sorted(registry) == sorted(EXPECTED_SKILLS)
+    assert len(registry) == 15
+    for name in EXPECTED_SKILLS:
+        skill = registry[name]
+        assert skill.description.strip()
+        assert skill.system_prompt.strip()
+        assert skill.tools, name
+        assert set(skill.tools) <= skills.KNOWN_TOOLS
+        assert skill.output_fields, name
+        field_names = [f.name for f in skill.output_fields]
+        assert len(field_names) == len(set(field_names)), name
+        assert all(f.type in skills.FIELD_TYPES for f in skill.output_fields)
+
+
+def test_loader_rejects_bad_skill_files(tmp_path):
+    def _write(name, data):
+        d = tmp_path / name
+        d.write_text(json.dumps(data) if not isinstance(data, str) else data)
+        return tmp_path
+
+    good = {
+        "name": "general-assistant",
+        "description": "ok",
+        "keywords": [],
+        "tools": ["shell"],
+        "system_prompt": "do it",
+        "output_fields": [{"name": "answer", "type": "string", "description": "x"}],
+    }
+
+    # Unknown tool.
+    bad = dict(good, tools=["fly_to_moon"])
+    with pytest.raises(skills.SkillError, match="unknown tool"):
+        skills.load_skills(_write("general-assistant.json", bad))
+
+    # Missing output fields.
+    bad = dict(good)
+    del bad["output_fields"]
+    with pytest.raises(skills.SkillError, match="output_fields"):
+        skills.load_skills(_write("general-assistant.json", bad))
+
+    # Bad field type.
+    bad = dict(good, output_fields=[
+        {"name": "answer", "type": "magic", "description": "x"}])
+    with pytest.raises(skills.SkillError, match="type must be"):
+        skills.load_skills(_write("general-assistant.json", bad))
+
+    # Name must match the file name.
+    bad = dict(good, name="something-else")
+    with pytest.raises(skills.SkillError, match="must match file name"):
+        skills.load_skills(_write("general-assistant.json", bad))
+
+    # Not JSON at all.
+    with pytest.raises(skills.SkillError, match="not valid JSON"):
+        skills.load_skills(_write("general-assistant.json", "{nope"))
+
+    # Empty directory.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(skills.SkillError, match="no skills found"):
+        skills.load_skills(empty)
+
+
+def test_matcher_routes_by_keywords():
+    registry = skills.load_skills()
+    cases = [
+        ("explain this code to me", "code-explain"),
+        ("write a function that adds two numbers", "code-write"),
+        ("this code is broken, it crashes on line 4", "code-fix"),
+        ("review my code and tell me what is wrong", "code-review"),
+        ("write a test for the login function", "test-author"),
+        ("summarize this document for me", "document-summarize"),
+        ("draft a letter to my landlord", "document-draft"),
+        ("compare these two documents", "document-compare"),
+        ("research the latest news about electric cars", "research-public-web"),
+        ("make a plan for this project", "workspace-plan"),
+        ("organize my notes", "notes-organize"),
+        ("organize the files in my downloads folder", "files-organize"),
+        ("analyze this csv file and give me totals", "spreadsheet-analyze"),
+        ("remind me every day at 9am to call mom", "schedule-task"),
+    ]
+    for message, expected in cases:
+        assert skills.match_skill(message, registry).name == expected, message
+
+
+def test_matcher_fallback_and_explicit_override():
+    registry = skills.load_skills()
+    # Nothing matches — general assistant.
+    assert skills.match_skill("hello there", registry).name == "general-assistant"
+    assert skills.match_skill("", registry).name == "general-assistant"
+    # Explicit skill wins over keywords.
+    s = skills.match_skill("explain this code", registry, explicit="code-write")
+    assert s.name == "code-write"
+    # Unknown explicit name falls back to matching, not a crash.
+    s = skills.match_skill("explain this code", registry, explicit="no-such-skill")
+    assert s.name == "code-explain"
+
+
+def test_parse_structured():
+    registry = skills.load_skills()
+    skill = registry["code-explain"]
+
+    good = json.dumps({
+        "summary": "It adds two numbers.",
+        "key_points": ["uses a loop"],
+        "files_read": ["a.py"],
+    })
+    assert skills.parse_structured(good, skill) == {
+        "summary": "It adds two numbers.",
+        "key_points": ["uses a loop"],
+        "files_read": ["a.py"],
+    }
+
+    # JSON embedded in prose is extracted.
+    assert skills.parse_structured(f"Here it is:\n{good}\nHope that helps.", skill) == {
+        "summary": "It adds two numbers.",
+        "key_points": ["uses a loop"],
+        "files_read": ["a.py"],
+    }
+
+    # Extra fields are dropped, not an error.
+    extra = json.dumps({
+        "summary": "s", "key_points": [], "files_read": [], "surprise": 1,
+    })
+    assert skills.parse_structured(extra, skill) == {
+        "summary": "s", "key_points": [], "files_read": [],
+    }
+
+    # Missing field, wrong type, not JSON, empty — all fall back to None.
+    assert skills.parse_structured(
+        json.dumps({"summary": "s", "key_points": []}), skill) is None
+    assert skills.parse_structured(
+        json.dumps({"summary": "s", "key_points": "not a list",
+                    "files_read": []}), skill) is None
+    assert skills.parse_structured("just plain words", skill) is None
+    assert skills.parse_structured("", skill) is None
+    assert skills.parse_structured('{"summary": "unclosed', skill) is None
+
+
+class _JsonAdapter:
+    """Fake model that returns one JSON reply, after checking the tools
+    it was offered are exactly the skill's tools."""
+
+    def __init__(self, reply_json: dict, expected_tools: set[str]):
+        self.reply_json = reply_json
+        self.expected_tools = expected_tools
+        self.seen_tools: set[str] | None = None
+
+    def chat(self, messages, tools=None, model=None):
+        self.seen_tools = {t["function"]["name"] for t in (tools or [])}
+        assert self.seen_tools == self.expected_tools, self.seen_tools
+        return {"role": "assistant", "content": json.dumps(self.reply_json)}
+
+
+def test_agent_uses_skill_restricts_tools_returns_structured(tmp_path):
+    db = Database(tmp_path / "test.sqlite3")
+    settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    registry = skills.load_skills()
+    adapter = _JsonAdapter(
+        {"summary": "It prints hello.", "key_points": [], "files_read": ["x.py"]},
+        expected_tools={"read_file", "list_dir"},
+    )
+    result = agent.run_chat(
+        db, settings, adapter, "explain this code", skill_registry=registry)
+    assert result["skill"] == "code-explain"
+    assert result["structured"] == {
+        "summary": "It prints hello.", "key_points": [], "files_read": ["x.py"]}
+    assert adapter.seen_tools == {"read_file", "list_dir"}
+    kinds = [(e["kind"], e["action"]) for e in audit.list_events(db, limit=10)]
+    assert ("skill", "code-explain") in kinds
+
+
+def test_agent_plain_text_reply_still_works(tmp_path):
+    db = Database(tmp_path / "test.sqlite3")
+    settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    registry = skills.load_skills()
+
+    class PlainAdapter:
+        def chat(self, messages, tools=None, model=None):
+            return {"role": "assistant", "content": "Hello in plain words."}
+
+    result = agent.run_chat(
+        db, settings, PlainAdapter(), "summarize this document",
+        skill_registry=registry)
+    assert result["skill"] == "document-summarize"
+    assert result["structured"] is None
+    assert result["reply"] == "Hello in plain words."
+
+
+def test_agent_explicit_skill_wins(tmp_path):
+    db = Database(tmp_path / "test.sqlite3")
+    settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    registry = skills.load_skills()
+
+    class PlainAdapter:
+        def chat(self, messages, tools=None, model=None):
+            return {"role": "assistant", "content": "ok"}
+
+    result = agent.run_chat(
+        db, settings, PlainAdapter(), "explain this code",
+        skill_name="code-fix", skill_registry=registry)
+    assert result["skill"] == "code-fix"
+
+
+def test_api_skills_endpoints(tmp_path):
+    from fastapi.testclient import TestClient
+    from ora_dot.main import create_app
+
+    app = create_app()
+    app.state.db = Database(tmp_path / "test.sqlite3")
+    app.state.settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    app.state.skills = skills.load_skills()
+
+    class PlainAdapter:
+        def chat(self, messages, tools=None, model=None):
+            return {"role": "assistant", "content": json.dumps({
+                "summary": "s", "key_points": [], "files_read": []})}
+
+    app.state.adapter = PlainAdapter()
+    client = TestClient(app)
+
+    r = client.get("/api/skills")
+    assert r.status_code == 200
+    names = [s["name"] for s in r.json()["skills"]]
+    assert names == EXPECTED_SKILLS
+
+    r = client.get("/api/skills/code-fix")
+    assert r.status_code == 200
+    assert r.json()["name"] == "code-fix"
+    assert "shell" in r.json()["tools"]
+
+    r = client.get("/api/skills/no-such-skill")
+    assert r.json()["error"].startswith("unknown skill")
+
+    r = client.post("/api/chat", json={
+        "message": "explain this code", "skill": "code-explain"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["skill"] == "code-explain"
+    assert body["structured"] == {
+        "summary": "s", "key_points": [], "files_read": []}

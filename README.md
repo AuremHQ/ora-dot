@@ -1,0 +1,283 @@
+# ORA dot — local core (Phase 1)
+
+ORA dot is an AI workspace that lives on the user's own computer. You talk
+to it in plain words and it does the work — chat, documents, coding,
+research, files, and actions — on open-source models (Ollama first).
+
+**Teji's decision (Nov 15, 2026): the app works the same as Muse — full
+access, it does anything on its own.** The one guardrail that stays is the
+audit log: every action is written down, so the user can always see what
+it did. The self-improvement loop stays gated (Loop C style). See `SPEC.md`.
+
+## Run it
+
+```bash
+# 1. Ollama must be running, with a model pulled (default: qwen3:8b)
+ollama serve
+ollama pull qwen3:8b
+
+# 2. Backend (port 8898, loopback only) — run from the repo root
+cd ora-dot
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+ORA_DOT_MODEL=qwen3:8b PYTHONPATH=backend .venv/bin/python -m ora_dot.main
+
+# 3. Frontend (built once, served by the backend)
+cd frontend
+npm install
+npm run build
+```
+
+Then open http://127.0.0.1:8898 — chat on the left, audit log on the right.
+
+## Settings (environment)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ORA_DOT_MODEL` | `qwen3:8b` | Ollama model for chat |
+| `ORA_DOT_OLLAMA_URL` | `http://localhost:11434` | Ollama server |
+| `ORA_DOT_DATA_DIR` | `<repo>/data` | SQLite database folder |
+| `ORA_DOT_WORKDIR` | `$HOME` | Base folder for relative file/shell paths |
+| `ORA_DOT_PORT` | `8898` | Backend port (loopback only) |
+| `ORA_DOT_BROWSER_TIMEOUT` | `60` | Seconds to wait for one browser action |
+| `ORA_DOT_PUBLIC_URL` | *(empty)* | The address the phone reaches the app at — a tunnel URL (like the harness mobile link) or a LAN address. Empty means the pairing QR shows the loopback URL, which works for on-device testing but not for a real phone. |
+
+## API
+
+- `GET /api/health` — status, model, Ollama reachable, audit count
+- `GET /api/models` — local Ollama models
+- `POST /api/chat` — `{message, conversation_id?}` → `{reply, conversation_id, actions}`
+- `POST /api/tools/run` — `{tool, args}` → run one tool directly (audited)
+- `GET /api/audit?limit=` — audit log, newest first
+- `GET /api/conversations/{id}` — one conversation with messages
+- `GET /api/browser/status` — is the browser worker running, what page is open
+- `POST /api/browser/close` — stop the browser worker
+
+Tools the model can call: `shell`, `read_file`, `write_file`, `list_dir`,
+`remember`, `search_documents`, `save_document`, `search_notes`,
+`save_note`, `browser_open`, `browser_read`, `browser_click`,
+`browser_fill`, `browser_download`, `browser_close` — fifteen in total.
+Every call is written to the audit log.
+
+## Skills (Phase 2)
+
+One skill per request. The app picks the skill from your words (or you
+pick one in the chat box — "Auto" lets it choose). Each skill is a small
+JSON file in `backend/ora_dot/skills/` — a description, the words that
+route to it, the tools it may use, and the structured result it returns.
+The model is asked to answer as one JSON object with exactly those
+fields; when it cannot, the plain-text answer still stands.
+
+The 15-skill starter pack: general-assistant, code-explain, code-write,
+code-fix, code-review, test-author, document-summarize, document-draft,
+document-compare, research-public-web, workspace-plan, notes-organize,
+files-organize, spreadsheet-analyze, schedule-task.
+
+New endpoints:
+
+- `GET /api/skills` — the skill list (name, description, tools)
+- `GET /api/skills/{name}` — one skill, with its output fields
+- `POST /api/chat` — now accepts an optional `skill` and returns
+  `{reply, conversation_id, actions, skill, structured}`
+
+Every chat turn writes a `skill` event to the audit log. There are no
+approval cards — Teji's full-access decision removed the approval gate;
+the audit log is the record instead.
+
+## Browser worker (Phase 4)
+
+The app does not drive a browser directly. It talks to an isolated
+worker — a separate process running Playwright/Chromium with its own
+profile in `<data_dir>/browser-profile`. The worker starts on the
+first browser tool call and stops when the app shuts down (or on
+`POST /api/browser/close`). Every page opened and every action taken
+is its own `browser` audit event, on top of the `tool` event; page
+text and filled-in values are never written to the audit log.
+
+New tools the model can call: `browser_open` (fetch a page, returns
+title + text), `browser_read` (read the open page), `browser_click`
+(CSS selector), `browser_fill` (form field), `browser_download`
+(saves a file into `<data_dir>/downloads`), `browser_close`.
+
+Bounds — the worker enforces them where the page is visible:
+- Public http(s) URLs only. No `file://`, no `javascript:`, no
+  localhost / private-network addresses.
+- A login or one-time-code field is NOT filled unless
+  `allow_credentials` is true — only when the user explicitly asked
+  for a login to be entered.
+- Purchase and checkout controls are NOT clicked — no purchases
+  through the browser in Phase 4.
+- Downloads land only in `<data_dir>/downloads`, under a sanitised
+  file name.
+
+The `research-public-web` skill now uses the browser tools, so web
+research actually fetches pages and answers with sources (page URLs)
+instead of answering from the model's memory. `general-assistant`
+also has `browser_open` / `browser_read` (read-only web).
+
+Proxy: the worker reads the machine's `https_proxy` / `http_proxy`
+settings, like curl does. On a normal PC there is no proxy, so it
+connects directly. `ORA_DOT_BROWSER_IGNORE_HTTPS_ERRORS=1` is an
+opt-in for machines behind a TLS-intercepting proxy whose CA the
+browser does not trust; verification stays strict by default.
+
+## Memory, documents, notes (Phase 3)
+
+**Memory — user-approved, local only.** The user adds a memory item
+directly (approved) or approves what the model proposes. The model
+can only propose, through the `remember` tool — proposed items are
+invisible to the model until the user approves them. The user can see
+and delete every item in the Memory tab. Kinds: preference, fact,
+instruction, project. Approved memory is added to every chat turn's
+system prompt. Nothing leaves the machine.
+
+**Documents — the document store.** Managed documents are created in
+the app and live in `<data_dir>/documents/<id>.md` (deleted with the
+row). Registered documents point at an existing file anywhere on the
+machine — the app reads them but never deletes them. The document
+skills use `search_documents` (title, path, and content search) and
+`save_document` to work with the store.
+
+**Notes — notes and project knowledge.** Title, body, tags. The
+notes-organize and workspace-plan skills read them with
+`search_notes` and write them with `save_note`; the user edits them
+in the Notes tab.
+
+New endpoints:
+
+- `GET /api/memory?status=` — list memory (all, approved, or proposed)
+- `POST /api/memory` — add memory (`{key, kind, content, approved}`)
+- `POST /api/memory/{id}/approve` — approve a proposed item
+- `DELETE /api/memory/{id}` — delete a memory item
+- `GET /api/documents?q=` — list or search documents
+- `POST /api/documents` — create a managed document (`{title, content}`)
+  or register a file (`{title, path}`)
+- `GET /api/documents/{id}`, `PUT /api/documents/{id}`,
+  `DELETE /api/documents/{id}`
+- `GET /api/notes?q=` — list or search notes
+- `POST /api/notes`, `GET /api/notes/{id}`, `PUT /api/notes/{id}`,
+  `DELETE /api/notes/{id}`
+
+Every write through these endpoints is an audit event. New tools the
+model can call: `remember`, `search_documents`, `save_document`,
+`search_notes`, `save_note` — nine tools in total, all audited.
+
+## Owner setup + device pairing (Phase 5)
+
+**First launch:** the app asks who the owner is (name + default
+model) before anything else. The owner row lives in the local SQLite
+database and is never sent anywhere. Owner setup is refused over the
+tunnel or the local network — only the desktop on this machine may
+claim ownership. The owner's default model is used at startup and
+takes effect at once when changed (no restart).
+
+**Pairing your phone:** pairing is OFF by default. Turn it on in the
+Devices tab, make a pairing code, and show the QR to your phone. The
+phone scans it, opens the pairing page, claims the code with a device
+name, and gets the same app — chat, tools, memory, documents. The
+phone needs only a browser; the model never runs on the phone. A code
+works once and expires in 10 minutes. Revoking a device in the
+Devices tab cuts its access off at once. Every action the phone takes
+is audited as `device:<name>`, so you can see in the audit log that
+the phone did it.
+
+For the phone to reach the app, set `ORA_DOT_PUBLIC_URL` to the
+tunnel URL (the same way the harness mobile link works — one-time
+sign-in first, then the link works while the PC stays on with the
+server running). Without it, the QR shows the loopback URL, which is
+only good for testing on the machine itself.
+
+New endpoints:
+
+- `GET /api/setup/status` — is the owner set up, and who is it
+- `POST /api/setup/owner` — set up the owner (`{name, default_model}`)
+- `PUT /api/setup/owner` — change the owner name / default model
+- `GET /api/pairing/status` — is pairing on, is a code live
+- `POST /api/pairing/enable` — turn pairing on or off (`{enabled}`)
+- `POST /api/pairing/code` — make a one-time code (returns the code
+  and the pairing URL for the QR; the plain code is never logged)
+- `POST /api/pairing/claim` — the phone trades the code for a device
+  token (`{code, device_name}`; sets the `od_device` cookie too)
+- `GET /api/pairing/devices` — the paired-device list
+- `POST /api/pairing/devices/{id}/revoke` — revoke a device
+- `GET /pair` — the pairing page the phone opens from the QR
+
+The phone proves itself with its device token — the `X-Ora-Dot-Token`
+header, an `Authorization: Bearer` header, or the `od_device`
+cookie. A phone without a token gets `401` on every `/api/` path
+and the pairing page on every other path. The desktop needs no
+token and works exactly as before.
+
+**Honest limit:** the gate tells the desktop from the phone by the
+Host header (the desktop opens `127.0.0.1`, the phone comes in on
+the tunnel hostname). The Host header is not a secret — a client
+that already has the tunnel URL can forge it and walk past the gate.
+The gate stops a phone that opens the link without pairing; it is
+not a defence against a forged header. Full token auth for every
+request, desktop included, is a later step if Teji wants it.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest tests/test_audit.py tests/test_tools.py tests/test_agent.py tests/test_skills.py tests/test_memory_docs.py tests/test_browser.py tests/test_pairing.py tests/test_installer.py -q
+```
+
+Live browser tests (real Chromium worker — not run by default):
+
+```bash
+ORA_DOT_BROWSER_SMOKE=1 .venv/bin/python -m pytest tests/test_browser_live.py -q
+```
+
+Smoke test against a real Ollama server (needs a model pulled):
+
+```bash
+# On a weak machine use the smallest model; on the VM the harness test
+# suite also runs a FakeOllama stub on port 11434, so use port 11435:
+OLLAMA_HOST=127.0.0.1:11435 ollama serve &
+ollama pull qwen2.5:0.5b   # needs OLLAMA_HOST set to 11435 too, or use the default port when free
+ORA_DOT_SMOKE=1 ORA_DOT_MODEL=qwen2.5:0.5b ORA_DOT_OLLAMA_URL=http://localhost:11435 \
+  .venv/bin/python -m pytest tests/test_smoke.py -s
+```
+
+Default model stays `qwen3:8b` (same as the harness) — the 0.5b model is
+only for the VM smoke test, where RAM is tight.
+
+## Windows installer (Phase 6)
+
+A real Windows installer: `installer/ORADotSetup.exe` (NSIS 3, built
+on the VM with `makensis` — see `installer/BUILD.md`).
+
+Double-click it on a Windows PC. It installs per-user, no admin,
+into `%LOCALAPPDATA%\ORA dot`. It checks for Python 3.12+ and
+Ollama and installs whichever is missing, creates a Python venv,
+installs the dependencies, installs Chromium for the browser worker,
+and puts shortcuts on the Desktop and Start Menu.
+
+First launch (desktop shortcut): the launcher starts Ollama, pulls
+the default model `qwen3:8b` (~5 GB, once only), starts the server
+on `http://127.0.0.1:8898`, and opens the browser. The first run
+shows the owner setup screen. Uninstall from Settings → Apps — it
+asks before deleting your data (chats, memory, documents, notes).
+
+Build it again:
+
+```bash
+./installer/build-installer.sh   # VM: needs makensis (sudo apt-get install nsis)
+```
+
+Or on Windows: `.\installer\build-installer.ps1` (needs Python 3.12+
+on PATH; downloads portable NSIS if needed).
+
+**Honest limit:** the `.exe` was verified on the VM past compiling
+(`file` says PE32 / Nullsoft Installer; 7z lists and extracts all
+38 payload files from it, manifest hashes 38/38 clean) — but it has
+not been *run* on a Windows PC yet. That install run is still owed.
+
+## What is NOT here yet
+
+- No repo / push / deploy (needs Teji's go).
+- No OpenDots code — license still undecided; everything is from scratch.
+- No real-phone QR test yet — the pairing flow was verified with curl
+  simulating the phone, not by scanning the QR on a real phone.
+- No full token auth for every request (see the honest limit above).
+- No real install run of `ORADotSetup.exe` on a Windows PC yet.

@@ -1,0 +1,539 @@
+"""API routers for ORA dot (Phase 1 slice + Phase 3 memory/documents/notes
++ Phase 5 owner setup / device pairing)."""
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
+
+from .. import access, agent, audit, browser, documents, memory, notes, pairing, skills, tools
+from ..config import Settings
+from ..database import Database
+from ..models import OllamaAdapter
+
+
+def _db(request: Request) -> Database:
+    return request.app.state.db
+
+
+def _settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def _adapter(request: Request) -> OllamaAdapter:
+    return request.app.state.adapter
+
+
+health_router = APIRouter()
+
+
+@health_router.get("/api/health")
+def health(request: Request):
+    adapter = _adapter(request)
+    return {
+        "status": "ok",
+        "app": "ora-dot",
+        "model": _settings(request).model,
+        "ollama_available": adapter.is_available(),
+        "ollama_url": _settings(request).ollama_url,
+        "audit_events": audit.count_events(_db(request)),
+    }
+
+
+@health_router.get("/api/models")
+def models(request: Request):
+    adapter = _adapter(request)
+    try:
+        return {"models": adapter.list_models()}
+    except Exception as e:  # noqa: BLE001 — Ollama down is a normal state
+        return {"models": [], "error": str(e)}
+
+
+class ChatRequest(BaseModel):
+    message: str
+    conversation_id: str | None = None
+    skill: str | None = None
+
+
+chat_router = APIRouter()
+
+
+@chat_router.post("/api/chat")
+def chat(body: ChatRequest, request: Request):
+    return agent.run_chat(
+        _db(request), _settings(request), _adapter(request),
+        body.message, body.conversation_id,
+        skill_name=body.skill,
+        skill_registry=request.app.state.skills,
+        actor=access.request_actor(request),
+    )
+
+
+@chat_router.get("/api/conversations/{conversation_id}")
+def get_conversation(conversation_id: str, request: Request):
+    db = _db(request)
+    row = db.query_one(
+        "SELECT id, title, created_at FROM conversations WHERE id = ?",
+        (conversation_id,),
+    )
+    if row is None:
+        return {"error": "conversation not found"}
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "messages": agent.get_history(db, conversation_id),
+    }
+
+
+class ToolRequest(BaseModel):
+    tool: str
+    args: dict = {}
+
+
+tools_router = APIRouter()
+
+
+@tools_router.post("/api/tools/run")
+def run_tool_endpoint(body: ToolRequest, request: Request):
+    return tools.run_tool(
+        _db(request), _settings(request), body.tool, body.args,
+        actor=access.request_actor(request),
+    )
+
+
+audit_router = APIRouter()
+
+
+@audit_router.get("/api/audit")
+def get_audit(limit: int = 100, offset: int = 0, request: Request = None):
+    db = _db(request)
+    return {"events": audit.list_events(db, limit=limit, offset=offset),
+            "total": audit.count_events(db)}
+
+
+skills_router = APIRouter()
+
+
+@skills_router.get("/api/skills")
+def list_skills(request: Request):
+    registry = request.app.state.skills
+    return {"skills": [
+        {"name": s.name, "description": s.description, "tools": s.tools}
+        for s in (registry[name] for name in skills.STARTER_SKILLS if name in registry)
+    ]}
+
+
+@skills_router.get("/api/skills/{skill_name}")
+def get_skill(skill_name: str, request: Request):
+    skill = request.app.state.skills.get(skill_name)
+    if skill is None:
+        return {"error": f"unknown skill: {skill_name}"}
+    return skill.public()
+
+
+# --- Phase 4: browser ------------------------------------------------------
+# The isolated browser worker (Playwright/Chromium, separate process).
+# Status is read-only; close stops the worker (audited, actor "user").
+
+browser_router = APIRouter()
+
+
+@browser_router.get("/api/browser/status")
+def get_browser_status(request: Request):
+    return browser.browser_status(_settings(request))
+
+
+@browser_router.post("/api/browser/close")
+def close_browser_endpoint(request: Request):
+    return browser.close_browser(_db(request), _settings(request))
+
+
+# --- Phase 5: owner setup + device pairing ------------------------------
+# First-run owner setup: one row, stored locally, never sent anywhere.
+# The status endpoint is public (the setup screen and the pairing page
+# both need it); creating or changing the owner is local-only — only
+# the desktop on this machine may claim ownership of the app.
+# Device pairing: off by default, the owner turns it on from the
+# desktop, generates a one-time code, the phone scans the QR and claims
+# the code. The plain code and the plain device token are never written
+# to the audit log or the database — only their hashes are stored.
+
+setup_router = APIRouter()
+
+
+class OwnerCreate(BaseModel):
+    name: str
+    default_model: str | None = None
+
+
+class OwnerUpdate(BaseModel):
+    name: str | None = None
+    default_model: str | None = None
+
+
+def _apply_model(request: Request, model: str) -> None:
+    """Use a (new) default model right away, no restart needed."""
+    settings = _settings(request)
+    settings.model = model
+    adapter = _adapter(request)
+    if hasattr(adapter, "model"):
+        adapter.model = model
+
+
+@setup_router.get("/api/setup/status")
+def get_setup_status(request: Request):
+    owner = pairing.get_owner(_db(request))
+    return {
+        "setup_done": owner is not None,
+        "owner": owner,
+    }
+
+
+@setup_router.post("/api/setup/owner")
+def create_owner(body: OwnerCreate, request: Request):
+    if not access.is_local_host(request):
+        return JSONResponse(
+            {"ok": False, "error": "owner setup is only possible on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    result = pairing.setup_owner(
+        db, body.name, body.default_model or _settings(request).model)
+    if not result.get("ok"):
+        return result
+    owner = result["owner"]
+    _apply_model(request, owner["default_model"])
+    audit.log_event(db, actor="user", kind="setup", action="owner",
+                    target=owner["name"],
+                    detail=f"default model {owner['default_model']}", status="ok")
+    return result
+
+
+@setup_router.put("/api/setup/owner")
+def update_owner_endpoint(body: OwnerUpdate, request: Request):
+    if not access.is_local_host(request):
+        return JSONResponse(
+            {"ok": False, "error": "owner changes are only possible on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    result = pairing.update_owner(db, name=body.name, default_model=body.default_model)
+    if not result.get("ok"):
+        return result
+    owner = result["owner"]
+    _apply_model(request, owner["default_model"])
+    audit.log_event(db, actor="user", kind="setup", action="owner_update",
+                    target=owner["name"],
+                    detail=f"default model {owner['default_model']}", status="ok")
+    return result
+
+
+pairing_router = APIRouter()
+
+
+class PairingEnable(BaseModel):
+    enabled: bool
+
+
+class PairingClaim(BaseModel):
+    code: str
+    device_name: str
+
+
+@pairing_router.get("/api/pairing/status")
+def get_pairing_status(request: Request):
+    return pairing.pairing_status(_db(request))
+
+
+@pairing_router.post("/api/pairing/enable")
+def enable_pairing(body: PairingEnable, request: Request):
+    if not access.is_local_host(request):
+        return JSONResponse(
+            {"ok": False, "error": "pairing can only be changed on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    result = pairing.set_pairing_enabled(db, body.enabled)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="pairing",
+                    action="enable" if body.enabled else "disable",
+                    target="", detail="", status="ok")
+    return result
+
+
+@pairing_router.post("/api/pairing/code")
+def create_code(request: Request):
+    if not access.is_local_host(request):
+        return JSONResponse(
+            {"ok": False, "error": "pairing codes are only created on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    settings = _settings(request)
+    result = pairing.create_pairing_code(db)
+    if not result.get("ok"):
+        return result
+    # The plain code goes back to the desktop only, to show in the QR.
+    # It is never written to the audit log.
+    audit.log_event(db, actor="user", kind="pairing", action="code",
+                    target="", detail="pairing code created, 10-minute life",
+                    status="ok")
+    return {
+        "ok": True,
+        "code": result["code"],
+        "expires_at": result["expires_at"],
+        "pairing_url": f"{settings.base_url}/pair?code={result['code']}",
+    }
+
+
+@pairing_router.post("/api/pairing/claim")
+def claim_code(body: PairingClaim, request: Request):
+    db = _db(request)
+    result = pairing.claim_pairing_code(db, body.code, body.device_name)
+    if not result.get("ok"):
+        return result
+    device = result["device"]
+    audit.log_event(db, actor="user", kind="pairing", action="claim",
+                    target=device["name"], detail="", status="ok")
+    # The token is also set as a cookie, so the phone's browser sends
+    # it on every later request by itself.
+    response = JSONResponse(result)
+    response.set_cookie(
+        access.DEVICE_COOKIE, result["token"],
+        httponly=True, samesite="lax", path="/",
+    )
+    return response
+
+
+@pairing_router.get("/api/pairing/devices")
+def list_paired_devices(request: Request):
+    if not access.is_local_host(request):
+        return JSONResponse(
+            {"error": "device list is only visible on this computer"},
+            status_code=403,
+        )
+    return {"devices": pairing.list_devices(_db(request))}
+
+
+@pairing_router.post("/api/pairing/devices/{device_id}/revoke")
+def revoke_paired_device(device_id: int, request: Request):
+    if not access.is_local_host(request):
+        return JSONResponse(
+            {"ok": False, "error": "devices can only be revoked on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    result = pairing.revoke_device(db, device_id)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="pairing", action="revoke",
+                    target=result["device"]["name"], detail="", status="ok")
+    return result
+
+
+@pairing_router.get("/pair", response_class=HTMLResponse)
+def pairing_page(request: Request):
+    return pairing.PAIRING_PAGE_HTML
+
+
+# --- Phase 3: memory -----------------------------------------------------
+# User-approved local memory. The user adds items directly (approved),
+# the model only proposes (the ``remember`` tool) and the user approves
+# them here. Every write is an audit event (actor "user").
+
+memory_router = APIRouter()
+
+
+class MemoryCreate(BaseModel):
+    key: str
+    kind: str
+    content: str
+    approved: bool = False
+
+
+@memory_router.get("/api/memory")
+def list_memory(status: str | None = None, request: Request = None):
+    try:
+        return {"memory": memory.list_memory(_db(request), status)}
+    except ValueError as e:
+        return {"error": str(e)}
+
+
+@memory_router.post("/api/memory")
+def create_memory(body: MemoryCreate, request: Request):
+    result = memory.propose_memory(
+        _db(request), body.key, body.kind, body.content, approved=body.approved)
+    if not result.get("ok"):
+        return result
+    item = result["item"]
+    audit.log_event(_db(request), actor="user", kind="memory",
+                    action="approve" if item["status"] == "approved" else "propose",
+                    target=item["key"], detail=item["content"][:500], status="ok")
+    return result
+
+
+@memory_router.post("/api/memory/{item_id}/approve")
+def approve_memory(item_id: int, request: Request):
+    result = memory.approve_memory(_db(request), item_id)
+    if not result.get("ok"):
+        return result
+    item = result["item"]
+    audit.log_event(_db(request), actor="user", kind="memory", action="approve",
+                    target=item["key"], detail=item["content"][:500], status="ok")
+    return result
+
+
+@memory_router.delete("/api/memory/{item_id}")
+def delete_memory(item_id: int, request: Request):
+    result = memory.delete_memory(_db(request), item_id)
+    if not result.get("ok"):
+        return result
+    item = result["item"]
+    audit.log_event(_db(request), actor="user", kind="memory", action="delete",
+                    target=item["key"], detail=item["content"][:500], status="ok")
+    return result
+
+
+# --- Phase 3: documents --------------------------------------------------
+# The document store. Managed documents live in <data_dir>/documents/;
+# registered ones point at an existing file and are never deleted.
+
+documents_router = APIRouter()
+
+
+class DocumentCreate(BaseModel):
+    title: str
+    content: str | None = None
+    path: str | None = None
+
+
+class DocumentUpdate(BaseModel):
+    title: str | None = None
+    content: str | None = None
+
+
+@documents_router.get("/api/documents")
+def list_documents(q: str | None = None, request: Request = None):
+    db = _db(request)
+    if q:
+        return {"documents": documents.search_documents(db, q)}
+    return {"documents": documents.list_documents(db)}
+
+
+@documents_router.post("/api/documents")
+def create_document(body: DocumentCreate, request: Request):
+    db = _db(request)
+    settings = _settings(request)
+    if body.path:
+        result = documents.register_document(db, settings, body.title, body.path)
+    else:
+        result = documents.create_document(
+            db, settings, body.title, body.content or "")
+    if not result.get("ok"):
+        return result
+    doc = result["document"]
+    audit.log_event(db, actor="user", kind="document",
+                    action="register" if body.path else "create",
+                    target=doc["title"], detail=doc["path"], status="ok")
+    return result
+
+
+@documents_router.get("/api/documents/{doc_id}")
+def get_document(doc_id: int, request: Request):
+    doc = documents.get_document(_db(request), doc_id)
+    if doc is None:
+        return {"error": f"document {doc_id} not found"}
+    return {"document": doc}
+
+
+@documents_router.put("/api/documents/{doc_id}")
+def update_document(doc_id: int, body: DocumentUpdate, request: Request):
+    result = documents.update_document(
+        _db(request), _settings(request), doc_id,
+        title=body.title, content=body.content)
+    if not result.get("ok"):
+        return result
+    doc = result["document"]
+    audit.log_event(_db(request), actor="user", kind="document", action="update",
+                    target=doc["title"], detail=doc["path"], status="ok")
+    return result
+
+
+@documents_router.delete("/api/documents/{doc_id}")
+def delete_document(doc_id: int, request: Request):
+    result = documents.delete_document(_db(request), _settings(request), doc_id)
+    if not result.get("ok"):
+        return result
+    doc = result["document"]
+    audit.log_event(_db(request), actor="user", kind="document", action="delete",
+                    target=doc["title"], detail=doc["path"], status="ok")
+    return result
+
+
+# --- Phase 3: notes ------------------------------------------------------
+# Notes and project knowledge the skills can read and write.
+
+notes_router = APIRouter()
+
+
+class NoteCreate(BaseModel):
+    title: str
+    body: str = ""
+    tags: str = ""
+
+
+class NoteUpdate(BaseModel):
+    title: str | None = None
+    body: str | None = None
+    tags: str | None = None
+
+
+@notes_router.get("/api/notes")
+def list_notes(q: str | None = None, request: Request = None):
+    db = _db(request)
+    if q:
+        return {"notes": notes.search_notes(db, q)}
+    return {"notes": notes.list_notes(db)}
+
+
+@notes_router.post("/api/notes")
+def create_note(body: NoteCreate, request: Request):
+    result = notes.create_note(_db(request), body.title, body.body, body.tags)
+    if not result.get("ok"):
+        return result
+    note = result["note"]
+    audit.log_event(_db(request), actor="user", kind="note", action="create",
+                    target=note["title"], detail=note["body"][:500], status="ok")
+    return result
+
+
+@notes_router.get("/api/notes/{note_id}")
+def get_note(note_id: int, request: Request):
+    note = notes.get_note(_db(request), note_id)
+    if note is None:
+        return {"error": f"note {note_id} not found"}
+    return {"note": note}
+
+
+@notes_router.put("/api/notes/{note_id}")
+def update_note(note_id: int, body: NoteUpdate, request: Request):
+    result = notes.update_note(
+        _db(request), note_id,
+        title=body.title, body=body.body, tags=body.tags)
+    if not result.get("ok"):
+        return result
+    note = result["note"]
+    audit.log_event(_db(request), actor="user", kind="note", action="update",
+                    target=note["title"], detail=note["body"][:500], status="ok")
+    return result
+
+
+@notes_router.delete("/api/notes/{note_id}")
+def delete_note(note_id: int, request: Request):
+    result = notes.delete_note(_db(request), note_id)
+    if not result.get("ok"):
+        return result
+    note = result["note"]
+    audit.log_event(_db(request), actor="user", kind="note", action="delete",
+                    target=note["title"], detail=note["body"][:500], status="ok")
+    return result

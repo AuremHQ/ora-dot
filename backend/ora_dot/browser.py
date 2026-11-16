@@ -1,0 +1,444 @@
+"""Browser — the parent side of the isolated browser worker.
+
+ORA dot never drives a browser directly. It talks to ``browser_worker``
+(a separate process running Playwright/Chromium with its own profile)
+over a JSON-lines protocol on stdin/stdout. The worker is started
+lazily on the first browser tool call and stopped when the app shuts
+down (``main.py`` lifespan) or when the user closes it.
+
+Bounds enforced here, before anything reaches the worker:
+- Only public http(s) URLs — no file://, no javascript:, no localhost
+  or private-network addresses (the worker is for the public web; it
+  must not be able to reach the app itself or other local services).
+  The blocked ranges are loopback, RFC 1918, link-local, CGNAT,
+  multicast, unspecified, and reserved. The 198.18.0.0/15
+  benchmarking range is deliberately NOT blocked: it is not a LAN
+  range, and some sandboxes / NATs resolve public names into it
+  (this VM's DNS answers public names with 198.18.x.x).
+- Downloads are reported only when the file really landed inside the
+  app's downloads folder.
+
+Every page opened and every action taken is an audit event of its own
+(kind="browser"), on top of the tool-call event that ``tools.run_tool``
+already writes. Page text and filled-in values are NEVER written to
+the audit log — only the URL / selector and the outcome.
+
+Proxy: when the machine sets ``https_proxy`` / ``http_proxy`` (a
+corporate proxy, or this VM's sandbox egress proxy), those settings
+are passed to the worker — the same way curl and every other tool on
+the machine uses them. No proxy is configured on a normal PC, so the
+worker connects directly. The proxy username/password are read from
+the environment at start-up and are never logged anywhere.
+"""
+
+import ipaddress
+import json
+import os
+import queue
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from . import audit
+from .config import Settings
+from .database import Database
+
+_WORKER_START_TIMEOUT = 90
+
+# Address ranges the browser worker must never reach. Loopback and
+# RFC 1918 are the local services; link-local, CGNAT, multicast,
+# unspecified, and reserved are not routable on the public internet,
+# so no legitimate public name resolves into them.
+_BLOCKED_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # CGNAT
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_blocked_address(ip: ipaddress._BaseAddress) -> bool:
+    if (ip.is_loopback or ip.is_link_local or ip.is_multicast
+            or ip.is_unspecified or ip.is_reserved):
+        return True
+    return any(
+        ip.version == net.version and ip in net
+        for net in _BLOCKED_NETWORKS
+    )
+
+
+class BrowserError(Exception):
+    """The browser worker failed, refused, or could not be reached."""
+
+
+def _validate_public_url(url: str) -> None:
+    """Only public http(s) URLs. Raises BrowserError otherwise."""
+    parsed = urlparse(str(url or ""))
+    if parsed.scheme not in ("http", "https"):
+        raise BrowserError(
+            f"only http(s) URLs can be opened, got scheme '{parsed.scheme}'")
+    host = parsed.hostname
+    if not host:
+        raise BrowserError("URL has no host")
+    if host == "localhost" or host.endswith(".localhost"):
+        raise BrowserError("localhost URLs are not allowed in the browser")
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        raise BrowserError(f"cannot resolve host '{host}'") from None
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if _is_blocked_address(ip):
+            raise BrowserError(
+                f"'{host}' resolves to a non-public address ({ip})")
+
+
+def _proxy_config() -> dict | None:
+    """Proxy for the worker, from the machine's environment (same
+    variables curl uses). Returns None when no proxy is configured.
+    The returned dict may contain credentials — never log it."""
+    raw = (
+        os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        or os.environ.get("http_proxy") or os.environ.get("HTTP_PROXY")
+    )
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if not parsed.hostname:
+        return None
+    proxy = {
+        "server": f"{parsed.scheme or 'http'}://{parsed.hostname}"
+                  f":{parsed.port or 8080}",
+    }
+    if parsed.username:
+        proxy["username"] = unquote(parsed.username)
+    if parsed.password:
+        proxy["password"] = unquote(parsed.password)
+    bypass = os.environ.get("no_proxy") or os.environ.get("NO_PROXY")
+    if bypass:
+        proxy["bypass"] = bypass
+    return proxy
+
+
+def _ignore_https_errors() -> bool:
+    """Opt-in only: for machines behind a TLS-intercepting proxy whose
+    CA the browser does not trust. Default is strict verification."""
+    return os.environ.get("ORA_DOT_BROWSER_IGNORE_HTTPS_ERRORS") == "1"
+
+
+class BrowserWorker:
+    """One worker subprocess. Speaks JSON lines over stdin/stdout.
+
+    A reader thread puts reply lines on a queue, so a reply can be
+    waited on with a timeout (a plain blocking read has none, and
+    ``select`` does not work on pipes on Windows).
+    """
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.proc: subprocess.Popen | None = None
+        self._replies: queue.Queue = queue.Queue()
+        self._reader: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._log_file = None
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def _reader_loop(self) -> None:
+        try:
+            for line in self.proc.stdout:
+                self._replies.put(line)
+        except Exception:  # noqa: BLE001 — the process died; reads stop
+            pass
+
+    def start(self) -> None:
+        """Start the worker (no-op when it is already running)."""
+        with self._lock:
+            if self.running:
+                return
+            self._kill_locked()
+            backend_dir = str(Path(__file__).resolve().parent.parent)
+            env = dict(os.environ)
+            env["PYTHONPATH"] = backend_dir + os.pathsep + env.get("PYTHONPATH", "")
+            self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+            self._log_file = open(
+                self.settings.data_dir / "browser-worker.log", "ab")
+            self.proc = subprocess.Popen(
+                [sys.executable, "-m", "ora_dot.browser_worker"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._log_file,
+                env=env,
+                cwd=str(self.settings.workdir),
+                text=True,
+                bufsize=1,
+            )
+            self._replies = queue.Queue()
+            self._reader = threading.Thread(
+                target=self._reader_loop, daemon=True)
+            self._reader.start()
+            try:
+                reply = self._send_locked(
+                    {
+                        "cmd": "start",
+                        "profile_dir": str(self.settings.browser_profile_dir),
+                        "proxy": _proxy_config(),
+                        "ignore_https_errors": _ignore_https_errors(),
+                    },
+                    timeout=_WORKER_START_TIMEOUT,
+                )
+            except BrowserError:
+                self._kill_locked()
+                raise
+            if not reply.get("ok"):
+                self._kill_locked()
+                raise BrowserError(
+                    f"browser worker did not start: {reply.get('error')}")
+
+    def _send_locked(self, payload: dict, timeout: int) -> dict:
+        if not self.running:
+            raise BrowserError("browser worker is not running")
+        self.proc.stdin.write(json.dumps(payload) + "\n")
+        self.proc.stdin.flush()
+        try:
+            line = self._replies.get(timeout=timeout)
+        except queue.Empty:
+            raise BrowserError(
+                "browser worker did not answer in time") from None
+        if not line:
+            raise BrowserError("browser worker closed its output")
+        try:
+            return json.loads(line)
+        except ValueError:
+            raise BrowserError("browser worker sent a bad reply") from None
+
+    def send(self, payload: dict, timeout: int | None = None) -> dict:
+        """Send one command, return the reply. A dead worker is
+        restarted once; if the command then still fails, the caller
+        sees the failure and the worker is left stopped."""
+        timeout = timeout or self.settings.browser_timeout_seconds
+        with self._lock:
+            if self.running:
+                try:
+                    return self._send_locked(payload, timeout)
+                except BrowserError:
+                    self._kill_locked()
+                    raise
+        # Not running — start it, then send once.
+        self.start()
+        with self._lock:
+            try:
+                return self._send_locked(payload, timeout)
+            except BrowserError:
+                self._kill_locked()
+                raise
+
+    def _kill_locked(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001 — fall back to kill
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001 — already gone
+                    pass
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except Exception:  # noqa: BLE001 — closing a log never matters
+                pass
+            self._log_file = None
+
+    def stop(self) -> None:
+        """Stop the worker process (no-op when it is not running)."""
+        with self._lock:
+            if self.running:
+                try:
+                    self._send_locked({"cmd": "close"},
+                                      timeout=10)
+                except Exception:  # noqa: BLE001 — just kill it below
+                    pass
+            self._kill_locked()
+
+    # -- one method per worker command -----------------------------------
+    def open(self, url: str) -> dict:
+        return self.send({"cmd": "open", "url": url})
+
+    def read(self) -> dict:
+        return self.send({"cmd": "read"})
+
+    def click(self, selector: str) -> dict:
+        return self.send({"cmd": "click", "selector": selector})
+
+    def fill(self, selector: str, value: str, allow_credentials: bool) -> dict:
+        return self.send({"cmd": "fill", "selector": selector,
+                          "value": value, "allow_credentials": allow_credentials})
+
+    def download(self, url: str, downloads_dir: Path) -> dict:
+        return self.send({"cmd": "download", "url": url,
+                          "downloads_dir": str(downloads_dir)})
+
+    def status(self) -> dict:
+        if not self.running:
+            return {"ok": True, "running": False, "url": None, "title": None}
+        return self.send({"cmd": "status"})
+
+
+_WORKER: BrowserWorker | None = None
+_WORKER_LOCK = threading.Lock()
+
+
+def get_worker(settings: Settings) -> BrowserWorker:
+    """The app's one worker, started on first use."""
+    global _WORKER
+    with _WORKER_LOCK:
+        if _WORKER is None:
+            _WORKER = BrowserWorker(settings)
+        if not _WORKER.running:
+            _WORKER.start()
+        return _WORKER
+
+
+def close_worker() -> None:
+    """Stop the app's worker (called on app shutdown)."""
+    global _WORKER
+    with _WORKER_LOCK:
+        worker, _WORKER = _WORKER, None
+    if worker is not None:
+        worker.stop()
+
+
+def _audit(db: Database, action: str, target: str, result: dict,
+           timer: audit.Timer) -> None:
+    """One browser audit event. The detail carries the outcome only —
+    never page text, never a filled-in value."""
+    if result.get("ok"):
+        detail = f"url={result.get('url', '')}"
+        if result.get("title"):
+            detail += f" title={result['title']!r}"
+        if result.get("filename"):
+            detail += (f" file={result['filename']} "
+                       f"({result.get('bytes', 0)} bytes)")
+    else:
+        detail = f"error: {result.get('error', 'unknown error')}"
+    audit.log_event(db, actor="ora-dot", kind="browser", action=action,
+                    target=target[:500], detail=detail[:1000],
+                    status="ok" if result.get("ok") else "failed",
+                    duration_ms=timer.ms())
+
+
+def open_page(db: Database, settings: Settings, url: str) -> dict:
+    """Open a public page in the worker; returns title, url, text."""
+    timer = audit.Timer()
+    try:
+        _validate_public_url(url)
+        result = get_worker(settings).open(url)
+    except BrowserError as e:
+        result = {"ok": False, "error": str(e)}
+    _audit(db, "open", url, result, timer)
+    return result
+
+
+def read_page(db: Database, settings: Settings) -> dict:
+    """Read the text of the page currently open in the worker."""
+    timer = audit.Timer()
+    try:
+        result = get_worker(settings).read()
+    except BrowserError as e:
+        result = {"ok": False, "error": str(e)}
+    _audit(db, "read", result.get("url", ""), result, timer)
+    return result
+
+
+def click_element(db: Database, settings: Settings, selector: str) -> dict:
+    """Click an element on the current page."""
+    timer = audit.Timer()
+    if not str(selector or "").strip():
+        result = {"ok": False, "error": "selector is empty"}
+    else:
+        try:
+            result = get_worker(settings).click(selector)
+        except BrowserError as e:
+            result = {"ok": False, "error": str(e)}
+    _audit(db, "click", selector, result, timer)
+    return result
+
+
+def fill_field(db: Database, settings: Settings, selector: str,
+               value: str, allow_credentials: bool = False) -> dict:
+    """Fill a form field. Credential fields need ``allow_credentials``
+    — the user must have explicitly asked for a login to be entered."""
+    timer = audit.Timer()
+    if not str(selector or "").strip():
+        result = {"ok": False, "error": "selector is empty"}
+    else:
+        try:
+            result = get_worker(settings).fill(
+                selector, value, allow_credentials)
+        except BrowserError as e:
+            result = {"ok": False, "error": str(e)}
+    _audit(db, "fill", selector, result, timer)
+    return result
+
+
+def download_file(db: Database, settings: Settings, url: str) -> dict:
+    """Download a file into the app's downloads folder."""
+    timer = audit.Timer()
+    try:
+        _validate_public_url(url)
+        settings.downloads_dir.mkdir(parents=True, exist_ok=True)
+        result = get_worker(settings).download(url, settings.downloads_dir)
+        if result.get("ok"):
+            # Belt and braces: the file must really be inside the
+            # downloads folder, whatever the worker reported.
+            path = Path(str(result.get("path", "")))
+            try:
+                inside = path.resolve().is_relative_to(
+                    settings.downloads_dir.resolve())
+            except ValueError:
+                inside = False
+            if not inside or not path.is_file():
+                result = {"ok": False,
+                          "error": "download landed outside the "
+                                   "downloads folder"}
+    except BrowserError as e:
+        result = {"ok": False, "error": str(e)}
+    _audit(db, "download", url, result, timer)
+    return result
+
+
+def close_browser(db: Database, settings: Settings) -> dict:
+    """Close the browser worker."""
+    timer = audit.Timer()
+    was_running = _WORKER is not None and _WORKER.running
+    close_worker()
+    result = {"ok": True, "closed": bool(was_running),
+              "note": "browser closed" if was_running
+                      else "browser was not running"}
+    _audit(db, "close", "", result, timer)
+    return result
+
+
+def browser_status(settings: Settings) -> dict:
+    """Is the worker running, and what page is open? (Read-only.)"""
+    if _WORKER is None or not _WORKER.running:
+        return {"ok": True, "running": False, "url": None, "title": None,
+                "downloads_dir": str(settings.downloads_dir)}
+    try:
+        result = _WORKER.status()
+    except BrowserError as e:
+        return {"ok": False, "running": False, "url": None, "title": None,
+                "error": str(e), "downloads_dir": str(settings.downloads_dir)}
+    result["downloads_dir"] = str(settings.downloads_dir)
+    return result
