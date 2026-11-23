@@ -3,6 +3,7 @@ import {
   api,
   type AuditEvent,
   type ChatMessage,
+  type ChatRun,
   type Health,
   type SetupStatus,
   type Skill,
@@ -37,6 +38,10 @@ export default function App() {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  // P1: the active run, its real stage, and whether a stop is in flight.
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [runStage, setRunStage] = useState("");
+  const [stopping, setStopping] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -53,24 +58,64 @@ export default function App() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  // Poll one run until it reaches a terminal state. The stage shown
+  // is the run's real stage — never a fake progress percentage.
+  async function pollRun(runId: string): Promise<ChatRun> {
+    for (;;) {
+      const run = await api.chatRun(runId);
+      setRunStage(run.stage_label);
+      if (
+        run.status === "done" ||
+        run.status === "cancelled" ||
+        run.status === "error"
+      ) {
+        return run;
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+
   async function send() {
     const text = input.trim();
     if (!text || busy) return;
     setInput("");
     setBusy(true);
+    setStopping(false);
     setMessages((m) => [...m, { role: "user", content: text }]);
     try {
-      const res = await api.chat(text, conversationId, selectedSkill || undefined);
-      setConversationId(res.conversation_id);
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content: res.reply,
-          skill: res.skill,
-          structured: res.structured,
-        },
-      ]);
+      const started = await api.chatStart(
+        text,
+        conversationId,
+        selectedSkill || undefined,
+      );
+      setConversationId(started.conversation_id);
+      setActiveRunId(started.run_id);
+      setRunStage(started.stage_label);
+      const run = await pollRun(started.run_id);
+      if (run.status === "done" && run.result) {
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            content: run.result?.reply ?? "",
+            skill: run.result?.skill,
+            structured: run.result?.structured,
+          },
+        ]);
+      } else if (run.status === "cancelled") {
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            content: "Cancelled — this answer was stopped before it finished.",
+          },
+        ]);
+      } else if (run.status === "error") {
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", content: `Error: ${run.error || "chat run failed"}` },
+        ]);
+      }
       const d = await api.audit(50);
       setAudit(d.events);
     } catch (e) {
@@ -80,6 +125,21 @@ export default function App() {
       ]);
     } finally {
       setBusy(false);
+      setActiveRunId(null);
+      setRunStage("");
+      setStopping(false);
+    }
+  }
+
+  // Stop only this run. Safe to click twice — the second stop is a
+  // no-op on the server and reports the run's real state.
+  async function stopRun() {
+    if (!activeRunId || stopping) return;
+    setStopping(true);
+    try {
+      await api.chatStop(activeRunId);
+    } catch {
+      // The poll loop surfaces the terminal state either way.
     }
   }
 
@@ -192,6 +252,12 @@ export default function App() {
             ))}
             <div ref={bottomRef} />
           </div>
+          {busy && runStage && (
+            <p className="run-status">
+              {runStage}…{" "}
+              {stopping ? "Stopping…" : ""}
+            </p>
+          )}
           <div className="composer">
             <select
               value={selectedSkill}
@@ -213,9 +279,20 @@ export default function App() {
               placeholder="Type a message…"
               disabled={busy}
             />
-            <button onClick={send} disabled={busy || !input.trim()}>
-              {busy ? "Working…" : "Send"}
-            </button>
+            {busy ? (
+              <button
+                className="stop-btn"
+                onClick={stopRun}
+                disabled={!activeRunId || stopping}
+                title="Stop this answer — nothing else stops"
+              >
+                {stopping ? "Stopping…" : "Stop"}
+              </button>
+            ) : (
+              <button onClick={send} disabled={!input.trim()}>
+                Send
+              </button>
+            )}
           </div>
         </section>
         )}

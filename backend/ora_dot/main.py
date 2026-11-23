@@ -22,6 +22,7 @@ from .api import (
 from .config import settings
 from .database import Database
 from .models import OllamaAdapter
+from .runs import RunRegistry
 from .skills import load_skills
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +54,8 @@ def create_app() -> FastAPI:
     app.state.db = db
     app.state.settings = settings
     app.state.adapter = OllamaAdapter(settings)
+    # P1: one identifiable run per chat turn, with Stop.
+    app.state.runs = RunRegistry()
     # A broken skill file fails startup loudly — it must not ship silently.
     app.state.skills = load_skills()
     # Phase 5: phones over the tunnel / LAN get nothing until paired.
