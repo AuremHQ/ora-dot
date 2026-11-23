@@ -1,6 +1,9 @@
 """API routers for ORA dot (Phase 1 slice + Phase 3 memory/documents/notes
 + Phase 5 owner setup / device pairing)."""
 
+import asyncio
+import time
+
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
@@ -9,6 +12,7 @@ from .. import access, agent, audit, browser, documents, memory, notes, pairing,
 from ..config import Settings
 from ..database import Database
 from ..models import OllamaAdapter
+from ..runs import RunRegistry
 
 
 def _db(request: Request) -> Database:
@@ -57,15 +61,104 @@ class ChatRequest(BaseModel):
 chat_router = APIRouter()
 
 
-@chat_router.post("/api/chat")
-def chat(body: ChatRequest, request: Request):
-    return agent.run_chat(
-        _db(request), _settings(request), _adapter(request),
-        body.message, body.conversation_id,
-        skill_name=body.skill,
-        skill_registry=request.app.state.skills,
+async def _execute_run(app, run) -> None:
+    """Worker task for one chat run. Runs the agent loop under the
+    one-active-run slot, then records the terminal state.
+
+    The terminal state is set INSIDE the slot block on purpose: if a
+    stop lands in the same instant the reply finishes, the pending
+    cancellation can only deliver at the next await — by then the run
+    is already marked done, so mark_cancelled() refuses and a completed
+    run is never retroactively cancelled.
+    """
+    registry: RunRegistry = app.state.runs
+    db: Database = app.state.db
+    settings: Settings = app.state.settings
+    adapter: OllamaAdapter = app.state.adapter
+    run.status = "running"
+    try:
+        async with registry.slot():
+            result = await agent.run_chat_async(
+                db, settings, adapter, run.message, run.conversation_id,
+                skill_name=run.skill,
+                skill_registry=app.state.skills,
+                actor=run.actor, run=run,
+            )
+            if result.get("status") == "cancelled":
+                run.mark_cancelled()
+            else:
+                run.mark_done(result)
+    except asyncio.CancelledError:
+        # Task cancelled (Stop). If the run already completed, the
+        # mark refuses and the completed state stands.
+        if run.mark_cancelled():
+            if run.user_message_saved and run.conversation_id:
+                agent.save_message(db, run.conversation_id, "assistant",
+                                   agent.CANCELLED_MARKER)
+            audit.log_event(
+                db, actor=run.actor, kind="chat", action="cancel",
+                target=run.conversation_id or run.id,
+                detail=f"stopped at stage {run.stage} after "
+                       f"{run.actions_count} completed tool call(s); "
+                       f"completed actions were not undone",
+                status="cancelled",
+            )
+        raise
+    except Exception as e:  # noqa: BLE001 — a run must never die silently
+        if run.mark_error(str(e)):
+            audit.log_event(db, actor=run.actor, kind="chat", action="reply",
+                            target=run.conversation_id or run.id,
+                            detail=f"run failed: {e}", status="failed")
+
+
+@chat_router.post("/api/chat", status_code=202)
+async def chat(body: ChatRequest, request: Request):
+    """Start a chat run. Returns the run at once — the reply arrives by
+    polling GET /api/chat/runs/{run_id}. The old synchronous reply is
+    gone on purpose: a 68-second answer with no Stop was the P0 finding
+    this endpoint fixes."""
+    registry: RunRegistry = request.app.state.runs
+    run = registry.create(
+        message=body.message,
+        conversation_id=body.conversation_id,
+        skill=body.skill,
         actor=access.request_actor(request),
     )
+    registry.start(run, _execute_run(request.app, run))
+    return run.public()
+
+
+@chat_router.get("/api/chat/runs/{run_id}")
+async def get_run(run_id: str, request: Request):
+    run = request.app.state.runs.get(run_id)
+    if run is None:
+        return JSONResponse({"error": f"run {run_id} not found"}, status_code=404)
+    return run.public()
+
+
+@chat_router.post("/api/chat/runs/{run_id}/stop")
+async def stop_run(run_id: str, request: Request):
+    """Stop one run. Idempotent: a second Stop is a no-op that reports
+    the run's real state, never an error. A stop that lands after the
+    run completed reports already_completed and leaves the reply alone.
+    ack_ms is the server-side time to acknowledge the stop — the UI's
+    own round trip is latency (a) in the run record's terms."""
+    t0 = time.monotonic()
+    registry: RunRegistry = request.app.state.runs
+    run, reason = registry.request_stop(run_id)
+    ack_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    if run is None:
+        return JSONResponse({"error": f"run {run_id} not found"}, status_code=404)
+    if reason == "requested":
+        run.stop_ack_ms = ack_ms
+    return {
+        "ok": True,
+        "run_id": run_id,
+        "stopped": reason in ("requested", "already_requested", "already_cancelled"),
+        "reason": reason,
+        "ack_ms": ack_ms,
+        "run": run.public(),
+    }
 
 
 @chat_router.get("/api/conversations/{conversation_id}")

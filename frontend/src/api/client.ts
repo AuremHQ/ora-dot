@@ -5,6 +5,43 @@ export interface ChatMessage {
   structured?: Record<string, unknown> | null;
 }
 
+// One chat run: its real stage, its terminal state, and the three
+// separate Stop latencies (ms). No progress percentage is ever sent —
+// the stage name is all the UI shows.
+export interface ChatRun {
+  run_id: string;
+  conversation_id: string | null;
+  status: "queued" | "running" | "done" | "cancelled" | "error";
+  stage: string;
+  stage_label: string;
+  created_at: string;
+  stage_at: Record<string, string>;
+  result: {
+    reply: string | null;
+    conversation_id: string;
+    actions: unknown[];
+    skill: string;
+    structured: Record<string, unknown> | null;
+    status: string;
+  } | null;
+  error: string | null;
+  actions_count: number;
+  stop_ack_ms: number | null;
+  worker_free_ms: number | null;
+  upstream_closed_ms: number | null;
+  stop_reason: string | null;
+  stop_calls: number;
+}
+
+export interface StopResult {
+  ok: boolean;
+  run_id: string;
+  stopped: boolean;
+  reason: string;
+  ack_ms: number;
+  run: ChatRun;
+}
+
 export interface Skill {
   name: string;
   description: string;
@@ -123,14 +160,11 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => req<Health>("/api/health"),
   skills: () => req<{ skills: Skill[] }>("/api/skills"),
-  chat: (message: string, conversation_id?: string | null, skill?: string | null) =>
-    req<{
-      reply: string;
-      conversation_id: string;
-      actions: unknown[];
-      skill: string;
-      structured: Record<string, unknown> | null;
-    }>("/api/chat", {
+  // Chat runs (P1): start a run, poll its real stage, stop it.
+  // POST /api/chat returns at once with the run — the reply arrives
+  // through chatRun() once the run is done.
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null) =>
+    req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
@@ -138,6 +172,9 @@ export const api = {
         skill: skill || undefined,
       }),
     }),
+  chatRun: (run_id: string) => req<ChatRun>(`/api/chat/runs/${run_id}`),
+  chatStop: (run_id: string) =>
+    req<StopResult>(`/api/chat/runs/${run_id}/stop`, { method: "POST" }),
   audit: (limit = 100) =>
     req<{ events: AuditEvent[]; total: number }>(`/api/audit?limit=${limit}`),
   memory: {

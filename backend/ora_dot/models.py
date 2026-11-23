@@ -8,6 +8,8 @@ Chat uses Ollama's /api/chat with native tool calling. If a model cannot do
 tool calls, the agent loop still works: it treats the reply as plain text.
 """
 
+import asyncio
+
 import httpx
 
 from .config import Settings
@@ -68,6 +70,44 @@ class OllamaAdapter:
                 f"{self.base_url}/api/chat", json=payload,
                 timeout=self.timeout, trust_env=False,
             )
+        except httpx.ConnectError as e:
+            raise OllamaError(f"cannot reach Ollama at {self.base_url}: {e}") from e
+        except httpx.TimeoutException as e:
+            raise OllamaError(f"Ollama chat timed out after {self.timeout}s") from e
+        except Exception as e:  # noqa: BLE001 — any transport failure is an Ollama error
+            raise OllamaError(f"Ollama request failed: {e}") from e
+        if r.status_code != 200:
+            raise OllamaError(f"Ollama chat failed: HTTP {r.status_code}: {r.text[:300]}")
+        msg = r.json().get("message", {})
+        if not isinstance(msg, dict):
+            raise OllamaError(f"unexpected Ollama reply: {str(r.json())[:300]}")
+        return msg
+
+    async def achat(self, messages: list[dict], tools: list[dict] | None = None,
+                    model: str | None = None) -> dict:
+        """Async twin of chat() — same request, same errors.
+
+        This is the call the cancellable agent loop awaits: when the
+        awaiting task is cancelled, httpx closes the connection, which
+        tells Ollama to stop generating. The sync chat() cannot be
+        cancelled mid-flight, so it stays for callers that do not need
+        Stop (smoke tests, one-shot scripts).
+        """
+        payload: dict = {
+            "model": model or self.model,
+            "messages": messages,
+            "stream": False,
+        }
+        if tools:
+            payload["tools"] = tools
+        try:
+            # One client per call, like the sync path (httpx.post builds
+            # one internally). No shared client to leak across runs.
+            async with httpx.AsyncClient(trust_env=False,
+                                         timeout=self.timeout) as client:
+                r = await client.post(f"{self.base_url}/api/chat", json=payload)
+        except asyncio.CancelledError:
+            raise
         except httpx.ConnectError as e:
             raise OllamaError(f"cannot reach Ollama at {self.base_url}: {e}") from e
         except httpx.TimeoutException as e:

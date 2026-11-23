@@ -9,6 +9,7 @@ skill audited), and the API endpoints.
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -257,10 +258,26 @@ def test_api_skills_endpoints(tmp_path):
     r = client.get("/api/skills/no-such-skill")
     assert r.json()["error"].startswith("unknown skill")
 
+    # P1: POST /api/chat starts a run (202) — the reply arrives by
+    # polling the run, it is no longer returned synchronously.
     r = client.post("/api/chat", json={
         "message": "explain this code", "skill": "code-explain"})
-    assert r.status_code == 200
-    body = r.json()
+    assert r.status_code == 202
+    started = r.json()
+    assert started["status"] in ("queued", "running")
+    assert started["run_id"].startswith("run-")
+    assert started["stage_label"] in ("Queued", "Reading documents", "Generating", "Done")
+    body = None
+    for _ in range(50):
+        r = client.get(f"/api/chat/runs/{started['run_id']}")
+        assert r.status_code == 200
+        run = r.json()
+        if run["status"] == "done":
+            body = run["result"]
+            break
+        assert run["status"] in ("queued", "running")
+        time.sleep(0.1)
+    assert body is not None, "run did not finish"
     assert body["skill"] == "code-explain"
     assert body["structured"] == {
         "summary": "s", "key_points": [], "files_read": []}

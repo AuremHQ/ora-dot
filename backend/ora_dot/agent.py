@@ -6,8 +6,17 @@ The model may call tools up to max_tool_rounds times. Every tool call is
 audited by tools.run_tool. The final answer is saved as the assistant message.
 
 If the model cannot be reached, the turn fails plainly — no invented reply.
+
+Stop (P1): the async loop takes an optional Run. It reports its real
+stage (queued -> generating, reading while document tools run, done)
+and checks for a stop before every model call and every tool call.
+A stop never saves the partial reply as a completed answer: the
+history gets a clearly-marked cancellation note instead, and the audit
+log records what actually happened — completed actions stay completed,
+nothing is called an "undo".
 """
 
+import asyncio
 import json
 import uuid
 
@@ -15,6 +24,11 @@ from . import audit, documents, memory, notes, skills, tools
 from .config import Settings
 from .database import Database
 from .models import OllamaAdapter, OllamaError
+from .runs import CANCELLED_MARKER, Run, RunCancelled
+
+# Tool calls that read documents: while one runs, the run's stage is
+# "reading". Every other tool runs under the "generating" stage.
+READING_TOOLS = {"search_documents", "read_file", "search_notes"}
 
 SYSTEM_PROMPT = (
     "You are ORA dot, a local AI workspace on the user's own computer. "
@@ -59,7 +73,33 @@ def ensure_conversation(db: Database, conversation_id: str | None, title: str) -
     return cid
 
 
-def run_chat(
+def _check_cancel(run: Run | None) -> None:
+    if run is not None and run.cancel_requested:
+        raise RunCancelled()
+
+
+async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
+                        run: Run | None) -> dict:
+    """One model call, cancellable when the adapter supports it.
+
+    Adapters with an async achat() (the real OllamaAdapter) run on the
+    event loop, so cancelling the run's task closes the in-flight HTTP
+    connection — that is what stops the generation upstream. Adapters
+    with only a sync chat() run in a thread instead: the task still
+    cancels promptly at the next checkpoint, but the in-flight call
+    itself runs to completion in its thread and its result is dropped.
+    """
+    if hasattr(adapter, "achat"):
+        try:
+            return await adapter.achat(messages, tools=skill_tools)
+        except asyncio.CancelledError:
+            if run is not None:
+                run.note_upstream_closed()
+            raise
+    return await asyncio.to_thread(adapter.chat, messages, tools=skill_tools)
+
+
+async def run_chat_async(
     db: Database,
     settings: Settings,
     adapter: OllamaAdapter,
@@ -68,19 +108,22 @@ def run_chat(
     skill_name: str | None = None,
     skill_registry: dict | None = None,
     actor: str = "ora-dot",
+    run: Run | None = None,
 ) -> dict:
-    """Run one chat turn. Returns
-    {reply, conversation_id, actions, skill, structured}.
+    """Async chat turn. Returns
+    {reply, conversation_id, actions, skill, structured, status}.
 
-    One skill per request: an explicit skill name wins, otherwise the
-    skill is matched from the message, otherwise general-assistant.
-    The model only sees that skill's tools, and its final answer is
-    parsed into the skill's structured output when it is valid JSON —
-    a plain-text answer still stands when parsing fails.
+    status is "ok", "failed" (model unreachable), or "cancelled" (the
+    user stopped the run). A cancelled run saves NO reply text — the
+    history gets the cancellation marker instead.
     """
     timer = audit.Timer()
     cid = ensure_conversation(db, conversation_id, message)
+    if run is not None:
+        run.conversation_id = cid
     save_message(db, cid, "user", message)
+    if run is not None:
+        run.user_message_saved = True
 
     registry = skill_registry if skill_registry is not None else skills.load_skills()
     skill = skills.match_skill(message, registry, explicit=skill_name)
@@ -134,24 +177,50 @@ def run_chat(
 
     try:
         for _ in range(settings.max_tool_rounds + 1):
-            msg = adapter.chat(messages, tools=skill_tools)
+            _check_cancel(run)
+            if run is not None:
+                run.set_stage("generating")
+            msg = await _call_adapter(adapter, messages, skill_tools, run)
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
                 reply = msg.get("content", "") or ""
                 break
             messages.append(msg)
             for call in tool_calls:
+                _check_cancel(run)
                 fn = call.get("function", {})
                 name = fn.get("name", "")
                 raw_args = fn.get("arguments", {})
                 args = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
-                result = tools.run_tool(db, settings, name, args, actor=actor)
+                if run is not None and name in READING_TOOLS:
+                    run.set_stage("reading")
+                # In a thread: a long tool call must not block the event
+                # loop, or the Stop request could not be answered while
+                # the tool runs.
+                result = await asyncio.to_thread(
+                    tools.run_tool, db, settings, name, args, actor=actor)
                 actions.append({"tool": name, "args": args, "result": result})
+                if run is not None:
+                    run.actions_count = len(actions)
                 messages.append(
                     {"role": "tool", "content": json.dumps(result, default=str)}
                 )
         else:
             reply = "I did the steps above but stopped before answering — the tool rounds ran out."
+    except RunCancelled:
+        # No reply text is saved. The history gets a clear cancellation
+        # marker, and the audit log says what actually happened —
+        # completed tool calls stay completed, nothing is "undone".
+        if run is not None and run.user_message_saved:
+            save_message(db, cid, "assistant", CANCELLED_MARKER)
+        audit.log_event(db, actor=actor, kind="chat", action="cancel",
+                        target=cid,
+                        detail=f"stopped at stage {run.stage if run else '?'} "
+                               f"after {len(actions)} completed tool call(s); "
+                               f"completed actions were not undone",
+                        status="cancelled", duration_ms=timer.ms())
+        return {"reply": None, "conversation_id": cid, "actions": actions,
+                "skill": skill.name, "structured": None, "status": "cancelled"}
     except OllamaError as e:
         reply = f"I could not reach the local model: {e}"
         audit.log_event(db, actor=actor, kind="chat", action="reply",
@@ -159,7 +228,7 @@ def run_chat(
                         duration_ms=timer.ms())
         save_message(db, cid, "assistant", reply)
         return {"reply": reply, "conversation_id": cid, "actions": actions,
-                "skill": skill.name, "structured": None}
+                "skill": skill.name, "structured": None, "status": "failed"}
 
     if not reply:
         reply = "Done — see the actions above."
@@ -176,4 +245,44 @@ def run_chat(
         status="ok", duration_ms=timer.ms(),
     )
     return {"reply": reply, "conversation_id": cid, "actions": actions,
-            "skill": skill.name, "structured": structured}
+            "skill": skill.name, "structured": structured, "status": "ok"}
+
+
+def run_chat(
+    db: Database,
+    settings: Settings,
+    adapter: OllamaAdapter,
+    message: str,
+    conversation_id: str | None = None,
+    skill_name: str | None = None,
+    skill_registry: dict | None = None,
+    actor: str = "ora-dot",
+) -> dict:
+    """Run one chat turn. Returns
+    {reply, conversation_id, actions, skill, structured, status}.
+
+    Sync wrapper around run_chat_async, kept for existing callers
+    (tests, smoke tests). Same behaviour as before, plus the "status"
+    field. Runs the async loop on a fresh event loop in this thread.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(run_chat_async(
+            db, settings, adapter, message, conversation_id,
+            skill_name=skill_name, skill_registry=skill_registry,
+            actor=actor,
+        ))
+    # Already inside a running loop (should not happen for sync
+    # callers): run the loop on a worker thread instead.
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(
+            asyncio.run,
+            run_chat_async(
+                db, settings, adapter, message, conversation_id,
+                skill_name=skill_name, skill_registry=skill_registry,
+                actor=actor,
+            ),
+        ).result()
