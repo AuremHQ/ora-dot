@@ -6,7 +6,8 @@ REM   1. Makes sure Ollama is running (starts it hidden if not).
 REM   2. Pulls the default model qwen3:8b the first time (about 5 GB,
 REM      once only — skipped on later starts when it is already there).
 REM   3. Starts the ORA dot server on http://127.0.0.1:8898.
-REM   4. Opens the app in the default browser.
+REM   4. Waits until the server answers its health check, then opens
+REM      the app in the default browser.
 REM The first run shows the owner setup screen. The PC must stay on
 REM while the app is used, same as the harness mobile link.
 setlocal
@@ -54,7 +55,7 @@ if errorlevel 1 (
 REM --- 2. Default model, first run only. ---
 ollama list 2>nul | findstr /C:"qwen3:8b" >nul
 if errorlevel 1 (
-    echo First run: downloading the qwen3:8b model (about 5 GB, once only)...
+    echo First run: downloading the qwen3:8b model, about 5 GB, once only...
     ollama pull qwen3:8b
     if errorlevel 1 (
         echo The model download failed. Check the internet connection
@@ -64,11 +65,35 @@ if errorlevel 1 (
     )
 )
 
-REM --- 3 + 4. Start the server, then open the browser. ---
+REM --- 3. Start the server. ---
 echo Starting ORA dot on http://127.0.0.1:8898 ...
 start "ORA dot" /min "%VENV_PY%" -m ora_dot.main
-REM Give the server a moment to come up, then open it.
-ping -n 6 127.0.0.1 >nul 2>nul
+
+REM --- 4. Wait until the server answers, then open the browser. ---
+REM Poll the real health endpoint (GET /api/health returns 200 when the
+REM server is up). A cold start takes up to about 2 minutes, so allow
+REM about 4 minutes before giving up. Never open a dead page: on
+REM timeout this prints an error and waits, so the window stays open.
+echo Waiting for ORA dot to start...
+where curl >nul 2>nul
+if errorlevel 1 (
+    echo curl.exe is not on PATH, so this launcher cannot check whether
+    echo the server is up. Please run Windows Update, then run this
+    echo launcher again.
+    pause
+    exit /b 1
+)
+set "HEALTH_URL=http://127.0.0.1:8898/api/health"
+for /L %%i in (1,1,48) do (
+    curl -s -o nul -w "%%{http_code}" "%HEALTH_URL%" 2>nul | findstr /C:"200" >nul
+    if not errorlevel 1 goto :server_up
+    ping -n 6 127.0.0.1 >nul 2>nul
+)
+echo ORA dot did not start within 4 minutes.
+echo Check the separate "ORA dot" window for an error, then run this launcher again.
+pause
+exit /b 1
+:server_up
 start "" "http://127.0.0.1:8898"
 echo ORA dot is running. To stop it, close the separate "ORA dot" window.
 echo This window can be closed now — the app keeps running.
