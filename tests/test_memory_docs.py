@@ -272,11 +272,14 @@ def test_agent_injects_document_list_for_document_skill(tmp_path):
                             skill_name="document-summarize")
     assert result["skill"] == "document-summarize"
     assert "Meeting notes" in adapter.system_prompt
-    # A code skill does not get the document list.
+    # P2: EVERY skill gets the document list now — the old rule (only
+    # document skills) was the routing gap behind the search-miss bug:
+    # general-assistant never saw the exact titles, so it could not
+    # even know which documents to search.
     adapter2 = _CaptureAdapter()
     agent.run_chat(db, settings, adapter2, "explain this code",
                    skill_name="code-explain")
-    assert "Meeting notes" not in adapter2.system_prompt
+    assert "Meeting notes" in adapter2.system_prompt
 
 
 def test_agent_offers_new_tools_to_matching_skills(tmp_path):

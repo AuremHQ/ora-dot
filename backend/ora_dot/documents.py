@@ -18,6 +18,7 @@ covered by the tool call's own audit row in tools.run_tool.
 """
 
 from pathlib import Path
+import re
 
 from .audit import now_iso
 from .config import Settings
@@ -25,6 +26,116 @@ from .database import Database, row_to_dict
 
 _TITLE_MAX = 200
 _SEARCH_LIMIT = 20
+
+# Passages (P2): a document is split into citable passages, each with a
+# stable ID "d<doc>-p<index>". The model is shown ONLY these IDs, and
+# the backend verifies a cited ID against the IDs the tools returned
+# in the same run. Splitting is deterministic: same text, same IDs.
+_PASSAGE_MAX = 600
+_PASSAGE_RE = re.compile(r"^d(\d+)-p(\d+)$")
+
+
+def passage_id(doc_id: int, index: int) -> str:
+    """Stable ID for one passage of one document."""
+    return f"d{doc_id}-p{index}"
+
+
+def parse_passage_id(passage_id_: str) -> tuple[int, int] | None:
+    """Parse "d12-p3" -> (12, 3). None for anything else."""
+    m = _PASSAGE_RE.match((passage_id_ or "").strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def _split_long(out: list[dict], pstart: int, para: str) -> None:
+    """Append one paragraph to out, splitting it on sentence ends when
+    it is longer than _PASSAGE_MAX. Spans are exact offsets in the
+    paragraph, so a match offset always lands in one passage."""
+    if len(para) <= _PASSAGE_MAX:
+        out.append({"start": pstart, "end": pstart + len(para), "text": para})
+        return
+    cur_start: int | None = None
+    cur_end = 0
+    for m in re.finditer(r"[^.!?]+(?:[.!?]+|$)", para):
+        s, e = m.span()
+        if cur_start is not None and (cur_end - cur_start) + (e - s) > _PASSAGE_MAX:
+            out.append({"start": pstart + cur_start, "end": pstart + cur_end,
+                        "text": para[cur_start:cur_end].strip()})
+            cur_start, cur_end = s, e
+        else:
+            if cur_start is None:
+                cur_start = s
+            cur_end = e
+    if cur_start is not None:
+        out.append({"start": pstart + cur_start, "end": pstart + cur_end,
+                    "text": para[cur_start:cur_end].strip()})
+
+
+def _passages_with_offsets(text: str) -> list[dict]:
+    """Split text into passages with exact char offsets.
+
+    Paragraphs (blank-line separated); a paragraph longer than
+    _PASSAGE_MAX is split on sentence ends. Returns
+    [{start, end, text}]."""
+    out: list[dict] = []
+    bounds = [m.span() for m in re.finditer(r"\n\s*\n", text)]
+    spans: list[tuple[int, int]] = []
+    prev = 0
+    for s, e in bounds:
+        spans.append((prev, s))
+        prev = e
+    spans.append((prev, len(text)))
+    for s, e in spans:
+        chunk = text[s:e]
+        stripped = chunk.strip()
+        if not stripped:
+            continue
+        pstart = s + (len(chunk) - len(chunk.lstrip()))
+        _split_long(out, pstart, stripped)
+    return out
+
+
+def split_passages(text: str) -> list[str]:
+    """The passage texts of a document, in order."""
+    return [p["text"] for p in _passages_with_offsets(text or "")]
+
+
+def get_passages(db: Database, doc_id: int) -> list[dict]:
+    """Every passage of one document: {passage_id, doc_id, title, text}.
+
+    Empty when the row is missing or the file cannot be read — an
+    unreadable file has no citable passages.
+    """
+    doc = get_document(db, doc_id)
+    if doc is None or not doc.get("ok"):
+        return []
+    return [{"passage_id": passage_id(doc_id, i), "doc_id": doc_id,
+             "title": doc["title"], "text": p["text"]}
+            for i, p in enumerate(_passages_with_offsets(doc.get("content") or ""))]
+
+
+def resolve_passage(db: Database, passage_id_: str) -> dict | None:
+    """Resolve one passage ID to its real excerpt from the store:
+    {passage_id, doc_id, title, excerpt}. None when the ID is malformed,
+    the document is gone, the index is out of range, or the file cannot
+    be read. Re-reads the file, so it works after a restart."""
+    parsed = parse_passage_id(passage_id_)
+    if parsed is None:
+        return None
+    doc_id, index = parsed
+    passages = get_passages(db, doc_id)
+    if index >= len(passages):
+        return None
+    p = passages[index]
+    return {"passage_id": p["passage_id"], "doc_id": doc_id,
+            "title": p["title"], "excerpt": p["text"]}
+
+
+def get_document_by_path(db: Database, path: str) -> dict | None:
+    """The document row for an exact stored path, or None."""
+    row = db.query_one("SELECT * FROM documents WHERE path = ?", (str(path),))
+    return row_to_dict(row) if row is not None else None
 
 
 def docs_dir(settings: Settings) -> Path:
@@ -176,8 +287,14 @@ def search_documents(db: Database, query: str) -> list[dict]:
     here: a comparison question names two documents, and no single
     document contains both names — "Bluepeak Northline training" must
     return both proposals. Returns up to 20 matches: {id, title, path,
-    snippet}. A match in the title or path returns the title as the
-    snippet; a content match returns the text around the first word hit.
+    snippet, passage_id}. A match in the title or path returns the title
+    as the snippet; a content match returns the text around the first
+    word hit.
+    P2: a content-only match also carries the passage_id of the passage
+    the first word hit sits in, so the model can cite it — and only it.
+    A title/path match carries passage_id None: the snippet is the
+    title, not document text, so there is nothing to cite. The matching
+    itself is unchanged; this only labels where a content match is.
     """
     words = list(dict.fromkeys((query or "").split()))
     if not words:
@@ -201,6 +318,8 @@ def search_documents(db: Database, query: str) -> list[dict]:
         scored[r["id"]] = {
             "id": r["id"], "title": r["title"], "path": r["path"],
             "snippet": r["title"], "score": score,
+            # Title/path match: no passage retrieved, nothing to cite.
+            "passage_id": None,
         }
     if len(scored) < _SEARCH_LIMIT:
         all_rows = db.query("SELECT id, title, path FROM documents ORDER BY id DESC")
@@ -218,16 +337,23 @@ def search_documents(db: Database, query: str) -> list[dict]:
                 scored[r["id"]]["score"] += len(hits)
                 continue
             first = min(hits, key=lambda w: lowered.find(w))
+            idx = lowered.find(first)
+            pid = None
+            for i, p in enumerate(_passages_with_offsets(text)):
+                if p["start"] <= idx < p["end"]:
+                    pid = passage_id(r["id"], i)
+                    break
             scored[r["id"]] = {
                 "id": r["id"], "title": r["title"], "path": r["path"],
                 "snippet": _snippet(text, first), "score": len(hits),
+                "passage_id": pid,
             }
             if len(scored) >= _SEARCH_LIMIT:
                 break
     ordered = sorted(scored.values(), key=lambda d: (-d["score"], -d["id"]))
     return [
         {"id": d["id"], "title": d["title"], "path": d["path"],
-         "snippet": d["snippet"]}
+         "snippet": d["snippet"], "passage_id": d["passage_id"]}
         for d in ordered[:_SEARCH_LIMIT]
     ]
 

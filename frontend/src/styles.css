@@ -52,6 +52,16 @@ main { display: flex; flex: 1; min-height: 0; }
 .card .doc-content { max-height: 400px; overflow-y: auto; background: #12141a; border: 1px solid #2a2e39; border-radius: 8px; padding: 10px; }
 .row { display: flex; gap: 8px; margin-top: 8px; }
 .badge.proposed { background: #713f12; color: #fbbf24; }
+.missing-note { color: #fbbf24; font-size: 13px; margin-top: 8px; }
+.invalid-note { color: #f87171; font-size: 13px; margin-top: 8px; }
+.sources { margin-top: 10px; border-top: 1px solid #2a2e39; padding-top: 8px; }
+.sources-title { font-size: 12px; color: #9aa0ae; margin-bottom: 6px; }
+.src-card { border: 1px solid #2a2e39; border-left: 3px solid #2563eb; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; background: #12141a; }
+.src-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.src-id { color: #93c5fd; font-size: 12px; }
+.src-excerpt { white-space: pre-wrap; word-break: break-word; font-size: 13px; color: #c9cdd6; margin-top: 6px; }
+.src-btn { margin-top: 6px; padding: 5px 10px; border-radius: 6px; border: 1px solid #2a2e39; background: transparent; color: #93c5fd; font-size: 13px; cursor: pointer; }
+.src-gone { color: #f87171; font-size: 13px; margin-top: 6px; }
 .qr { background: #fff; padding: 12px; display: inline-block; border-radius: 10px; margin: 10px 0; }
 .setup { max-width: 480px; margin: 80px auto; padding: 0 16px; }
 .setup h1 { font-size: 22px; margin-bottom: 8px; }

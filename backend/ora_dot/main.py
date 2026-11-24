@@ -15,9 +15,9 @@ from fastapi.staticfiles import StaticFiles
 from . import browser, pairing
 from .access import DeviceAuthMiddleware
 from .api import (
-    audit_router, browser_router, chat_router, documents_router,
-    health_router, memory_router, notes_router, pairing_router,
-    setup_router, skills_router, tools_router,
+    audit_router, browser_router, chat_router, citations_router,
+    documents_router, health_router, memory_router, notes_router,
+    pairing_router, setup_router, skills_router, tools_router,
 )
 from .config import settings
 from .database import Database
@@ -63,6 +63,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(chat_router)
+    app.include_router(citations_router)
     app.include_router(tools_router)
     app.include_router(audit_router)
     app.include_router(skills_router)

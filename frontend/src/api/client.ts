@@ -3,6 +3,21 @@ export interface ChatMessage {
   content: string;
   skill?: string;
   structured?: Record<string, unknown> | null;
+  // P2: verified citations attached to this answer (excerpt opens on
+  // click), IDs the model cited but never retrieved, and whether the
+  // answer says the evidence is missing.
+  citations?: Citation[];
+  citations_invalid?: string[];
+  missing_evidence?: boolean;
+}
+
+// P2: one verified claim-level citation — a passage ID the tools
+// returned in that run, resolved to its real excerpt from the store.
+export interface Citation {
+  passage_id: string;
+  doc_id: number;
+  title: string;
+  excerpt: string;
 }
 
 // One chat run: its real stage, its terminal state, and the three
@@ -23,6 +38,9 @@ export interface ChatRun {
     skill: string;
     structured: Record<string, unknown> | null;
     status: string;
+    citations: Citation[];
+    citations_invalid: string[];
+    missing_evidence: boolean;
   } | null;
   error: string | null;
   actions_count: number;
@@ -175,6 +193,18 @@ export const api = {
   chatRun: (run_id: string) => req<ChatRun>(`/api/chat/runs/${run_id}`),
   chatStop: (run_id: string) =>
     req<StopResult>(`/api/chat/runs/${run_id}/stop`, { method: "POST" }),
+  // P2 citations: verified citations saved for one run (survives a
+  // restart), and one passage ID resolved to its real excerpt.
+  citations: {
+    run: (run_id: string) =>
+      req<{ run_id: string; citations: Citation[] }>(
+        `/api/chat/runs/${run_id}/citations`,
+      ),
+    get: (passage_id: string) =>
+      req<{ citation: Citation }>(
+        `/api/citations/${encodeURIComponent(passage_id)}`,
+      ),
+  },
   audit: (limit = 100) =>
     req<{ events: AuditEvent[]; total: number }>(`/api/audit?limit=${limit}`),
   memory: {
