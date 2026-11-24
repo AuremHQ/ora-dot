@@ -237,6 +237,33 @@ export interface ScheduledTask {
   last_detail: string;
 }
 
+// Browser agent (v2 item 6): one multi-step web task in the real
+// browser, behind the same approval gates.
+export interface BrowserAgentRun {
+  id: number;
+  task: string;
+  driver: string;
+  status:
+    | "running"
+    | "awaiting_approval"
+    | "done"
+    | "stopped"
+    | "failed";
+  conversation_id: string | null;
+  pending_approval_id: number | null;
+  pending_approval?: Approval | null;
+  steps: Array<{ turn: number; tool: string; what: string; args: Record<string, unknown> }>;
+  summary: string;
+  confirmation: string;
+  downloads: string[];
+  outstanding: string[];
+  approvals_granted: number;
+  approvals_denied: number;
+  started_at: string;
+  finished_at: string | null;
+  seconds: number;
+}
+
 // Dot v2 — Chrome extension status (GET /api/extension/status).
 export interface ExtensionStatus {
   ok: boolean;
@@ -382,6 +409,37 @@ export const api = {
     revoke: (id: number) =>
       req<{ ok: boolean; error?: string }>(
         `/api/pairing/devices/${id}/revoke`,
+        { method: "POST" },
+      ),
+  },
+  // Browser agent: start a run, poll it, give a secret for one
+  // run, resume after approval, stop it.
+  browserAgent: {
+    start: (task: string) =>
+      req<BrowserAgentRun>("/api/browser-agent/run", {
+        method: "POST",
+        body: JSON.stringify({ task }),
+      }),
+    list: () =>
+      req<{ runs: BrowserAgentRun[] }>("/api/browser-agent/runs"),
+    get: (id: number) =>
+      req<BrowserAgentRun>(`/api/browser-agent/runs/${id}`),
+    secret: (id: number, name: string, value: string) =>
+      req<{ ok: boolean; error?: string }>(
+        `/api/browser-agent/runs/${id}/secret`,
+        {
+          method: "POST",
+          body: JSON.stringify({ name, value }),
+        },
+      ),
+    resume: (id: number) =>
+      req<BrowserAgentRun>(`/api/browser-agent/runs/${id}/resume`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
+    stop: (id: number) =>
+      req<{ ok: boolean; run?: BrowserAgentRun; error?: string }>(
+        `/api/browser-agent/runs/${id}/stop`,
         { method: "POST" },
       ),
   },

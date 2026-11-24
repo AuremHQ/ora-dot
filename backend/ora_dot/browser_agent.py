@@ -1,0 +1,345 @@
+"""Browser agent — a multi-step web task, one gated action at a time.
+
+A run is a row in ``browser_agent_runs``: the task in plain words, a
+status, the ordered steps taken, the pending approval (if any), and
+the Done summary. The loop is the existing chat loop
+(``run_chat_async``) with the ``browser-agent`` skill, whose tools are
+ONLY the five browser tools. Reads run at once; a sensitive action
+opens an approval card and the run PAUSES (status
+``awaiting_approval``) until the user approves or rejects it. On
+approve, the run resumes and the model re-calls the same tool — the
+gate's ``find_executed`` returns the executed result instead of
+running twice. On reject, the run stops cleanly with a plain message.
+
+Secrets (a password the user types at run time) live ONLY in the
+module-level ``_RUN_SECRETS`` dict, keyed by run id — never in the
+database, never in the audit log, never in a step record. They are
+dropped the moment the run reaches a terminal status. A step that
+filled a credential records the selector only, never the value.
+"""
+
+import json
+import re
+from datetime import datetime, timezone
+
+from . import audit, gates
+from .agent import run_chat_async
+from .config import Settings
+from .database import Database
+
+# run id -> {secret name: value}, memory only. Cleared on terminal status.
+_RUN_SECRETS: dict[int, dict[str, str]] = {}
+# agent run id -> live chat run id, for Stop.
+_LIVE_CHAT_RUN: dict[int, str] = {}
+
+TERMINAL_STATUSES = ("stopped", "done", "failed")
+_URL_HOST_RE = re.compile(r"https?://([^/:\s]+)")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _public(row) -> dict:
+    """The run as the API and the UI see it: the Done-card fields are
+    top-level (steps, seconds, approvals, confirmation, downloads,
+    summary text, outstanding), not nested in a summary dict."""
+    steps = json.loads(row["steps_json"] or "[]")
+    summary = json.loads(row["summary_json"] or "{}")
+    return {
+        "id": row["id"],
+        "task": row["task"],
+        "conversation_id": row["conversation_id"],
+        "status": row["status"],
+        "driver": row["driver"],
+        "pending_approval_id": row["pending_approval_id"],
+        "steps": steps,
+        "summary": summary.get("summary", ""),
+        "confirmation": summary.get("confirmation", ""),
+        "downloads": summary.get("downloads", []),
+        "outstanding": summary.get("outstanding", []),
+        "approvals_granted": summary.get("approvals_granted", 0),
+        "approvals_denied": summary.get("approvals_denied", 0),
+        "seconds": summary.get("seconds", 0),
+        "detail": row["detail"],
+        "created_at": row["created_at"],
+        "finished_at": row["finished_at"],
+    }
+
+
+def create_run(db: Database, task: str, driver: str = "playwright") -> dict:
+    """Open a run row. Status 'running'; the caller drives the turns."""
+    db.execute(
+        "INSERT INTO browser_agent_runs (task, status, driver, "
+        "steps_json, summary_json, created_at) VALUES (?, 'running', ?, "
+        "'[]', '{}', ?)",
+        (task, driver, _now_iso()),
+    )
+    row = db.query_one(
+        "SELECT * FROM browser_agent_runs ORDER BY id DESC LIMIT 1")
+    audit.log_event(db, actor="browser-agent", kind="browser-agent",
+                    action="start", target=f"run {row['id']}",
+                    detail=f"driver={driver}", status="ok")
+    return _public(row)
+
+
+def get_run(db: Database, run_id: int) -> dict | None:
+    row = db.query_one(
+        "SELECT * FROM browser_agent_runs WHERE id = ?", (run_id,))
+    return _public(row) if row else None
+
+
+def list_runs(db: Database, limit: int = 20) -> list[dict]:
+    rows = db.query(
+        "SELECT * FROM browser_agent_runs ORDER BY id DESC LIMIT ?",
+        (limit,))
+    return [_public(r) for r in rows]
+
+
+def _set_run(db: Database, run_id: int, **fields) -> None:
+    if not fields:
+        return
+    sets = ", ".join(f"{k} = ?" for k in fields)
+    db.execute(
+        f"UPDATE browser_agent_runs SET {sets} WHERE id = ?",
+        (*fields.values(), run_id),
+    )
+
+
+def _finish(db: Database, run_id: int, status: str, detail: str = "",
+            summary: dict | None = None) -> None:
+    # A run that ends stopped or failed must not leave its approval
+    # card hanging: a rejected step is a plain stop, not a lingering
+    # "waiting" card.
+    if status in ("stopped", "failed"):
+        row = db.query_one(
+            "SELECT pending_approval_id FROM browser_agent_runs "
+            "WHERE id = ?", (run_id,))
+        pending_id = row["pending_approval_id"] if row else None
+        if pending_id:
+            try:
+                gates.reject(db, pending_id)
+            except Exception:  # noqa: BLE001 — the stop still stands
+                pass
+    fields: dict = {"status": status, "detail": detail,
+                    "finished_at": _now_iso(),
+                    "pending_approval_id": None}
+    if summary is not None:
+        fields["summary_json"] = json.dumps(summary, default=str)
+    _set_run(db, run_id, **fields)
+    _RUN_SECRETS.pop(run_id, None)
+    _LIVE_CHAT_RUN.pop(run_id, None)
+    audit.log_event(db, actor="browser-agent", kind="browser-agent",
+                    action=status, target=f"run {run_id}",
+                    detail=detail[:500], status="ok")
+
+
+def set_run_secret(run_id: int, name: str, value: str) -> None:
+    """Hold a secret for this run only, in memory. The value is never
+    stored in the database or the audit log."""
+    _RUN_SECRETS.setdefault(run_id, {})[name] = value
+
+
+def run_secrets(run_id: int) -> dict:
+    return dict(_RUN_SECRETS.get(run_id, {}))
+
+
+def _step_what(action: dict, result: dict) -> str:
+    """One plain line for the step list — what happened, in words."""
+    tool = action.get("tool", "")
+    args = action.get("args") or {}
+    if tool == "browser_open":
+        return f"Opened {args.get('url', '')}"
+    if tool == "browser_read":
+        return "Read the open page"
+    if tool == "browser_click":
+        return f"Clicked {args.get('selector', '')}"
+    if tool == "browser_fill":
+        cred = " (login field)" if args.get("allow_credentials") else ""
+        return f"Typed into {args.get('selector', '')}{cred}"
+    if tool == "browser_download":
+        return f"Downloaded {result.get('filename') or args.get('url', '')}"
+    if tool == "browser_close":
+        return "Closed the browser"
+    return tool
+
+
+def _sanitise_action(action: dict, turn: int) -> dict:
+    """A step for the record: tool + plain words + args, but a
+    credential fill keeps the selector only — the value never reaches
+    the database."""
+    args = dict(action.get("args") or {})
+    if action.get("tool") == "browser_fill":
+        args = {"selector": args.get("selector", ""),
+                "credential": bool(args.get("allow_credentials"))}
+    result = action.get("result") or {}
+    # A gated download runs at approval time, outside any turn — the
+    # re-call after approval only gets the dedupe note, with no
+    # filename. The file name is the URL's own name in that case.
+    filename = str(result.get("filename", ""))[:200]
+    if not filename and action.get("tool") == "browser_download" \
+            and result.get("ok"):
+        filename = (action.get("args") or {}).get("url", "") \
+            .rstrip("/").rsplit("/", 1)[-1][:200]
+    return {
+        "turn": turn,
+        "tool": action.get("tool", ""),
+        "what": _step_what(action, result),
+        "args": args,
+        "ok": bool(result.get("ok")),
+        "error": str(result.get("error", ""))[:300] if not result.get("ok") else "",
+        "url": str(result.get("url", ""))[:500],
+        "title": str(result.get("title", ""))[:200],
+        "filename": filename,
+    }
+
+
+def _append_steps(db: Database, run_id: int, actions: list[dict]) -> None:
+    row = db.query_one(
+        "SELECT steps_json FROM browser_agent_runs WHERE id = ?",
+        (run_id,))
+    steps = json.loads(row["steps_json"] or "[]") if row else []
+    base = len(steps)
+    steps.extend(_sanitise_action(a, base + i + 1)
+                 for i, a in enumerate(actions))
+    _set_run(db, run_id, steps_json=json.dumps(steps, default=str))
+
+
+def extract_domains(task: str, settings: Settings) -> list[str]:
+    """Hosts named in the task, plus the demo portal's host when the
+    task mentions it. These become the browser-use driver's
+    allowed_domains for the run."""
+    hosts = _URL_HOST_RE.findall(task or "")
+    if settings.demo_base_url in (task or ""):
+        host = settings.demo_base_url.split("://", 1)[-1].split("/", 1)[0]
+        hosts.append(host)
+    seen = []
+    for h in hosts:
+        if h not in seen:
+            seen.append(h)
+    return seen
+
+
+def build_summary(db: Database, run_id: int, structured: dict | None,
+                  reply: str, started_at: str) -> dict:
+    """The Done card: steps, seconds, approvals, downloads,
+    confirmation — all from the run's own records, never invented."""
+    row = db.query_one(
+        "SELECT * FROM browser_agent_runs WHERE id = ?", (run_id,))
+    steps = json.loads(row["steps_json"] or "[]") if row else []
+    gate_run_id = f"browser-agent-{run_id}"
+    approvals = db.query(
+        "SELECT status FROM approvals WHERE run_id = ?", (gate_run_id,))
+    granted = sum(1 for a in approvals if a["status"] == "executed")
+    denied = sum(1 for a in approvals if a["status"] == "rejected")
+    downloads = [s["filename"] for s in steps
+                 if s.get("tool") == "browser_download" and s.get("ok")
+                 and s.get("filename")]
+    try:
+        started = datetime.fromisoformat(started_at)
+        seconds = max(0, round((datetime.now(timezone.utc) - started).total_seconds()))
+    except ValueError:
+        seconds = 0
+    summary = {
+        "steps": len(steps),
+        "seconds": seconds,
+        "approvals_granted": granted,
+        "approvals_denied": denied,
+        "downloads": downloads,
+        "confirmation": (structured or {}).get("confirmation", "") or "",
+        "summary": (structured or {}).get("summary", "") or reply or "",
+        "outstanding": (structured or {}).get("outstanding", []) or [],
+    }
+    return summary
+
+
+async def drive_run(db: Database, settings: Settings, adapter,
+                    run_id: int, first_message: str,
+                    chat_run=None) -> dict:
+    """Drive turns until the run awaits approval, finishes, fails, or
+    runs out of turns. Returns the updated run row."""
+    row = db.query_one(
+        "SELECT * FROM browser_agent_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise ValueError(f"browser-agent run {run_id} not found")
+    if row["status"] in TERMINAL_STATUSES:
+        return _public(row)
+    if row["status"] == "awaiting_approval" and row["pending_approval_id"]:
+        approval = gates.get_approval(db, row["pending_approval_id"])
+        if approval is not None and approval["status"] == "rejected":
+            _finish(db, run_id, "stopped",
+                    "Stopped — the user rejected a step.")
+            return get_run(db, run_id)
+    gate_run_id = f"browser-agent-{run_id}"
+    cid = row["conversation_id"]
+    started_at = row["created_at"]
+    message = first_message
+    try:
+        for _turn in range(settings.browser_agent_max_turns):
+            current = db.query_one(
+                "SELECT status FROM browser_agent_runs WHERE id = ?",
+                (run_id,))
+            if current is None or current["status"] in TERMINAL_STATUSES:
+                break
+            gate = gates.Gate.chat(run_id=gate_run_id,
+                                   conversation_id=cid)
+            if chat_run is not None:
+                _LIVE_CHAT_RUN[run_id] = chat_run.id
+            result = await run_chat_async(
+                db, settings, adapter, message,
+                conversation_id=cid, skill_name="browser-agent",
+                actor="browser-agent", run=chat_run, gate=gate)
+            cid = result["conversation_id"]
+            if row["conversation_id"] is None:
+                _set_run(db, run_id, conversation_id=cid)
+            _append_steps(db, run_id, result.get("actions") or [])
+            pending = result.get("pending_approvals") or []
+            if result.get("status") == "cancelled":
+                _finish(db, run_id, "stopped",
+                        "Stopped by the user.")
+                return get_run(db, run_id)
+            if result.get("status") == "failed":
+                _finish(db, run_id, "failed",
+                        str(result.get("reply", "The model could not be reached."))[:500])
+                return get_run(db, run_id)
+            if pending:
+                _set_run(db, run_id, status="awaiting_approval",
+                         pending_approval_id=pending[0]["id"])
+                audit.log_event(
+                    db, actor="browser-agent", kind="browser-agent",
+                    action="awaiting_approval", target=f"run {run_id}",
+                    detail=f"approval {pending[0]['id']}: "
+                           f"{pending[0]['what'][:200]}", status="pending")
+                return get_run(db, run_id)
+            # No tool calls this turn and nothing pending: the model
+            # has nothing more to do — the task is done.
+            if not result.get("actions"):
+                summary = build_summary(db, run_id,
+                                        result.get("structured"),
+                                        result.get("reply", ""), started_at)
+                _finish(db, run_id, "done", "", summary)
+                return get_run(db, run_id)
+            message = ("Continue the task. If it is finished, say so "
+                       "with the summary — do not repeat steps that "
+                       "already worked.")
+        else:
+            _finish(db, run_id, "failed",
+                    "Ran out of turns before the task finished — "
+                    "nothing more was tried.")
+            return get_run(db, run_id)
+    except Exception as e:  # noqa: BLE001 — a run must never die silently
+        _finish(db, run_id, "failed", f"Run failed: {e}"[:500])
+        return get_run(db, run_id)
+    return get_run(db, run_id)
+
+
+def stop_run(db: Database, run_id: int) -> dict | None:
+    """Mark a run stopped. The caller also cancels the live chat run
+    (see _LIVE_CHAT_RUN) when one is driving it."""
+    row = get_run(db, run_id)
+    if row is None:
+        return None
+    if row["status"] in TERMINAL_STATUSES:
+        return row
+    _finish(db, run_id, "stopped", "Stopped by the user.")
+    return get_run(db, run_id)

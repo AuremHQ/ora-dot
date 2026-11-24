@@ -46,7 +46,7 @@ KNOWN_TOOLS = {
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 FALLBACK_SKILL = "general-assistant"
 
-# The 15-skill starter pack, in order. Order is the tie-breaker when two
+# The 16-skill starter pack, in order. Order is the tie-breaker when two
 # skills match the same number of keywords.
 STARTER_SKILLS = [
     "general-assistant",
@@ -64,6 +64,7 @@ STARTER_SKILLS = [
     "files-organize",
     "spreadsheet-analyze",
     "schedule-task",
+    "browser-agent",
 ]
 
 
