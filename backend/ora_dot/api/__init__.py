@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from .. import access, agent, audit, browser, citations, documents, memory, notes, pairing, skills, tools
+from ..autopilot import autopilot_router
 from ..config import Settings
 from ..database import Database
 from ..models import OllamaAdapter
