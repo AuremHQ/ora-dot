@@ -6,6 +6,7 @@
 
 export type SectionId =
   | "chat"
+  | "browser-agent"
   | "approvals"
   | "tasks"
   | "documents"
@@ -31,6 +32,7 @@ export interface Section {
 
 export const SECTIONS: Section[] = [
   { id: "chat", label: "Chat", status: "live" },
+  { id: "browser-agent", label: "Browser Agent", status: "live" },
   { id: "approvals", label: "Approvals", status: "live" },
   { id: "tasks", label: "Scheduled Tasks", status: "live" },
   { id: "documents", label: "Documents & Links", status: "live" },

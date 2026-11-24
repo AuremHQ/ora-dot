@@ -2,13 +2,14 @@
 + Phase 5 owner setup / device pairing)."""
 
 import asyncio
+import re
 import time
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, citations, documents, gates, gui, memory, notes, pairing, scheduler, skills, tools
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, memory, notes, pairing, scheduler, skills, tools
 from ..autopilot import autopilot_router
 from ..config import Settings
 from ..database import Database
@@ -845,3 +846,206 @@ def extension_action_endpoint(body: ExtensionAction, request: Request):
     gate = gates.Gate.extension()
     return tools.run_tool(db, settings, body.tool, body.args,
                           actor=actor, gate=gate)
+
+
+# --- Browser agent ---------------------------------------------------------
+# A multi-step web task in the real browser, one gated action at a
+# time. Start returns the run at once (202); the run is driven in the
+# background and polled. A sensitive step pauses the run with a pending
+# approval — approve it (existing /api/approvals endpoint), then resume
+# here. A secret the user types at approval time is held in memory
+# only, for this run, and never stored.
+
+browser_agent_router = APIRouter()
+
+
+class BrowserAgentRunRequest(BaseModel):
+    task: str
+    kind: str | None = None  # 'chromium' (default) or 'chrome'
+    headless: bool | None = None
+
+
+class BrowserAgentSecretRequest(BaseModel):
+    name: str
+    value: str
+
+
+class BrowserAgentResumeRequest(BaseModel):
+    note: str | None = None
+
+
+async def _execute_agent_run(app, run_id: int, first_message: str,
+                             chat_run) -> None:
+    """Worker task for one browser-agent run. Drives the turns under
+    the one-active-run slot, so it never fights a chat run for the GPU.
+    The terminal state is set by browser_agent.drive_run itself. A
+    Stop cancels this task (the registry attached it to chat_run)."""
+    registry: RunRegistry = app.state.runs
+    db: Database = app.state.db
+    settings: Settings = app.state.settings
+    adapter: OllamaAdapter = app.state.adapter
+    try:
+        async with registry.slot():
+            await browser_agent.drive_run(
+                db, settings, adapter, run_id, first_message,
+                chat_run=chat_run)
+    except asyncio.CancelledError:
+        browser_agent.stop_run(db, run_id)
+        raise
+    except Exception as e:  # noqa: BLE001 — a run must never die silently
+        browser_agent.stop_run(db, run_id)
+        audit.log_event(db, actor="browser-agent", kind="browser-agent",
+                        action="failed", target=f"run {run_id}",
+                        detail=f"run failed: {e}", status="failed")
+
+
+@browser_agent_router.post("/api/browser-agent/run", status_code=202)
+async def start_browser_agent_run(body: BrowserAgentRunRequest,
+                                  request: Request):
+    """Start a browser-agent run. Returns the run at once — poll
+    GET /api/browser-agent/runs/{id} for steps and the Done card."""
+    db = _db(request)
+    settings = _settings(request)
+    task = (body.task or "").strip()
+    if not task:
+        return JSONResponse({"error": "task is empty"}, status_code=400)
+    driver = settings.browser_driver
+    if driver == "browser-use":
+        browser.configure_browser_use_driver(
+            settings,
+            allowed_domains=browser_agent.extract_domains(task, settings),
+            secrets={},
+            kind=body.kind or "chromium",
+            headless=True if body.headless is None else body.headless)
+    row = browser_agent.create_run(db, task, driver=driver)
+    registry: RunRegistry = request.app.state.runs
+    chat_run = registry.create(
+        message=task, conversation_id=None,
+        skill="browser-agent", actor="browser-agent")
+    registry.start(chat_run, _execute_agent_run(
+        request.app, row["id"], task, chat_run))
+    return row
+
+
+@browser_agent_router.get("/api/browser-agent/runs")
+def list_browser_agent_runs(request: Request):
+    return {"runs": browser_agent.list_runs(_db(request))}
+
+
+@browser_agent_router.get("/api/browser-agent/runs/{run_id}")
+def get_browser_agent_run(run_id: int, request: Request):
+    db = _db(request)
+    row = browser_agent.get_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    if row["pending_approval_id"]:
+        row["pending_approval"] = gates.get_approval(
+            db, row["pending_approval_id"])
+    return row
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/secret")
+async def set_browser_agent_secret(run_id: int,
+                                   body: BrowserAgentSecretRequest,
+                                   request: Request):
+    """Hold a secret for this run only, in memory. The value is never
+    stored in the database or the audit log. Used when the user types a
+    password at approval time: send it here, then approve the card,
+    then resume the run."""
+    from ..browser_use_driver import is_secret_placeholder
+
+    db = _db(request)
+    row = browser_agent.get_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    if row["status"] != "awaiting_approval":
+        return JSONResponse(
+            {"error": f"run {run_id} is {row['status']} — a secret can "
+                      "only be given while it awaits approval"},
+            status_code=400)
+    name = (body.name or "").strip()
+    if not name or not re.match(r"^[A-Za-z0-9_-]{1,64}$", name):
+        return JSONResponse({"error": "bad secret name"}, status_code=400)
+    if not body.value:
+        return JSONResponse({"error": "secret value is empty"},
+                            status_code=400)
+    browser_agent.set_run_secret(run_id, name, body.value)
+    if _settings(request).browser_driver == "browser-use":
+        driver = browser.get_browser_use_driver(_settings(request))
+        driver.set_secrets(browser_agent.run_secrets(run_id))
+    audit.log_event(db, actor="user", kind="browser-agent",
+                    action="secret", target=f"run {run_id}",
+                    detail=f"secret '{name}' given for this run only",
+                    status="ok")
+    return {"ok": True, "run_id": run_id, "name": name}
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/resume",
+                           status_code=202)
+async def resume_browser_agent_run(run_id: int,
+                                   body: BrowserAgentResumeRequest,
+                                   request: Request):
+    """Resume a run that awaits approval. The pending approval must
+    already be decided: approved -> the run continues from that step
+    (the model re-calls the approved tool and gets its result);
+    rejected -> the run stops cleanly with a plain message."""
+    db = _db(request)
+    row = browser_agent.get_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    if row["status"] != "awaiting_approval":
+        return JSONResponse(
+            {"error": f"run {run_id} is {row['status']} — only a run "
+                      "awaiting approval can be resumed"},
+            status_code=400)
+    approval = gates.get_approval(db, row["pending_approval_id"] or -1)
+    if approval is None:
+        return JSONResponse({"error": "pending approval not found"},
+                            status_code=400)
+    if approval["status"] == "pending" or approval["status"] == "awaiting_second":
+        return JSONResponse(
+            {"error": "approve or reject the pending step first"},
+            status_code=400)
+    if approval["status"] == "rejected":
+        browser_agent.stop_run(db, run_id)
+        audit.log_event(db, actor="user", kind="browser-agent",
+                        action="stopped", target=f"run {run_id}",
+                        detail=f"user rejected: {approval['what'][:200]}",
+                        status="ok")
+        return browser_agent.get_run(db, run_id)
+    note = (body.note or "").strip()
+    if not note:
+        args = approval.get("args") or {}
+        note = (f"The user approved: {approval['what']}. Call "
+                f"{approval['tool']} again with exactly these arguments: "
+                f"{args} — the result is ready. Then continue the task.")
+    registry: RunRegistry = request.app.state.runs
+    chat_run = registry.create(
+        message=note, conversation_id=row["conversation_id"],
+        skill="browser-agent", actor="browser-agent")
+    registry.start(chat_run, _execute_agent_run(
+        request.app, run_id, note, chat_run))
+    return browser_agent.get_run(db, run_id)
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/stop")
+async def stop_browser_agent_run(run_id: int, request: Request):
+    """Stop a run. Idempotent: stopping a finished run reports its
+    real state, never an error."""
+    db = _db(request)
+    registry: RunRegistry = request.app.state.runs
+    chat_run_id = browser_agent._LIVE_CHAT_RUN.get(run_id)
+    if chat_run_id:
+        registry.request_stop(chat_run_id)
+    row = browser_agent.stop_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    return {"ok": True, "run": row}

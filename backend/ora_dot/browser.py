@@ -317,6 +317,75 @@ def close_worker() -> None:
         worker, _WORKER = _WORKER, None
     if worker is not None:
         worker.stop()
+    close_browser_use_driver()
+
+
+# --- driver switch ---------------------------------------------------------
+# The browser tools run through ONE driver: the Playwright worker
+# (default, ``ORA_DOT_BROWSER_DRIVER=playwright``) or the browser-use
+# driver (``browser-use`` — local Chrome over CDP, Dot-authored cells
+# only). Both expose the same five methods, so the tools, the gate,
+# and the audit events do not change. The browser-use driver stays
+# behind this switch until it proves out live on a real PC.
+
+_BU_DRIVER = None
+_BU_CONFIG: dict = {}
+
+
+def configure_browser_use_driver(settings: Settings, allowed_domains=None,
+                                 secrets=None, kind: str = "chromium",
+                                 headless: bool = True) -> None:
+    """Set the browser-use driver's config for the next run, stopping
+    any driver that is running with an older config. ``secrets`` lives
+    in memory only — it is never written to disk or the database."""
+    close_browser_use_driver()
+    _BU_CONFIG.clear()
+    _BU_CONFIG.update({
+        "settings": settings,
+        "allowed_domains": list(allowed_domains or []),
+        "secrets": dict(secrets or {}),
+        "kind": kind,
+        "headless": headless,
+    })
+
+
+def get_browser_use_driver(settings: Settings):
+    """The browser-use driver singleton for this config."""
+    global _BU_DRIVER
+    with _WORKER_LOCK:
+        if _BU_DRIVER is None:
+            from .browser_use_driver import BrowserUseDriver
+
+            cfg = _BU_CONFIG or {}
+            _BU_DRIVER = BrowserUseDriver(
+                cfg.get("settings", settings),
+                allowed_domains=cfg.get("allowed_domains"),
+                secrets=cfg.get("secrets"),
+                kind=cfg.get("kind", "chromium"),
+                headless=cfg.get("headless", True),
+            )
+        return _BU_DRIVER
+
+
+def close_browser_use_driver() -> None:
+    """Stop the browser-use driver, if one is running."""
+    global _BU_DRIVER
+    with _WORKER_LOCK:
+        driver, _BU_DRIVER = _BU_DRIVER, None
+    if driver is not None:
+        driver.stop()
+
+
+def get_driver(settings: Settings):
+    """The active browser driver: Playwright worker by default,
+    browser-use driver when the switch says so."""
+    if str(getattr(settings, "browser_driver", "playwright")).lower() == "browser-use":
+        return get_browser_use_driver(settings)
+    return get_worker(settings)
+
+
+def _is_browser_use(settings: Settings) -> bool:
+    return str(getattr(settings, "browser_driver", "playwright")).lower() == "browser-use"
 
 
 def _audit(db: Database, action: str, target: str, result: dict,
@@ -339,11 +408,16 @@ def _audit(db: Database, action: str, target: str, result: dict,
 
 
 def open_page(db: Database, settings: Settings, url: str) -> dict:
-    """Open a public page in the worker; returns title, url, text."""
+    """Open a page in the active driver; returns title, url, text.
+
+    Playwright: public URLs only (existing rule). browser-use: the
+    driver enforces its own rules — public URLs, or the demo portal
+    on loopback, inside the run's allowed domains."""
     timer = audit.Timer()
     try:
-        _validate_public_url(url)
-        result = get_worker(settings).open(url)
+        if not _is_browser_use(settings):
+            _validate_public_url(url)
+        result = get_driver(settings).open(url)
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
     _audit(db, "open", url, result, timer)
@@ -351,10 +425,10 @@ def open_page(db: Database, settings: Settings, url: str) -> dict:
 
 
 def read_page(db: Database, settings: Settings) -> dict:
-    """Read the text of the page currently open in the worker."""
+    """Read the text of the page currently open in the driver."""
     timer = audit.Timer()
     try:
-        result = get_worker(settings).read()
+        result = get_driver(settings).read()
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
     _audit(db, "read", result.get("url", ""), result, timer)
@@ -368,7 +442,7 @@ def click_element(db: Database, settings: Settings, selector: str) -> dict:
         result = {"ok": False, "error": "selector is empty"}
     else:
         try:
-            result = get_worker(settings).click(selector)
+            result = get_driver(settings).click(selector)
         except BrowserError as e:
             result = {"ok": False, "error": str(e)}
     _audit(db, "click", selector, result, timer)
@@ -384,7 +458,7 @@ def fill_field(db: Database, settings: Settings, selector: str,
         result = {"ok": False, "error": "selector is empty"}
     else:
         try:
-            result = get_worker(settings).fill(
+            result = get_driver(settings).fill(
                 selector, value, allow_credentials)
         except BrowserError as e:
             result = {"ok": False, "error": str(e)}
@@ -396,12 +470,13 @@ def download_file(db: Database, settings: Settings, url: str) -> dict:
     """Download a file into the app's downloads folder."""
     timer = audit.Timer()
     try:
-        _validate_public_url(url)
+        if not _is_browser_use(settings):
+            _validate_public_url(url)
         settings.downloads_dir.mkdir(parents=True, exist_ok=True)
-        result = get_worker(settings).download(url, settings.downloads_dir)
+        result = get_driver(settings).download(url, settings.downloads_dir)
         if result.get("ok"):
             # Belt and braces: the file must really be inside the
-            # downloads folder, whatever the worker reported.
+            # downloads folder, whatever the driver reported.
             path = Path(str(result.get("path", "")))
             try:
                 inside = path.resolve().is_relative_to(
@@ -419,10 +494,15 @@ def download_file(db: Database, settings: Settings, url: str) -> dict:
 
 
 def close_browser(db: Database, settings: Settings) -> dict:
-    """Close the browser worker."""
+    """Close the active browser driver."""
     timer = audit.Timer()
-    was_running = _WORKER is not None and _WORKER.running
-    close_worker()
+    was_running = False
+    if _is_browser_use(settings):
+        was_running = _BU_DRIVER is not None and _BU_DRIVER.running
+        close_browser_use_driver()
+    else:
+        was_running = _WORKER is not None and _WORKER.running
+        close_worker()
     result = {"ok": True, "closed": bool(was_running),
               "note": "browser closed" if was_running
                       else "browser was not running"}
@@ -431,14 +511,33 @@ def close_browser(db: Database, settings: Settings) -> dict:
 
 
 def browser_status(settings: Settings) -> dict:
-    """Is the worker running, and what page is open? (Read-only.)"""
+    """Is the driver running, and what page is open? (Read-only.)"""
+    driver_name = "browser-use" if _is_browser_use(settings) else "playwright"
+    if _is_browser_use(settings):
+        driver = _BU_DRIVER
+        if driver is None or not driver.running:
+            return {"ok": True, "running": False, "url": None,
+                    "title": None, "driver": driver_name,
+                    "downloads_dir": str(settings.downloads_dir)}
+        try:
+            result = driver.status()
+        except BrowserError as e:
+            return {"ok": False, "running": False, "url": None,
+                    "title": None, "error": str(e), "driver": driver_name,
+                    "downloads_dir": str(settings.downloads_dir)}
+        result["driver"] = driver_name
+        result["downloads_dir"] = str(settings.downloads_dir)
+        return result
     if _WORKER is None or not _WORKER.running:
         return {"ok": True, "running": False, "url": None, "title": None,
+                "driver": driver_name,
                 "downloads_dir": str(settings.downloads_dir)}
     try:
         result = _WORKER.status()
     except BrowserError as e:
         return {"ok": False, "running": False, "url": None, "title": None,
-                "error": str(e), "downloads_dir": str(settings.downloads_dir)}
+                "error": str(e), "driver": driver_name,
+                "downloads_dir": str(settings.downloads_dir)}
+    result["driver"] = driver_name
     result["downloads_dir"] = str(settings.downloads_dir)
     return result

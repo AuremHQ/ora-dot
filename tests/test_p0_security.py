@@ -146,12 +146,21 @@ def test_auth_on_every_route(tmp_path):
             routes.append((path, method.upper()))
     assert len(routes) >= 30, routes  # 36 routes at the time of the fix
     public = {"/api/setup/status", "/api/pairing/status",
-              "/api/pairing/claim", "/pair"}
+              "/api/pairing/claim", "/pair",
+              # Browser-agent demo portal: a page for the desktop
+              # browser (which has no token), loopback-only, demo data
+              # only. The middleware still serves the pairing page to
+              # any non-loopback host, and its POSTs still need a
+              # loopback Origin.
+              "/demo/invoices", "/demo/invoices/login",
+              "/demo/invoices/list", "/demo/invoices/{invoice_id}.pdf",
+              "/demo/invoices/move-date"}
 
     for path, method in routes:
         url = path.replace("{run_id}", "run-none").replace("{item_id}", "1")
         url = url.replace("{doc_id}", "1").replace("{note_id}", "1")
         url = url.replace("{device_id}", "1")
+        url = url.replace("{invoice_id}", "INV-2047")
         url = url.replace("{approval_id}", "1").replace("{task_id}", "1")
         call = getattr(client, method.lower())
         # Without a token: 401 on every route except the public ones.

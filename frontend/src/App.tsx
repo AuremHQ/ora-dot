@@ -12,6 +12,7 @@ import {
 import ActivityPanel from "./components/ActivityPanel";
 import ApprovalCard from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
+import BrowserAgentPane from "./components/BrowserAgentPane";
 import CitedSourcesPane from "./components/CitedSourcesPane";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
@@ -844,6 +845,13 @@ export default function App() {
           <NotesPane />
         ) : section === "devices" ? (
           <DevicesPane />
+        ) : section === "browser-agent" ? (
+          <BrowserAgentPane
+            approvals={approvals}
+            onApprove={handleApprove}
+            onReject={handleReject}
+            onUndo={handleUndo}
+          />
         ) : section === "approvals" ? (
           <div className="section">
             <ApprovalsPane

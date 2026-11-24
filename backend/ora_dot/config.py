@@ -38,6 +38,21 @@ class Settings:
     # real phone. Set ORA_DOT_PUBLIC_URL to the tunnel URL to pair a
     # phone for real.
     public_url: str = ""
+    # Browser agent: which driver runs the browser tools.
+    # "playwright" (default) is the isolated Playwright worker.
+    # "browser-use" is the browser-use Browser+Repl driver (local
+    # Chrome over CDP). It stays behind this switch until it proves
+    # out live on a real PC.
+    browser_driver: str = "playwright"
+    # Optional path to the Chrome/Chromium binary for the browser-use
+    # driver (env ORA_DOT_BROWSER_EXECUTABLE). Empty means "whatever
+    # Chrome is installed" — the normal case on a real PC. Set it only
+    # when Chrome lives somewhere unusual (e.g. Playwright's cached
+    # Chromium on a test machine).
+    browser_executable: str = ""
+    # Browser agent: max model turns per run (each turn may call
+    # several tools, up to max_tool_rounds each).
+    browser_agent_max_turns: int = 12
     # Dot v2: the scheduler loop (scheduled tasks run on their own).
     # Off by default; run.sh turns it on (ORA_DOT_SCHEDULER=1).
     scheduler_enabled: bool = False
@@ -62,6 +77,12 @@ class Settings:
             s.browser_timeout_seconds = int(v)
         if v := os.environ.get("ORA_DOT_PUBLIC_URL"):
             s.public_url = v.rstrip("/")
+        if v := os.environ.get("ORA_DOT_BROWSER_DRIVER"):
+            s.browser_driver = v.strip().lower()
+        if v := os.environ.get("ORA_DOT_BROWSER_EXECUTABLE"):
+            s.browser_executable = v.strip()
+        if v := os.environ.get("ORA_DOT_BROWSER_AGENT_MAX_TURNS"):
+            s.browser_agent_max_turns = int(v)
         if os.environ.get("ORA_DOT_SCHEDULER") == "1":
             s.scheduler_enabled = True
         return s
@@ -85,6 +106,22 @@ class Settings:
     @property
     def browser_profile_dir(self) -> Path:
         return self.data_dir / "browser-profile"
+
+    @property
+    def browser_use_workspace(self) -> Path:
+        """Where browser-use keeps its REPL cells and downloads for
+        a run. Cell files persist here — Dot never writes a secret
+        into a cell (credentials go through type_secret placeholders),
+        so nothing sensitive lands on disk."""
+        return self.data_dir / "browser-use-workspace"
+
+    @property
+    def demo_base_url(self) -> str:
+        """The demo invoice portal Dot serves itself, on loopback.
+        Only the browser-use driver may open loopback URLs, and only
+        this exact base URL — the Playwright worker keeps its
+        public-URLs-only rule."""
+        return f"http://127.0.0.1:{self.port}/demo/invoices"
 
 
 settings = Settings.from_env()

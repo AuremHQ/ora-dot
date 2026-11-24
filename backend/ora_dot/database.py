@@ -24,7 +24,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -179,6 +179,29 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
 
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, id);
 CREATE INDEX IF NOT EXISTS idx_tasks_enabled ON scheduled_tasks(enabled, id);
+
+-- v6 (Dot browser agent): one row per browser run. status is
+-- 'running', 'awaiting_approval', 'stopped', 'done', or 'failed'.
+-- steps_json is the ordered list of {tool, args, result} the run took
+-- (args never hold a credential value — a credential fill records the
+-- selector only). summary_json is the Done card: steps, seconds,
+-- approvals granted/denied, files downloaded, confirmation text.
+CREATE TABLE IF NOT EXISTS browser_agent_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task TEXT NOT NULL,
+    conversation_id TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    driver TEXT NOT NULL DEFAULT 'playwright',
+    pending_approval_id INTEGER,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_browser_runs_status ON browser_agent_runs(status, id);
+
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);

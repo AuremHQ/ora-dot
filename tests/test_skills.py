@@ -1,6 +1,6 @@
 """Tests for the Phase 2 skill system (no Ollama needed).
 
-Covers: the loader (all 15 starter skills, bad files rejected), the
+Covers: the loader (all 16 starter skills, bad files rejected), the
 matcher (one skill per request, explicit override, fallback), structured
 output parsing (valid JSON, embedded JSON, bad JSON falls back plainly),
 the agent integration (skill tools restricted, structured returned,
@@ -26,7 +26,7 @@ EXPECTED_SKILLS = skills.STARTER_SKILLS
 def test_loader_loads_all_starter_skills():
     registry = skills.load_skills()
     assert sorted(registry) == sorted(EXPECTED_SKILLS)
-    assert len(registry) == 15
+    assert len(registry) == 16
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()
