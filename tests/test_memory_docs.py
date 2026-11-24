@@ -106,6 +106,49 @@ def test_documents_create_search_get_delete(tmp_path):
     assert documents.delete_document(db, settings, doc["id"])["ok"] is False
 
 
+def test_documents_search_tokenizes_multiword_query(tmp_path):
+    db, settings = _setup(tmp_path)
+    blue = documents.create_document(
+        db, settings, "Bluepeak proposal",
+        "Bluepeak proposal. Price $52,500 per year. "
+        "Training: 2 sessions included.")
+    north = documents.create_document(
+        db, settings, "Northline proposal",
+        "Northline proposal. Price $48,000 per year. "
+        "Training is not included.")
+    # Matches by content only: no query word in its title or path.
+    misc = documents.create_document(
+        db, settings, "Misc notes",
+        "Remember to check the training calendar before Friday.")
+    assert blue["ok"] is True and north["ok"] is True and misc["ok"] is True
+    blue_id = blue["document"]["id"]
+    north_id = north["document"]["id"]
+    misc_id = misc["document"]["id"]
+
+    # The real failing query: no single phrase "Bluepeak Northline
+    # training" exists anywhere, but each document holds some of the
+    # words — bag-of-words search must return all three.
+    hits = documents.search_documents(db, "Bluepeak Northline training")
+    assert {h["id"] for h in hits} == {blue_id, north_id, misc_id}
+    by_id = {h["id"]: h for h in hits}
+    # Title matches keep the title as the snippet.
+    assert by_id[blue_id]["snippet"] == "Bluepeak proposal"
+    assert by_id[north_id]["snippet"] == "Northline proposal"
+    # Content match: snippet is anchored at the first word hit.
+    assert "training" in by_id[misc_id]["snippet"].lower()
+
+    # Single word still returns only its document.
+    hits = documents.search_documents(db, "Bluepeak")
+    assert [h["id"] for h in hits] == [blue_id]
+    # Exact title still ranks its document first (it matches both words).
+    hits = documents.search_documents(db, "Northline proposal")
+    assert hits[0]["id"] == north_id
+
+    # A word no document has matches nothing on its own.
+    assert documents.search_documents(db, "no-such-word") == []
+    assert documents.search_documents(db, "   ") == []
+
+
 def test_documents_register_keeps_the_file(tmp_path):
     db, settings = _setup(tmp_path)
     real = tmp_path / "outside.txt"
@@ -340,3 +383,4 @@ def test_api_documents_and_notes_flow(tmp_path):
     assert r.json()["ok"] is True
     assert client.get("/api/notes").json()["notes"] == []
     assert client.get("/api/notes/999").json()["error"]
+

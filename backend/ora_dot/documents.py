@@ -162,46 +162,74 @@ def list_documents(db: Database) -> list[dict]:
     return [row_to_dict(r) for r in rows]
 
 
+def _like_escape(word: str) -> str:
+    """Escape LIKE wildcards so a search word matches literally."""
+    return word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def search_documents(db: Database, query: str) -> list[dict]:
     """Search titles, paths, and file contents.
 
-    Returns up to 20 matches: {id, title, path, snippet}. A match in
-    the title or path returns the title as the snippet; a content match
-    returns the text around the first hit.
+    Bag-of-words search: a document matches when ANY query word appears
+    in its title/path or in its file content, ranked by how many distinct
+    query words it matches (then newest first). Strict AND cannot work
+    here: a comparison question names two documents, and no single
+    document contains both names — "Bluepeak Northline training" must
+    return both proposals. Returns up to 20 matches: {id, title, path,
+    snippet}. A match in the title or path returns the title as the
+    snippet; a content match returns the text around the first word hit.
     """
-    query = (query or "").strip()
-    if not query:
+    words = list(dict.fromkeys((query or "").split()))
+    if not words:
         return []
-    like = f"%{query}%"
+    lowered_words = [w.lower() for w in words]
+    clauses = []
+    params: list[str] = []
+    for w in words:
+        clauses.append("(title LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\')")
+        params.extend([f"%{_like_escape(w)}%", f"%{_like_escape(w)}%"])
     rows = db.query(
-        "SELECT id, title, path, managed FROM documents"
-        " WHERE title LIKE ? OR path LIKE ? ORDER BY id DESC",
-        (like, like),
+        "SELECT id, title, path FROM documents"
+        f" WHERE {' OR '.join(clauses)} ORDER BY id DESC",
+        tuple(params),
     )
-    seen: dict[int, dict] = {}
+    scored: dict[int, dict] = {}
     for r in rows:
-        d = row_to_dict(r)
-        seen[d["id"]] = {
-            "id": d["id"], "title": d["title"], "path": d["path"],
-            "snippet": d["title"],
+        title = (r["title"] or "").lower()
+        path = (r["path"] or "").lower()
+        score = sum(1 for w in lowered_words if w in title or w in path)
+        scored[r["id"]] = {
+            "id": r["id"], "title": r["title"], "path": r["path"],
+            "snippet": r["title"], "score": score,
         }
-    if len(seen) < _SEARCH_LIMIT:
+    if len(scored) < _SEARCH_LIMIT:
         all_rows = db.query("SELECT id, title, path FROM documents ORDER BY id DESC")
         for r in all_rows:
-            if r["id"] in seen:
-                continue
             try:
                 text = Path(r["path"]).read_text(encoding="utf-8")
             except Exception:  # noqa: BLE001 — unreadable file: skip it
                 continue
-            if query.lower() in text.lower():
-                seen[r["id"]] = {
-                    "id": r["id"], "title": r["title"], "path": r["path"],
-                    "snippet": _snippet(text, query),
-                }
-            if len(seen) >= _SEARCH_LIMIT:
+            lowered = text.lower()
+            hits = [w for w in lowered_words if w in lowered]
+            if not hits:
+                continue
+            if r["id"] in scored:
+                # Content evidence adds to the score; keep the title snippet.
+                scored[r["id"]]["score"] += len(hits)
+                continue
+            first = min(hits, key=lambda w: lowered.find(w))
+            scored[r["id"]] = {
+                "id": r["id"], "title": r["title"], "path": r["path"],
+                "snippet": _snippet(text, first), "score": len(hits),
+            }
+            if len(scored) >= _SEARCH_LIMIT:
                 break
-    return list(seen.values())[:_SEARCH_LIMIT]
+    ordered = sorted(scored.values(), key=lambda d: (-d["score"], -d["id"]))
+    return [
+        {"id": d["id"], "title": d["title"], "path": d["path"],
+         "snippet": d["snippet"]}
+        for d in ordered[:_SEARCH_LIMIT]
+    ]
 
 
 def delete_document(db: Database, settings: Settings, doc_id: int) -> dict:
@@ -218,3 +246,4 @@ def delete_document(db: Database, settings: Settings, doc_id: int) -> dict:
         except Exception:  # noqa: BLE001 — a stuck file must not fail the delete
             pass
     return {"ok": True, "document": doc}
+
