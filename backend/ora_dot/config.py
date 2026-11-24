@@ -38,6 +38,10 @@ class Settings:
     # real phone. Set ORA_DOT_PUBLIC_URL to the tunnel URL to pair a
     # phone for real.
     public_url: str = ""
+    # Dot v2: the scheduler loop (scheduled tasks run on their own).
+    # Off by default; run.sh turns it on (ORA_DOT_SCHEDULER=1).
+    scheduler_enabled: bool = False
+    scheduler_poll_seconds: int = 60
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -58,6 +62,8 @@ class Settings:
             s.browser_timeout_seconds = int(v)
         if v := os.environ.get("ORA_DOT_PUBLIC_URL"):
             s.public_url = v.rstrip("/")
+        if os.environ.get("ORA_DOT_SCHEDULER") == "1":
+            s.scheduler_enabled = True
         return s
 
     @property

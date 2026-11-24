@@ -24,7 +24,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -132,6 +132,53 @@ CREATE TABLE IF NOT EXISTS citations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_citations_run ON citations(run_id, id);
+
+-- v5 (Dot v2, Permission Model v2): approval cards + scheduled tasks.
+-- approvals: one row per action Dot asked about. kind is 'change' or
+-- 'delete'; a delete needs confirmations_required = 2, a change 1.
+-- undo_data_json is the snapshot taken before execution (previous file
+-- content, or "did not exist") — only file/document/note writes have
+-- one, and only inside the 60-second undo window.
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    args_json TEXT NOT NULL DEFAULT '{}',
+    what TEXT NOT NULL DEFAULT '',
+    why TEXT NOT NULL DEFAULT '',
+    files_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    confirmations INTEGER NOT NULL DEFAULT 0,
+    confirmations_required INTEGER NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT 'chat',
+    run_id TEXT,
+    conversation_id TEXT,
+    undo_data_json TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    executed_at TEXT,
+    undo_until TEXT
+);
+
+-- scheduled_tasks: rule 5 — a task approved once at scheduling time
+-- runs on its schedule with zero prompts. last_* say plainly what
+-- happened on the last run.
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    schedule_kind TEXT NOT NULL,
+    schedule_value TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_run_at TEXT,
+    last_status TEXT,
+    last_detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, id);
+CREATE INDEX IF NOT EXISTS idx_tasks_enabled ON scheduled_tasks(enabled, id);
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);

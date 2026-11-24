@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>ORA Dot</title>
+    <style>
+      body { font-family: system-ui, sans-serif; font-size: 14px; margin: 0; padding: 12px; width: 280px; color: #14181f; }
+      h1 { font-size: 16px; margin: 0 0 8px; }
+      p { margin: 6px 0; line-height: 1.5; }
+      .note { color: #5b6470; font-size: 12.5px; }
+      button { display: block; width: 100%; margin: 8px 0 0; padding: 8px; font-size: 14px; border: 1px solid #0f766e; border-radius: 6px; background: #0f766e; color: #fff; cursor: pointer; }
+      button.secondary { background: #fff; color: #0f766e; }
+      #status { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>ORA Dot</h1>
+    <p id="status">Checking Dot…</p>
+    <p id="detail" class="note"></p>
+    <button id="open-dot" type="button">Open Dot</button>
+    <button id="refresh" type="button" class="secondary">Check again</button>
+    <p class="note">
+      The extension only acts when you ask. Anything Dot needs approval
+      for opens as a card in Dot — nothing runs silently from here.
+    </p>
+    <script src="popup.js"></script>
+  </body>
+</html>

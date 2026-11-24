@@ -33,9 +33,13 @@ could be forged. This module closes that hole in layers:
    guards exactly the requests that have no token — above all the
    public pairing-claim endpoint. API clients (curl, scripts) that
    send the token need no Origin header.
-4. The shell tool is gone (see tools.py) and file tools are confined
-   to the workspace — so even a caller that gets through the gate
-   cannot run commands or read outside the workspace.
+4. The approval gate (Dot v2, Permission Model v2) — the shell tool
+   is back, gated, and file tools reach the whole PC, gated. Even a
+   caller that gets through the layers above cannot make Dot act
+   without the user: a change needs an approval card, a live delete
+   needs two confirmations, and file or page content is never an
+   instruction (see gates.py). The one thing tools never touch is
+   the desktop-token file and the database file itself.
 
 What a caller without a token gets: 401 ``{"error": "authentication
 required"}`` on any ``/api/`` or docs path, and the pairing page on

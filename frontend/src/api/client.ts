@@ -178,6 +178,81 @@ export interface PairingCode {
   error?: string;
 }
 
+// Dot v2 — one approval record (the exact action card). Field names
+// match gates._public on the server. `remaining` is client-side only:
+// seconds left in the 60-second Undo window, counted down in App.
+export interface ApprovalFile {
+  path: string;
+  size_bytes: number;
+  exists: boolean;
+}
+
+export interface Approval {
+  id: number;
+  kind: "change" | "delete";
+  tool: string;
+  args: Record<string, unknown>;
+  what: string;
+  why: string;
+  files: ApprovalFile[];
+  total_bytes: number;
+  status:
+    | "pending"
+    | "awaiting_second"
+    | "executed"
+    | "rejected"
+    | "undone"
+    | "expired";
+  confirmations: number;
+  confirmations_required: number;
+  source: string;
+  run_id: string | null;
+  undo_until: string | null;
+  undoable: boolean;
+  created_at: string;
+  remaining?: number;
+}
+
+export interface ApprovalResult {
+  ok: boolean;
+  approval?: Approval;
+  result?: unknown;
+  error?: string;
+  note?: string;
+}
+
+// Dot v2 — one scheduled task (rule 5: creating it IS the one-time
+// approval; it then runs silently, zero prompts at run time).
+export interface ScheduledTask {
+  id: number;
+  name: string;
+  instruction: string;
+  schedule_kind: "daily" | "interval";
+  schedule_value: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_detail: string;
+}
+
+// Dot v2 — Chrome extension status (GET /api/extension/status).
+export interface ExtensionStatus {
+  ok: boolean;
+  connected: boolean;
+  backend: string;
+  browser_running: boolean;
+  browser_url: string | null;
+  pending_approvals: number;
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, {
     headers: { "Content-Type": "application/json" },
@@ -308,6 +383,78 @@ export const api = {
       req<{ ok: boolean; error?: string }>(
         `/api/pairing/devices/${id}/revoke`,
         { method: "POST" },
+      ),
+  },
+  // Dot v2 approvals: list / approve / reject / undo. Approving a
+  // delete the first time only records confirmation 1 — the action
+  // runs on the second approval (status "awaiting_second").
+  approvals: {
+    list: (status?: string) =>
+      req<{ approvals: Approval[] }>(
+        status ? `/api/approvals?status=${status}` : "/api/approvals",
+      ),
+    get: (id: number) =>
+      req<{ approval: Approval }>(`/api/approvals/${id}`),
+    approve: (id: number) =>
+      req<ApprovalResult>(`/api/approvals/${id}/approve`, {
+        method: "POST",
+      }),
+    reject: (id: number) =>
+      req<ApprovalResult>(`/api/approvals/${id}/reject`, {
+        method: "POST",
+      }),
+    undo: (id: number) =>
+      req<ApprovalResult>(`/api/approvals/${id}/undo`, { method: "POST" }),
+  },
+  // Dot v2 scheduled tasks (rule 5): creating a task IS the one-time
+  // approval — the full definition is shown first, then it runs
+  // silently on its schedule with zero prompts.
+  tasks: {
+    list: () => req<{ tasks: ScheduledTask[] }>("/api/tasks"),
+    create: (
+      name: string,
+      instruction: string,
+      schedule_kind: string,
+      schedule_value: string,
+    ) =>
+      req<{ ok: boolean; task?: ScheduledTask; error?: string }>("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({ name, instruction, schedule_kind, schedule_value }),
+      }),
+    update: (
+      id: number,
+      patch: {
+        name?: string;
+        instruction?: string;
+        schedule_kind?: string;
+        schedule_value?: string;
+        enabled?: boolean;
+      },
+    ) =>
+      req<{ ok: boolean; task?: ScheduledTask; error?: string }>(
+        `/api/tasks/${id}`,
+        { method: "PUT", body: JSON.stringify(patch) },
+      ),
+    remove: (id: number) =>
+      req<{ ok: boolean; error?: string }>(`/api/tasks/${id}`, {
+        method: "DELETE",
+      }),
+    runNow: (id: number) =>
+      req<{ ok: boolean; task?: ScheduledTask; result?: unknown; error?: string }>(
+        `/api/tasks/${id}/run`,
+        { method: "POST" },
+      ),
+  },
+  // Dot v2 Chrome extension: status + one gated action entry point.
+  // The extension reads the od_desktop cookie and sends it as the
+  // x-ora-dot-token header; actions without approval open a pending
+  // approval instead of running.
+  extension: {
+    status: () => req<ExtensionStatus>("/api/extension/status"),
+    action: (tool: string, args: Record<string, unknown> = {}) =>
+      req<{ ok: boolean; result?: unknown; error?: string }>(
+        "/api/extension/action",
+        { method: "POST", body: JSON.stringify({ tool, args }) },
       ),
   },
 };

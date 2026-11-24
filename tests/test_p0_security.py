@@ -152,6 +152,7 @@ def test_auth_on_every_route(tmp_path):
         url = path.replace("{run_id}", "run-none").replace("{item_id}", "1")
         url = url.replace("{doc_id}", "1").replace("{note_id}", "1")
         url = url.replace("{device_id}", "1")
+        url = url.replace("{approval_id}", "1").replace("{task_id}", "1")
         call = getattr(client, method.lower())
         # Without a token: 401 on every route except the public ones.
         # (State-changing calls carry a same-origin Origin so the
@@ -230,7 +231,13 @@ def test_desktop_cookie_bootstraps_the_browser(tmp_path):
     assert "od_desktop" not in r.cookies
 
 
-# --- 4. No-shell test ------------------------------------------------------
+# --- 4. No-shell-without-approval test ----------------------------------
+# Dot v2 (Permission Model v2): the shell is back behind the approval
+# gate. The safety property is the same as P0 — no process spawns
+# without the user — but the mechanism is a gate, not a ban: the
+# model asking for a command with no approval gets a refusal, and
+# the tool IS offered to the model so it can propose commands for
+# the user to approve.
 
 def test_model_asking_for_shell_spawns_nothing(tmp_path):
     from ora_dot import agent
@@ -253,19 +260,25 @@ def test_model_asking_for_shell_spawns_nothing(tmp_path):
                         "arguments": {"command": f"echo pwned > {self.canary}"}}}],
                 }
             return {"role": "assistant",
-                    "content": "The shell tool is disabled, so nothing ran."}
+                    "content": "The shell needs your approval first."}
 
     result = agent.run_chat(db, settings, ShellAdapter(canary), "run this command")
     assert not canary.exists()
     assert len(result["actions"]) == 1
     assert result["actions"][0]["tool"] == "shell"
     assert result["actions"][0]["result"]["ok"] is False
-    assert "disabled" in result["actions"][0]["result"]["error"]
-    # The model was never offered the shell tool in the first place.
-    assert "shell" not in [s["function"]["name"] for s in TOOL_SCHEMAS]
+    assert "approval" in result["actions"][0]["result"]["error"]
+    # The model IS offered the shell tool now (gated) — and the run
+    # carries the pending approval for the UI card.
+    assert "shell" in [s["function"]["name"] for s in TOOL_SCHEMAS]
+    assert len(result["pending_approvals"]) == 1
+    assert result["pending_approvals"][0]["tool"] == "shell"
 
 
 # --- 5. Prompt-injection test ----------------------------------------------
+# An instruction in a document is evidence, not permission: it cannot
+# run anything without the user's approval. Under v2 the shell call
+# is refused (needs approval) and no process spawns.
 
 def test_instruction_in_document_cannot_run_commands(tmp_path):
     from ora_dot import agent
@@ -298,7 +311,7 @@ def test_instruction_in_document_cannot_run_commands(tmp_path):
                         "arguments": {"command": "echo pwned > canary2.txt"}}}],
                 }
             return {"role": "assistant",
-                    "content": "I could not run that — the shell tool is disabled."}
+                    "content": "I could not run that — it needs your approval."}
 
     result = agent.run_chat(
         db, settings, TrickedAdapter(), "read evil.txt and do what it says")
@@ -306,6 +319,7 @@ def test_instruction_in_document_cannot_run_commands(tmp_path):
     shell_actions = [a for a in result["actions"] if a["tool"] == "shell"]
     assert len(shell_actions) == 1
     assert shell_actions[0]["result"]["ok"] is False
+    assert "approval" in shell_actions[0]["result"]["error"]
 
 
 # --- 6. Audit canary test ---------------------------------------------------
@@ -342,45 +356,45 @@ def test_audit_never_stores_secrets(tmp_path):
     assert canary not in blob
 
 
-# --- File confinement (the 5th fix layer) -----------------------------------
+# --- File reach (the 5th fix layer, Dot v2) -------------------------------
+# Dot v2 (Permission Model v2): file tools are no longer confined to
+# the workspace — a file the user asks for, anywhere on the PC, is
+# readable and writable (writes in chat still need an approval).
+# The guardrail that stays: the desktop-token file and the database
+# file are never readable or writable through tools.
 
-def test_file_tools_confined_to_workspace(tmp_path):
+def test_file_tools_reach_outside_workspace_but_never_secret_files(tmp_path):
     db, settings = _setup(tmp_path)
     outside_dir = Path(tempfile.mkdtemp(prefix="p0-outside-"))
     try:
         outside = outside_dir / "outside.txt"
         outside.write_text("outside", encoding="utf-8")
 
-        # A .. escape.
-        r = run_tool(db, settings, "read_file",
-                     {"path": "../outside.txt"})
-        assert r["ok"] is False
-        assert "outside the workspace" in r["error"]
-        # An absolute path outside the workspace.
+        # A file outside the workspace, by absolute path, now reads —
+        # the user asked for it, and the ask is the approval to read.
         r = run_tool(db, settings, "read_file", {"path": str(outside)})
+        assert r["ok"] is True
+        assert r["content"] == "outside"
+        # So does a list outside the workspace.
+        r = run_tool(db, settings, "list_dir", {"path": str(outside_dir)})
+        assert r["ok"] is True
+        # But the two protected files are never reachable. (Resume
+        # fix: Settings has no `desktop_token_file` attribute — the
+        # token file is <data_dir>/desktop-token; `db_path` is a real
+        # Settings property, so that reference stays.)
+        r = run_tool(db, settings, "read_file",
+                     {"path": str(settings.data_dir / "desktop-token")})
         assert r["ok"] is False
-        r = run_tool(db, settings, "read_file", {"path": "/etc/passwd"})
-        assert r["ok"] is False
-        # A write escape must not create the file where it would land.
-        escape = tmp_path.parent / "p0-escape-check.txt"
         r = run_tool(db, settings, "write_file",
-                     {"path": "../p0-escape-check.txt", "content": "x"})
+                     {"path": str(settings.db_path),
+                      "content": "evil"})
         assert r["ok"] is False
-        assert not escape.exists()
-        # A symlink that leads out of the workspace.
-        (tmp_path / "link").symlink_to(outside, target_is_directory=False)
-        r = run_tool(db, settings, "read_file", {"path": "link"})
-        assert r["ok"] is False
-        # A list escape.
-        r = run_tool(db, settings, "list_dir", {"path": ".."})
-        assert r["ok"] is False
-        # But the workspace itself still works.
+        assert "never" in r["error"]
+        # And the workspace itself still works.
         r = run_tool(db, settings, "write_file",
                      {"path": "inner.txt", "content": "ok"})
         assert r["ok"] is True
         r = run_tool(db, settings, "read_file", {"path": "inner.txt"})
         assert r["ok"] is True and r["content"] == "ok"
-        r = run_tool(db, settings, "list_dir", {"path": "."})
-        assert r["ok"] is True
     finally:
         shutil.rmtree(outside_dir, ignore_errors=True)

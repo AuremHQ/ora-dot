@@ -1,0 +1,34 @@
+{
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ORA Dot"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "http://127.0.0.1:8898/*"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "Do things in the browser on your behalf \u2014 only when you ask. Wired to ORA Dot on this PC (http://127.0.0.1:8898). Nothing runs without your approval.",
+  "host_permissions": [
+    "http://127.0.0.1:8898/*"
+  ],
+  "manifest_version": 3,
+  "name": "ORA Dot Companion",
+  "permissions": [
+    "cookies",
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "version": "0.1.0"
+}

@@ -1,5 +1,9 @@
 """Tests for tools: read/write file, list dir — each call audited.
-The shell tool is disabled (P0 fix): its tests assert refusal, not use."""
+Dot v2 (Permission Model v2): the shell is back behind the approval
+gate. A shell call with no approval is refused and spawns nothing;
+with an approval (direct API call = the user doing it directly) it
+runs. The safety property is unchanged — nothing runs without the
+user — only the mechanism changed (gate, not a ban)."""
 
 import sys
 from pathlib import Path
@@ -18,30 +22,38 @@ def _setup(tmp_path):
     return db, settings
 
 
-def test_shell_is_disabled_no_process_spawns(tmp_path):
-    """P0 fix: the shell tool is disabled. A call is refused, audited,
-    and no process ever spawns — a command that would create a file
-    must leave nothing behind."""
+def test_shell_without_approval_spawns_nothing(tmp_path):
+    """Dot v2 gate: the model asking for a shell command with no
+    approval gets a refusal, audited, and no process ever spawns — a
+    command that would create a file must leave nothing behind."""
+    from ora_dot.gates import Gate
+
     db, settings = _setup(tmp_path)
     canary = tmp_path / "shell-canary.txt"
     r = run_tool(db, settings, "shell",
-                 {"command": f"echo pwned > {canary}"})
+                 {"command": f"echo pwned > {canary}"},
+                 gate=Gate.chat())
     assert r["ok"] is False
-    assert "disabled" in r["error"]
+    assert "approval" in r["error"]
+    assert r.get("approval_id")
     assert not canary.exists()
     ev = audit.list_events(db)[0]
     assert ev["action"] == "shell"
-    assert ev["status"] == "failed"
+    assert ev["status"] == "pending"
     assert "pwned" not in ev["target"]
 
 
-def test_shell_disabled_by_name_only(tmp_path):
-    """Even a harmless command is refused: the tool is gone, not
-    restricted to a safe list."""
+def test_shell_runs_with_direct_user_call(tmp_path):
+    """A direct call is the user doing it directly (the /api/tools/run
+    endpoint with the desktop token), so it runs — the gate is about
+    Dot acting on its own, not about the user running their command."""
     db, settings = _setup(tmp_path)
-    r = run_tool(db, settings, "shell", {"command": "echo hello-ora-dot"})
-    assert r["ok"] is False
-    assert "disabled" in r["error"]
+    canary = tmp_path / "shell-ran.txt"
+    r = run_tool(db, settings, "shell",
+                 {"command": f"echo hello-ora-dot > {canary}"})
+    assert r["ok"] is True
+    assert r["returncode"] == 0
+    assert canary.read_text().strip() == "hello-ora-dot"
     assert audit.count_events(db) == 1
 
 

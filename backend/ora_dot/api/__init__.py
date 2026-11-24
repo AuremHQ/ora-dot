@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, citations, documents, memory, notes, pairing, skills, tools
+from .. import access, agent, audit, browser, citations, documents, gates, gui, memory, notes, pairing, scheduler, skills, tools
 from ..autopilot import autopilot_router
 from ..config import Settings
 from ..database import Database
@@ -662,3 +662,186 @@ def delete_note(note_id: int, request: Request):
     audit.log_event(_db(request), actor="user", kind="note", action="delete",
                     target=note["title"], detail=f"body_chars={len(note['body'])}", status="ok")
     return result
+
+
+# --- Dot v2: approvals -----------------------------------------------------
+# The approval gate (Permission Model v2). A change proposed by the
+# model sits here as a pending approval until the user clicks Approve
+# — approving executes it at once and opens the 60-second Undo window.
+# A live delete takes two separate approvals. Every route is
+# token-gated by the middleware like all other /api/ routes.
+
+approvals_router = APIRouter()
+
+
+@approvals_router.get("/api/approvals")
+def list_approvals_endpoint(status: str | None = None, request: Request = None):
+    return {"approvals": gates.list_approvals(_db(request), status)}
+
+
+@approvals_router.get("/api/approvals/{approval_id}")
+def get_approval_endpoint(approval_id: int, request: Request):
+    found = gates.get_approval(_db(request), approval_id)
+    if found is None:
+        return JSONResponse(
+            {"error": f"approval {approval_id} not found"}, status_code=404)
+    return {"approval": found}
+
+
+def _approval_executor(db, settings, actor):
+    """The function that runs an approved tool call, with the gate
+    already satisfied — the approval itself is the authority."""
+    def run(tool: str, args: dict) -> dict:
+        return tools.run_tool(
+            db, settings, tool, args, actor=actor,
+            gate=gates.Gate(origin="approved"))
+    return run
+
+
+@approvals_router.post("/api/approvals/{approval_id}/approve")
+def approve_approval_endpoint(approval_id: int, request: Request):
+    db = _db(request)
+    settings = _settings(request)
+    actor = access.request_actor(request)
+    return gates.approve(
+        db, settings, approval_id, actor=actor,
+        executor=_approval_executor(db, settings, actor))
+
+
+@approvals_router.post("/api/approvals/{approval_id}/reject")
+def reject_approval_endpoint(approval_id: int, request: Request):
+    return gates.reject(_db(request), approval_id,
+                        actor=access.request_actor(request))
+
+
+@approvals_router.post("/api/approvals/{approval_id}/undo")
+def undo_approval_endpoint(approval_id: int, request: Request):
+    return gates.undo(_db(request), _settings(request), approval_id,
+                      actor=access.request_actor(request))
+
+
+# --- Dot v2: scheduled tasks ----------------------------------------------
+# Rule 5: a scheduled task is a standing approval. Creating it IS the
+# one-time approval — the UI shows the full definition first. The task
+# then runs silently, with zero prompts at run time.
+
+tasks_router = APIRouter()
+
+
+class TaskCreate(BaseModel):
+    name: str
+    instruction: str
+    schedule_kind: str
+    schedule_value: str
+
+
+class TaskUpdate(BaseModel):
+    name: str | None = None
+    instruction: str | None = None
+    schedule_kind: str | None = None
+    schedule_value: str | None = None
+    enabled: bool | None = None
+
+
+@tasks_router.get("/api/tasks")
+def list_tasks_endpoint(request: Request):
+    return {"tasks": scheduler.list_tasks(_db(request))}
+
+
+@tasks_router.post("/api/tasks")
+def create_task_endpoint(body: TaskCreate, request: Request):
+    return scheduler.create_task(
+        _db(request), name=body.name, instruction=body.instruction,
+        schedule_kind=body.schedule_kind,
+        schedule_value=body.schedule_value)
+
+
+@tasks_router.get("/api/tasks/{task_id}")
+def get_task_endpoint(task_id: int, request: Request):
+    found = scheduler.get_task(_db(request), task_id)
+    if found is None:
+        return JSONResponse(
+            {"error": f"task {task_id} not found"}, status_code=404)
+    return {"task": found}
+
+
+@tasks_router.put("/api/tasks/{task_id}")
+def update_task_endpoint(task_id: int, body: TaskUpdate, request: Request):
+    return scheduler.update_task(
+        _db(request), task_id, name=body.name, instruction=body.instruction,
+        schedule_kind=body.schedule_kind,
+        schedule_value=body.schedule_value, enabled=body.enabled)
+
+
+@tasks_router.delete("/api/tasks/{task_id}")
+def delete_task_endpoint(task_id: int, request: Request):
+    return scheduler.delete_task(_db(request), task_id)
+
+
+@tasks_router.post("/api/tasks/{task_id}/run")
+async def run_task_now_endpoint(task_id: int, request: Request):
+    """Run one scheduled task right now (manual trigger from the UI).
+    Same standing approval as a scheduled run — zero prompts."""
+    db = _db(request)
+    task = scheduler.get_task(db, task_id)
+    if task is None:
+        return JSONResponse(
+            {"error": f"task {task_id} not found"}, status_code=404)
+    result = await scheduler.run_task(
+        db, _settings(request), _adapter(request), task,
+        skill_registry=request.app.state.skills,
+        actor=access.request_actor(request))
+    return {"ok": True, "task": scheduler.get_task(db, task_id),
+            "result": result}
+
+
+# --- Dot v2: Chrome extension ----------------------------------------------
+# The extension's typed entry point. It talks to Dot with the desktop
+# token (read from the od_desktop cookie by the extension) and acts
+# only on the user's behalf: browser actions go through the same
+# approval gate as chat — a click or fill without an approval opens a
+# pending approval instead of running.
+
+extension_router = APIRouter()
+
+
+class ExtensionAction(BaseModel):
+    tool: str
+    args: dict = {}
+    approval_id: int | None = None
+
+
+@extension_router.get("/api/extension/status")
+def extension_status(request: Request):
+    settings = _settings(request)
+    status = browser.browser_status(settings)
+    return {
+        "ok": True,
+        "connected": True,
+        "backend": gui.BACKEND,
+        "browser_running": status.get("running", False),
+        "browser_url": status.get("url"),
+        "pending_approvals": len(gates.pending_approvals(_db(request))),
+    }
+
+
+@extension_router.post("/api/extension/action")
+def extension_action_endpoint(body: ExtensionAction, request: Request):
+    db = _db(request)
+    settings = _settings(request)
+    actor = access.request_actor(request)
+    if body.tool not in tools._HANDLERS:
+        return JSONResponse(
+            {"ok": False, "error": f"unknown tool: {body.tool}"},
+            status_code=400)
+    if body.tool not in ("browser_open", "browser_read", "browser_click",
+                         "browser_fill", "browser_download", "browser_close",
+                         "gui_move", "gui_click", "gui_double_click",
+                         "gui_scroll", "gui_type", "gui_key"):
+        return JSONResponse(
+            {"ok": False,
+             "error": f"tool {body.tool} is not available to the extension"},
+            status_code=400)
+    gate = gates.Gate.extension()
+    return tools.run_tool(db, settings, body.tool, body.args,
+                          actor=actor, gate=gate)
