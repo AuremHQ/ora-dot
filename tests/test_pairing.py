@@ -15,8 +15,12 @@ from ora_dot import audit, pairing
 from ora_dot.config import Settings
 from ora_dot.database import Database
 
-# The Host header a phone over the tunnel arrives with.
+# The Host header a phone over the tunnel arrives with, and the Origin
+# its browser sends on POSTs. Pairing requires the public URL to be
+# configured — the QR is built from it — so the test client sets it,
+# exactly the way a real install does.
 PHONE_HOST = {"host": "phone.tunnel.example"}
+PHONE_ORIGIN = {"origin": "https://phone.tunnel.example"}
 
 
 def _setup(tmp_path):
@@ -32,7 +36,9 @@ def _client(tmp_path):
 
     app = create_app()
     app.state.db = Database(tmp_path / "test.sqlite3")
-    app.state.settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    app.state.settings = Settings(
+        data_dir=tmp_path, workdir=tmp_path,
+        public_url="https://phone.tunnel.example")
     app.state.skills = skills.load_skills()
 
     class PlainAdapter:
@@ -245,7 +251,8 @@ def test_api_unpaired_phone_gets_nothing(tmp_path):
     assert r.status_code == 401
     r = client.get("/api/health", headers=PHONE_HOST)
     assert r.status_code == 401
-    r = client.post("/api/chat", json={"message": "hi"}, headers=PHONE_HOST)
+    r = client.post("/api/chat", json={"message": "hi"},
+                    headers={**PHONE_HOST, **PHONE_ORIGIN})
     assert r.status_code == 401
 
     # And the app page itself is the pairing page, not the app.
@@ -271,14 +278,16 @@ def test_api_pairing_claim_flow(tmp_path):
     assert r.status_code == 200
     assert "Pair this device" in r.text
 
-    # Wrong code fails; right code pairs.
+    # Wrong code fails; right code pairs. (A phone browser sends its
+    # Origin on the POST; the claim endpoint is public, so the Origin
+    # check applies to it.)
     r = client.post("/api/pairing/claim",
                     json={"code": "ZZZZZZZZ", "device_name": "Phone"},
-                    headers=PHONE_HOST)
+                    headers={**PHONE_HOST, **PHONE_ORIGIN})
     assert r.json()["ok"] is False
     r = client.post("/api/pairing/claim",
                     json={"code": code, "device_name": "Teji's phone"},
-                    headers=PHONE_HOST)
+                    headers={**PHONE_HOST, **PHONE_ORIGIN})
     assert r.json()["ok"] is True
     token = r.json()["token"]
     assert token.startswith("odt_")
@@ -305,7 +314,7 @@ def test_api_phone_token_header_and_revoke(tmp_path):
     code_info = _enable_and_code(client)
     r = client.post("/api/pairing/claim",
                     json={"code": code_info["code"], "device_name": "Phone"},
-                    headers=PHONE_HOST)
+                    headers={**PHONE_HOST, **PHONE_ORIGIN})
     token = r.json()["token"]
 
     # A fresh client (no cookie) can use the token header instead.
@@ -349,7 +358,7 @@ def test_api_phone_actions_audited_as_device(tmp_path):
     code_info = _enable_and_code(client)
     r = client.post("/api/pairing/claim",
                     json={"code": code_info["code"], "device_name": "Teji's phone"},
-                    headers=PHONE_HOST)
+                    headers={**PHONE_HOST, **PHONE_ORIGIN})
     token = r.json()["token"]
 
     from fastapi.testclient import TestClient

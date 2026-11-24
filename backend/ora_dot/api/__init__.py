@@ -310,7 +310,7 @@ def get_setup_status(request: Request):
 
 @setup_router.post("/api/setup/owner")
 def create_owner(body: OwnerCreate, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "owner setup is only possible on this computer"},
             status_code=403,
@@ -330,7 +330,7 @@ def create_owner(body: OwnerCreate, request: Request):
 
 @setup_router.put("/api/setup/owner")
 def update_owner_endpoint(body: OwnerUpdate, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "owner changes are only possible on this computer"},
             status_code=403,
@@ -366,7 +366,7 @@ def get_pairing_status(request: Request):
 
 @pairing_router.post("/api/pairing/enable")
 def enable_pairing(body: PairingEnable, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "pairing can only be changed on this computer"},
             status_code=403,
@@ -383,7 +383,7 @@ def enable_pairing(body: PairingEnable, request: Request):
 
 @pairing_router.post("/api/pairing/code")
 def create_code(request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "pairing codes are only created on this computer"},
             status_code=403,
@@ -411,6 +411,10 @@ def claim_code(body: PairingClaim, request: Request):
     db = _db(request)
     result = pairing.claim_pairing_code(db, body.code, body.device_name)
     if not result.get("ok"):
+        # 10.5: a failed claim leaves a trace — never the code tried.
+        audit.log_event(db, actor="pairing", kind="auth",
+                        action="claim_denied", target="/api/pairing/claim",
+                        detail="wrong, used, or expired code", status="denied")
         return result
     device = result["device"]
     audit.log_event(db, actor="user", kind="pairing", action="claim",
@@ -427,7 +431,7 @@ def claim_code(body: PairingClaim, request: Request):
 
 @pairing_router.get("/api/pairing/devices")
 def list_paired_devices(request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"error": "device list is only visible on this computer"},
             status_code=403,
@@ -437,7 +441,7 @@ def list_paired_devices(request: Request):
 
 @pairing_router.post("/api/pairing/devices/{device_id}/revoke")
 def revoke_paired_device(device_id: int, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "devices can only be revoked on this computer"},
             status_code=403,
@@ -488,7 +492,7 @@ def create_memory(body: MemoryCreate, request: Request):
     item = result["item"]
     audit.log_event(_db(request), actor="user", kind="memory",
                     action="approve" if item["status"] == "approved" else "propose",
-                    target=item["key"], detail=item["content"][:500], status="ok")
+                    target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
 
 
@@ -499,7 +503,7 @@ def approve_memory(item_id: int, request: Request):
         return result
     item = result["item"]
     audit.log_event(_db(request), actor="user", kind="memory", action="approve",
-                    target=item["key"], detail=item["content"][:500], status="ok")
+                    target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
 
 
@@ -510,7 +514,7 @@ def delete_memory(item_id: int, request: Request):
         return result
     item = result["item"]
     audit.log_event(_db(request), actor="user", kind="memory", action="delete",
-                    target=item["key"], detail=item["content"][:500], status="ok")
+                    target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
 
 
@@ -623,7 +627,7 @@ def create_note(body: NoteCreate, request: Request):
         return result
     note = result["note"]
     audit.log_event(_db(request), actor="user", kind="note", action="create",
-                    target=note["title"], detail=note["body"][:500], status="ok")
+                    target=note["title"], detail=f"body_chars={len(note['body'])}", status="ok")
     return result
 
 
@@ -644,7 +648,7 @@ def update_note(note_id: int, body: NoteUpdate, request: Request):
         return result
     note = result["note"]
     audit.log_event(_db(request), actor="user", kind="note", action="update",
-                    target=note["title"], detail=note["body"][:500], status="ok")
+                    target=note["title"], detail=f"body_chars={len(note['body'])}", status="ok")
     return result
 
 
@@ -655,5 +659,5 @@ def delete_note(note_id: int, request: Request):
         return result
     note = result["note"]
     audit.log_event(_db(request), actor="user", kind="note", action="delete",
-                    target=note["title"], detail=note["body"][:500], status="ok")
+                    target=note["title"], detail=f"body_chars={len(note['body'])}", status="ok")
     return result

@@ -1,4 +1,5 @@
-"""Tests for tools: shell, read/write file, list dir — each call audited."""
+"""Tests for tools: read/write file, list dir — each call audited.
+The shell tool is disabled (P0 fix): its tests assert refusal, not use."""
 
 import sys
 from pathlib import Path
@@ -17,20 +18,31 @@ def _setup(tmp_path):
     return db, settings
 
 
-def test_shell_echo(tmp_path):
+def test_shell_is_disabled_no_process_spawns(tmp_path):
+    """P0 fix: the shell tool is disabled. A call is refused, audited,
+    and no process ever spawns — a command that would create a file
+    must leave nothing behind."""
+    db, settings = _setup(tmp_path)
+    canary = tmp_path / "shell-canary.txt"
+    r = run_tool(db, settings, "shell",
+                 {"command": f"echo pwned > {canary}"})
+    assert r["ok"] is False
+    assert "disabled" in r["error"]
+    assert not canary.exists()
+    ev = audit.list_events(db)[0]
+    assert ev["action"] == "shell"
+    assert ev["status"] == "failed"
+    assert "pwned" not in ev["target"]
+
+
+def test_shell_disabled_by_name_only(tmp_path):
+    """Even a harmless command is refused: the tool is gone, not
+    restricted to a safe list."""
     db, settings = _setup(tmp_path)
     r = run_tool(db, settings, "shell", {"command": "echo hello-ora-dot"})
-    assert r["ok"] is True
-    assert "hello-ora-dot" in r["output"]
-    assert audit.count_events(db) == 1
-
-
-def test_shell_failure_audited(tmp_path):
-    db, settings = _setup(tmp_path)
-    r = run_tool(db, settings, "shell", {"command": "exit 3"})
     assert r["ok"] is False
-    ev = audit.list_events(db)[0]
-    assert ev["status"] == "failed"
+    assert "disabled" in r["error"]
+    assert audit.count_events(db) == 1
 
 
 def test_write_then_read_file(tmp_path):
