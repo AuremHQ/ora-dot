@@ -26,9 +26,9 @@ from pathlib import Path
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
-# "shell" was removed by the P0 security fix (2026-11-23): the shell
-# tool is disabled, so no skill may list it — a skill that does fails
-# to load with "unknown tool".
+# Dot v2 (2026-11-24): the shell is back behind the approval gate, so
+# skills may list it again — a skill that does must still pass the
+# gate, and the gate refuses anything the user did not approve.
 KNOWN_TOOLS = {
     "read_file", "write_file", "list_dir",
     # Phase 3: memory proposes, document store, notes.
@@ -37,6 +37,11 @@ KNOWN_TOOLS = {
     # Phase 4: the isolated browser worker.
     "browser_open", "browser_read", "browser_click", "browser_fill",
     "browser_download", "browser_close",
+    # Dot v2: gated shell + delete, GUI control, scheduler.
+    "shell", "delete_file",
+    "gui_move", "gui_click", "gui_double_click", "gui_scroll",
+    "gui_type", "gui_key",
+    "schedule_task",
 }
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 FALLBACK_SKILL = "general-assistant"

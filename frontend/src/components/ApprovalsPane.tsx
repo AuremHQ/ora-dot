@@ -1,58 +1,64 @@
-import ApprovalCard, { type ApprovalDemo } from "./ApprovalCard";
+import { formatBytes, type Approval } from "../api/client";
+import ApprovalCard from "./ApprovalCard";
 
-/** Approvals — PLANNED, not built. The screen is fully designed, but
- * the card carries its honest label and nothing here saves or sends
- * anything. One demo request shows the whole flow: pending →
- * approved → Undo countdown → expired. */
+/** Approvals — LIVE (Dot v2). The list comes from the server
+ * (GET /api/approvals): pending cards first, then history. A delete
+ * card shows its exact files and needs two confirmations; an approved
+ * change shows its 60-second Undo countdown. Nothing here is a demo. */
 export default function ApprovalsPane({
-  demo,
+  approvals,
+  loading,
   onApprove,
   onReject,
   onUndo,
 }: {
-  demo: ApprovalDemo | null;
-  onApprove: () => void;
-  onReject: () => void;
-  onUndo: () => void;
+  approvals: Approval[];
+  loading: boolean;
+  onApprove: (id: number) => void;
+  onReject: (id: number) => void;
+  onUndo: (id: number) => void;
 }) {
+  const waiting = approvals.filter(
+    (a) => a.status === "pending" || a.status === "awaiting_second",
+  );
+  const history = approvals.filter(
+    (a) => a.status !== "pending" && a.status !== "awaiting_second",
+  );
   return (
     <div className="section-inner">
       <h2>Approvals</h2>
       <p className="hint">
         Dot asks before it acts. You approve or reject; an approved action
-        can be undone for 1 minute.
+        can be undone for 1 minute. Deletes need two confirmations.
       </p>
-      <div className="planned-note">
-        <b>PLANNED — design preview.</b> Approvals are not built yet. This
-        screen shows how they will work. Nothing here is saved or sent.
-      </div>
-      {!demo || demo.status === "rejected" || demo.status === "undone" || demo.status === "expired" ? (
-        <div className="empty">
-          {demo ? (
-            <>
-              No approvals waiting. The last request was {demo.status}.
-            </>
-          ) : (
-            <>No approvals waiting.</>
-          )}
-        </div>
-      ) : null}
-      {demo && (
-        <ApprovalCard
-          demo={demo}
-          onApprove={onApprove}
-          onReject={onReject}
-          onUndo={onUndo}
-        />
+      {loading && <p className="hint">Loading…</p>}
+      {waiting.length === 0 && !loading && (
+        <div className="empty">No approvals waiting.</div>
       )}
+      {waiting.map((a) => (
+        <ApprovalCard
+          key={a.id}
+          approval={a}
+          onApprove={() => onApprove(a.id)}
+          onReject={() => onReject(a.id)}
+          onUndo={() => onUndo(a.id)}
+        />
+      ))}
       <h3 style={{ marginTop: 20, marginBottom: 8, fontSize: 15 }}>History</h3>
-      {demo && demo.status !== "pending" ? (
-        <div className="card">
-          <b>{demo.what}</b>
-          <span className="badge proposed">{demo.status}</span>
-        </div>
-      ) : (
+      {history.length === 0 ? (
         <p className="hint">No approved or rejected items yet.</p>
+      ) : (
+        history.map((a) => (
+          <div key={a.id} className="card">
+            <b>{a.what}</b>
+            <span className="badge proposed">{a.status}</span>
+            {a.files && a.files.length > 0 && (
+              <small>
+                {a.files.length} file(s) · {formatBytes(a.total_bytes)}
+              </small>
+            )}
+          </div>
+        ))
       )}
     </div>
   );

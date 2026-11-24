@@ -1,6 +1,6 @@
 import { SECTIONS, STATUS_TAG, type SectionId } from "../sections";
 
-/** Left navigation — the 12 sections in the brief's order, each with
+/** Left navigation — the 14 sections in the brief's order, each with
  * its honest status tag. Approvals carries a pending-count badge so
  * a waiting approval is never missed. */
 export default function Sidebar({

@@ -6,7 +6,8 @@ the tool call and the chat reply.
 
 (The first version of this test used the shell tool; the P0 security
 fix disabled shell, so the loop is now proven with read_file. The
-shell-refusal path is covered in test_p0_security.py.)
+shell-refusal path is covered in test_p0_security.py. Dot v2 put the
+shell back behind the approval gate — see test_v2_gates.py.)
 """
 
 import sys

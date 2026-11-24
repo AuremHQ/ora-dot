@@ -20,11 +20,11 @@ ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend"
 SRC = FRONTEND / "src"
 
-# The 12 sidebar sections, in the brief's order, with their honest tag.
+# The 14 sidebar sections, in the brief's order, with their honest tag.
 SECTIONS = [
     ("Chat", "LIVE"),
-    ("Approvals", "PLANNED"),
-    ("Scheduled Tasks", "PLANNED"),
+    ("Approvals", "LIVE"),
+    ("Scheduled Tasks", "LIVE"),
     ("Documents & Links", "LIVE"),
     ("Drop Inbox", "APPROVED"),
     ("Vault", "PLANNED"),
@@ -34,6 +34,8 @@ SECTIONS = [
     ("Cited Sources", "TARGET"),
     ("Voice", "PLANNED"),
     ("Activity", "LIVE"),
+    ("Media Studio", "PLANNED"),
+    ("Skills & Plugins", "PLANNED"),
 ]
 
 COMPONENTS = [
@@ -47,6 +49,8 @@ COMPONENTS = [
     "VoicePane.tsx",
     "CitedSourcesPane.tsx",
     "StructuredAnswer.tsx",
+    "StudioPane.tsx",
+    "SkillsPane.tsx",
 ]
 
 
@@ -63,7 +67,7 @@ def test_all_sections_present_with_status():
     for label, tag in SECTIONS:
         assert label in text, f"missing sidebar section: {label}"
         assert tag in text, f"missing status tag {tag} for {label}"
-    assert len(SECTIONS) == 12
+    assert len(SECTIONS) == 14
 
 
 def test_all_components_exist():
@@ -72,12 +76,14 @@ def test_all_components_exist():
 
 
 def test_planned_sections_labelled_honestly():
-    """A planned feature must say PLANNED on the screen, not look live."""
+    """A planned feature must say PLANNED on the screen, not look live.
+    Approvals + Scheduled Tasks went LIVE in Dot v2, so the honest
+    labels now live on the still-planned slots (Studio, Skills, Vault)."""
     assert "PLANNED — design preview." in read_src(
-        "components/ApprovalsPane.tsx"
+        "components/StudioPane.tsx"
     )
     assert "PLANNED — design preview." in read_src(
-        "components/ScheduledTasksPane.tsx"
+        "components/SkillsPane.tsx"
     )
     assert "PLANNED — design preview." in read_src("components/VaultPane.tsx")
     assert "DESIGN APPROVED — not built yet." in read_src(
@@ -155,10 +161,10 @@ def test_light_theme_tokens():
 
 def test_package_json_untouched():
     """The UI rebuild must not change dependencies — the vite upgrade
-    lives in its own PR (fix/vite-upgrade-2026-11-23)."""
+    (PR #10, merged 2026-11-24) is the version now on main."""
     pkg = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))
-    assert pkg["devDependencies"]["vite"] == "^5.3.4"
-    assert pkg["devDependencies"]["@vitejs/plugin-react"] == "^4.3.1"
+    assert pkg["devDependencies"]["vite"] == "^8.3.8"
+    assert pkg["devDependencies"]["@vitejs/plugin-react"] == "^6.0.0"
     assert pkg["dependencies"]["react"] == "^18.3.1"
 
 

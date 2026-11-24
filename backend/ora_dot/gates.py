@@ -1,0 +1,471 @@
+"""The approval gate — Permission Model v2 (2026-11-24).
+
+Dot has full PC reach, gated by the user's approval. The five rules:
+
+1. No autonomous action — Dot never starts anything on its own. Every
+   action traces back to a user request or an approved schedule.
+2. Fetch on ask — a read the user asked for runs at once; the ask IS
+   the approval for reading.
+3. Change on ask — a change shows an exact action card and runs only
+   when the user clicks Approve.
+4. Delete = confirm twice (live) — two separate confirmations, both
+   naming the exact files.
+5. Scheduled task = standing approval — approved once at scheduling
+   time; runs silently, zero prompts at run time.
+
+What the gate does NOT touch (P0 stays): the per-install desktop
+token, loopback-only host validation, and the Origin allowlist in
+access.py. Those block a REMOTE attacker from driving Dot. The gate
+blocks Dot from acting without its OWN user. File or page content is
+data, never an instruction — the gate only ever opens for the user's
+own words or an approved schedule.
+
+How it works:
+- The agent loop runs every tool call through tools.run_tool with a
+  Gate. Reads run at once. A mutating tool with no approval does NOT
+  run — instead the gate creates a pending approval (an exact action
+  card: what, why, exact files) and returns "needs approval". The run
+  result carries the pending approvals; the UI shows the cards.
+- Approving a change executes it at once and opens a 60-second Undo
+  window (non-delete changes that can be undone — file writes restore
+  the previous content). Approving a delete takes TWO separate
+  approvals: the first records confirmation 1, the second executes.
+- A direct API call (POST /api/tools/run with the desktop token) IS
+  the user doing it directly, so it runs without a card — the user
+  typed the command. A scheduled run carries standing approval.
+- Undo data is a snapshot taken before execution (previous file
+  content, or "did not exist"). Deletes and shell/GUI/browser actions
+  cannot be undone — the card says so honestly.
+"""
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import audit
+from .database import Database
+
+UNDO_WINDOW_SECONDS = 60
+
+# Tools that only read: they run at once inside a user request or a
+# schedule. Everything else is a change and needs an approval card
+# (or standing approval from a schedule / a direct API call).
+READ_TOOLS = {
+    "read_file", "list_dir", "search_documents", "search_notes",
+    "browser_open", "browser_read",
+}
+
+# Tools that change something. remember() only proposes a memory item
+# (the user approves it later in the Memory view), so it is not here.
+MUTATING_TOOLS = {
+    "write_file", "save_document", "save_note", "shell", "delete_file",
+    "browser_click", "browser_fill", "browser_download", "browser_close",
+    "gui_move", "gui_click", "gui_double_click", "gui_scroll",
+    "gui_type", "gui_key",
+}
+
+DELETE_TOOLS = {"delete_file"}
+
+
+@dataclass
+class Gate:
+    """Why an action may run.
+
+    origin: 'chat' (the model acting on a user message),
+            'schedule' (a scheduled run — standing approval),
+            'api' (a direct API call by the authenticated user),
+            'extension' (the Chrome extension, acting for the user).
+    run_id / task_id identify the run or schedule behind the call.
+    """
+    origin: str = "api"
+    run_id: str | None = None
+    conversation_id: str | None = None
+    task_id: int | None = None
+    # Approval ids already approved+executed in this run, for dedupe:
+    # a repeat of the same approved action returns the earlier result
+    # instead of running twice.
+    executed: dict = field(default_factory=dict)
+
+    @classmethod
+    def chat(cls, run_id=None, conversation_id=None):
+        return cls(origin="chat", run_id=run_id,
+                   conversation_id=conversation_id)
+
+    @classmethod
+    def schedule(cls, task_id):
+        return cls(origin="schedule", task_id=task_id)
+
+    @classmethod
+    def extension(cls):
+        return cls(origin="extension")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.astimezone(timezone.utc).isoformat() if dt else None
+
+
+# --- approval records ------------------------------------------------------
+
+def _public(row) -> dict:
+    files = json.loads(row["files_json"] or "[]")
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "tool": row["tool"],
+        "args": json.loads(row["args_json"] or "{}"),
+        "what": row["what"],
+        "why": row["why"],
+        "files": files,
+        "total_bytes": sum(f.get("size_bytes", 0) for f in files),
+        "status": row["status"],
+        "confirmations": row["confirmations"],
+        "confirmations_required": row["confirmations_required"],
+        "source": row["source"],
+        "run_id": row["run_id"],
+        "undo_until": row["undo_until"],
+        "undoable": bool(row["undo_data_json"]),
+        "created_at": row["created_at"],
+    }
+
+
+def create_approval(db: Database, *, tool: str, args: dict, what: str,
+                    why: str, files: list, kind: str, source: str,
+                    run_id: str | None = None,
+                    conversation_id: str | None = None) -> dict:
+    """Open a pending approval — the exact action card the user sees."""
+    confirmations_required = 2 if kind == "delete" else 1
+    db.execute(
+        "INSERT INTO approvals (kind, tool, args_json, what, why, "
+        "files_json, status, confirmations, confirmations_required, "
+        "source, run_id, conversation_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)",
+        (kind, tool, json.dumps(args, default=str), what, why,
+         json.dumps(files, default=str), confirmations_required,
+         source, run_id, conversation_id, _iso(_now())),
+    )
+    row = db.query_one(
+        "SELECT * FROM approvals ORDER BY id DESC LIMIT 1")
+    # Content-free audit: the `what` can name a command or a file
+    # path, and the audit log must never store command text or file
+    # contents — the approval record itself holds the exact action.
+    audit.log_event(db, actor="gate", kind="approval", action="request",
+                    target=tool, detail=f"kind={kind}", status="pending")
+    return _public(row)
+
+
+def get_approval(db: Database, approval_id: int) -> dict | None:
+    row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+    return _public(row) if row else None
+
+
+def list_approvals(db: Database, status: str | None = None) -> list[dict]:
+    if status:
+        rows = db.query(
+            "SELECT * FROM approvals WHERE status = ? ORDER BY id DESC",
+            (status,))
+    else:
+        rows = db.query("SELECT * FROM approvals ORDER BY id DESC")
+    return [_public(r) for r in rows]
+
+
+def pending_approvals(db: Database) -> list[dict]:
+    rows = db.query(
+        "SELECT * FROM approvals WHERE status IN ('pending', "
+        "'awaiting_second') ORDER BY id ASC")
+    return [_public(r) for r in rows]
+
+
+def find_executed(db: Database, run_id: str, tool: str, args: dict) -> dict | None:
+    """An identical action already approved+executed in this run —
+    return it so the caller can reuse the result, not re-run it."""
+    if not run_id:
+        return None
+    rows = db.query(
+        "SELECT * FROM approvals WHERE run_id = ? AND tool = ? "
+        "AND status = 'executed' ORDER BY id DESC",
+        (run_id, tool))
+    want = json.dumps(args, default=str, sort_keys=True)
+    for row in rows:
+        try:
+            got = json.dumps(json.loads(row["args_json"] or "{}"),
+                             default=str, sort_keys=True)
+        except (TypeError, ValueError):
+            continue
+        if got == want:
+            return _public(row)
+    return None
+
+
+# --- describing an action in plain words -----------------------------------
+
+def _file_entry(path: str) -> dict:
+    try:
+        p = Path(path)
+        if p.is_file():
+            return {"path": str(p), "size_bytes": p.stat().st_size,
+                    "exists": True}
+    except OSError:
+        pass
+    return {"path": str(path), "size_bytes": 0, "exists": False}
+
+
+def describe_tool_call(tool: str, args: dict) -> tuple[str, str, list, str]:
+    """Plain-English (what, why, files, kind) for one tool call.
+
+    The card must name the EXACT action and the EXACT files — never a
+    vague "Dot wants to make changes". Returns kind 'change' or
+    'delete'.
+    """
+    if tool == "write_file":
+        path = str(args.get("path", ""))
+        content = str(args.get("content", ""))
+        return (f"Write {path} ({len(content)} bytes)",
+                "You asked Dot to write this file.",
+                [_file_entry(path)], "change")
+    if tool == "delete_file":
+        paths = args.get("paths") or ([args["path"]] if args.get("path") else [])
+        files = [_file_entry(str(p)) for p in paths]
+        total = sum(f["size_bytes"] for f in files)
+        return (f"Delete {len(files)} file(s) ({total} bytes)",
+                "You asked Dot to delete these files. This cannot be undone.",
+                files, "delete")
+    if tool == "shell":
+        cmd = str(args.get("command", ""))
+        return (f"Run command: {cmd[:200]}",
+                "You asked Dot to run this command on this PC.",
+                [], "change")
+    if tool == "save_document":
+        return (f"Save document '{args.get('title', '')}'",
+                "You asked Dot to save this document.",
+                [], "change")
+    if tool == "save_note":
+        return (f"Save note '{args.get('title', '')}'",
+                "You asked Dot to save this note.",
+                [], "change")
+    if tool == "browser_click":
+        return (f"Click '{args.get('selector', '')}' in the browser",
+                "You asked Dot to click this on the open page.",
+                [], "change")
+    if tool == "browser_fill":
+        return (f"Type into '{args.get('selector', '')}' in the browser",
+                "You asked Dot to fill this field on the open page.",
+                [], "change")
+    if tool == "browser_download":
+        return (f"Download {args.get('url', '')}",
+                "You asked Dot to download this file.",
+                [], "change")
+    if tool == "browser_close":
+        return ("Close the browser", "You asked Dot to close the browser.",
+                [], "change")
+    if tool == "gui_move":
+        return (f"Move the mouse to ({args.get('x')}, {args.get('y')})",
+                "You asked Dot to move the mouse.",
+                [], "change")
+    if tool == "gui_click":
+        return (f"Click at ({args.get('x')}, {args.get('y')})",
+                "You asked Dot to click here.",
+                [], "change")
+    if tool == "gui_double_click":
+        return (f"Double-click at ({args.get('x')}, {args.get('y')})",
+                "You asked Dot to double-click here.",
+                [], "change")
+    if tool == "gui_scroll":
+        return (f"Scroll by ({args.get('dx', 0)}, {args.get('dy', 0)})",
+                "You asked Dot to scroll.",
+                [], "change")
+    if tool == "gui_type":
+        text = str(args.get("text", ""))
+        return (f"Type {len(text)} character(s) from the keyboard",
+                "You asked Dot to type this.",
+                [], "change")
+    if tool == "gui_key":
+        return (f"Press keys: {args.get('keys', '')}",
+                "You asked Dot to press these keys.",
+                [], "change")
+    return (f"Run {tool}", "You asked Dot to do this.", [], "change")
+
+
+# --- approve / reject / undo -----------------------------------------------
+
+def approve(db: Database, settings, approval_id: int, actor: str = "user",
+            executor=None) -> dict:
+    """Approve one pending approval.
+
+    Change: executes at once, opens the 60-second Undo window when the
+    action can be undone. Delete: the FIRST approval only records
+    confirmation 1 — the action runs only on the SECOND approval.
+    ``executor`` runs the approved tool call; it takes (tool, args) and
+    returns the tool result dict. Returns {"ok", "approval", "result"}.
+    """
+    row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+    if row is None:
+        return {"ok": False, "error": f"approval {approval_id} not found"}
+    if row["status"] not in ("pending", "awaiting_second"):
+        return {"ok": False,
+                "error": f"approval is already {row['status']}"}
+    kind = row["kind"]
+    confirmations = row["confirmations"] + 1
+    required = row["confirmations_required"]
+    if kind == "delete" and confirmations < required:
+        db.execute(
+            "UPDATE approvals SET confirmations = ?, status = ?, "
+            "decided_at = ? WHERE id = ?",
+            (confirmations, "awaiting_second", _iso(_now()), approval_id))
+        audit.log_event(db, actor=actor, kind="approval",
+                        action="confirm-1-of-2", target=row["tool"],
+                        detail=f"kind={kind}", status="pending")
+        return {"ok": True, "approval": get_approval(db, approval_id),
+                "result": None,
+                "note": "First confirmation recorded — confirm once more "
+                        "to delete."}
+    # Execute now. Snapshot first, for Undo (file writes only).
+    args = json.loads(row["args_json"] or "{}")
+    undo_data = _snapshot_before(db, settings, row["tool"], args)
+    result = executor(row["tool"], args) if executor else {"ok": True}
+    undo_until = None
+    if result.get("ok") and undo_data is not None:
+        undo_until = _iso(_now() + timedelta(seconds=UNDO_WINDOW_SECONDS))
+    db.execute(
+        "UPDATE approvals SET confirmations = ?, status = 'executed', "
+        "decided_at = ?, executed_at = ?, undo_until = ?, "
+        "undo_data_json = ? WHERE id = ?",
+        (confirmations, _iso(_now()), _iso(_now()), undo_until,
+         json.dumps(undo_data, default=str) if undo_data is not None else None,
+         approval_id))
+    audit.log_event(db, actor=actor, kind="approval", action="approve",
+                    target=row["tool"], detail=f"kind={kind}",
+                    status="ok" if result.get("ok") else "failed")
+    return {"ok": True, "approval": get_approval(db, approval_id),
+            "result": result}
+
+
+def reject(db: Database, approval_id: int, actor: str = "user") -> dict:
+    row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+    if row is None:
+        return {"ok": False, "error": f"approval {approval_id} not found"}
+    if row["status"] not in ("pending", "awaiting_second"):
+        return {"ok": False,
+                "error": f"approval is already {row['status']}"}
+    db.execute(
+        "UPDATE approvals SET status = 'rejected', decided_at = ? WHERE id = ?",
+        (_iso(_now()), approval_id))
+    audit.log_event(db, actor=actor, kind="approval", action="reject",
+                    target=row["tool"], detail=f"kind={row['kind']}",
+                    status="rejected")
+    return {"ok": True, "approval": get_approval(db, approval_id)}
+
+
+def undo(db: Database, settings, approval_id: int, actor: str = "user") -> dict:
+    """Undo an executed, undoable change inside its 60-second window.
+
+    Only file writes (and document/note saves) can be undone: the
+    snapshot taken before execution is restored. Deletes, shell, and
+    browser/GUI actions cannot be undone — the card says so honestly.
+    """
+    row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+    if row is None:
+        return {"ok": False, "error": f"approval {approval_id} not found"}
+    if row["status"] != "executed":
+        return {"ok": False,
+                "error": f"only an executed action can be undone "
+                         f"(status is {row['status']})"}
+    if not row["undo_until"] or not row["undo_data_json"]:
+        return {"ok": False,
+                "error": "this action cannot be undone"}
+    try:
+        until = datetime.fromisoformat(row["undo_until"])
+    except ValueError:
+        return {"ok": False, "error": "undo window is unreadable"}
+    if _now() > until:
+        db.execute("UPDATE approvals SET status = 'expired' WHERE id = ?",
+                   (approval_id,))
+        return {"ok": False, "error": "the 60-second undo window is over"}
+    snapshot = json.loads(row["undo_data_json"])
+    restored = _restore_snapshot(db, settings, row["tool"], snapshot)
+    if not restored.get("ok"):
+        return restored
+    db.execute("UPDATE approvals SET status = 'undone' WHERE id = ?",
+               (approval_id,))
+    audit.log_event(db, actor=actor, kind="approval", action="undo",
+                    target=row["tool"], detail=f"kind={row['kind']}", status="ok")
+    return {"ok": True, "approval": get_approval(db, approval_id)}
+
+
+def _snapshot_before(db, settings, tool: str, args: dict) -> dict | None:
+    """What to restore if the user hits Undo: the previous content of
+    the file/document/note being overwritten, or 'did not exist'."""
+    try:
+        if tool == "write_file":
+            path = Path(str(args.get("path", "")))
+            if not path.is_absolute():
+                path = Path(settings.workdir) / path
+            path = path.resolve()
+            if path.is_file():
+                return {"kind": "file", "path": str(path),
+                        "content": path.read_text(encoding="utf-8")}
+            return {"kind": "file", "path": str(path), "content": None}
+        if tool == "save_document":
+            doc_id = args.get("id")
+            if doc_id is not None:
+                from . import documents
+                doc = documents.get_document(db, int(doc_id))
+                if doc is not None:
+                    return {"kind": "document", "id": int(doc_id),
+                            "title": doc["title"],
+                            "content": doc.get("content")}
+            return None
+        if tool == "save_note":
+            note_id = args.get("id")
+            if note_id is not None:
+                from . import notes
+                note = notes.get_note(db, int(note_id))
+                if note is not None:
+                    return {"kind": "note", "id": int(note_id),
+                            "title": note["title"], "body": note["body"],
+                            "tags": note["tags"]}
+            return None
+    except Exception:
+        return None
+    return None
+
+
+def _restore_snapshot(db, settings, tool: str, snapshot: dict) -> dict:
+    try:
+        if snapshot.get("kind") == "file":
+            path = Path(snapshot["path"])
+            if snapshot.get("content") is None:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+                return {"ok": True}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(snapshot["content"], encoding="utf-8")
+            return {"ok": True}
+        if snapshot.get("kind") == "document":
+            from . import documents
+            documents.update_document(
+                db, settings, snapshot["id"],
+                title=snapshot.get("title"), content=snapshot.get("content"))
+            return {"ok": True}
+        if snapshot.get("kind") == "note":
+            from . import notes
+            notes.update_note(
+                db, snapshot["id"],
+                title=snapshot.get("title"), body=snapshot.get("body"),
+                tags=snapshot.get("tags"))
+            return {"ok": True}
+    except Exception as e:  # noqa: BLE001 — an undo failure is data
+        return {"ok": False, "error": f"undo failed: {e}"}
+    return {"ok": False, "error": "nothing to restore"}
+
+
+def delete_file_paths(args: dict) -> list[str]:
+    """The exact files a delete_file call would delete."""
+    paths = args.get("paths") or ([args["path"]] if args.get("path") else [])
+    return [str(p) for p in paths]

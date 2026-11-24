@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  type Approval,
   type AuditEvent,
   type ChatMessage,
   type ChatRun,
   type Health,
+  type ScheduledTask,
   type Skill,
 } from "./api/client";
 import ActivityPanel from "./components/ActivityPanel";
-import ApprovalCard, { type ApprovalDemo } from "./components/ApprovalCard";
+import ApprovalCard from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import CitedSourcesPane from "./components/CitedSourcesPane";
 import DevicesPane from "./components/DevicesPane";
@@ -18,23 +20,27 @@ import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import Sidebar from "./components/Sidebar";
+import SkillsPane from "./components/SkillsPane";
 import StructuredAnswer, {
   messageExportText,
   sourcesFromActions,
 } from "./components/StructuredAnswer";
+import StudioPane from "./components/StudioPane";
 import VaultPane from "./components/VaultPane";
 import VoicePane from "./components/VoicePane";
 import { SECTIONS, type SectionId } from "./sections";
 
 /** ORA Dot — chat-first layout.
  *
- * Sidebar (12 sections) | centre (chat or a section) | Activity panel
+ * Sidebar (14 sections) | centre (chat or a section) | Activity panel
  * (audit log, always open on desktop). Chat keeps the P1 run flow:
  * POST /api/chat returns at once, the reply arrives by polling, Stop
  * stops only that run. Answers show source cards built from what the
  * run actually read; an answer that read nothing is shown uncited.
  * Voice is honestly Coming Soon — the mic is disabled, nothing
- * pretends to listen. */
+ * pretends to listen. Approvals are real (Dot v2): a change shows an
+ * exact action card and runs only on Approve; deletes need two
+ * confirmations; approved changes get a 60-second Undo. */
 
 const RUN_STEPS = ["Queued", "Reading documents", "Generating"];
 
@@ -81,19 +87,60 @@ export default function App() {
   const [chatDragging, setChatDragging] = useState(false);
   const chatDragDepth = useRef(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  // Demo approval for the PLANNED Approvals flow — local only, nothing
-  // is saved or sent. The real flow ships with the Approvals build.
-  const [approval, setApproval] = useState<ApprovalDemo | null>({
-    id: "demo-1",
-    what: "Bluepeak aur Northline ka comparison Notes mein save karna.",
-    why: "Aapne comparison maanga tha.",
-    touches: "Notes (1 nayi entry)",
-    status: "pending",
-    remaining: 60,
-  });
+  // Dot v2 approvals + scheduled tasks — real server state, polled
+  // with the audit log. `remaining` is the client-side 60-second
+  // Undo countdown (seconds left), started at Approve and ticked
+  // down here; the server's undo_until is the authority.
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [approvalsLoading, setApprovalsLoading] = useState(true);
+  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [tasksLoading, setTasksLoading] = useState(true);
 
   const loadAudit = useCallback(() => {
     api.audit(50).then((r) => setAudit(r.events)).catch(() => {});
+  }, []);
+
+  const loadApprovals = useCallback(() => {
+    api.approvals
+      .list()
+      .then((r) => {
+        setApprovals((prev) =>
+          r.approvals.map((a) => {
+            const old = prev.find((p) => p.id === a.id);
+            // Keep the live countdown when the poll returns the same
+            // executed approval; start it from undo_until otherwise.
+            if (
+              a.status === "executed" &&
+              a.undoable &&
+              a.undo_until
+            ) {
+              if (old?.remaining !== undefined && old.status === "executed") {
+                return { ...a, remaining: old.remaining };
+              }
+              const left = Math.max(
+                0,
+                Math.ceil(
+                  (new Date(a.undo_until).getTime() - Date.now()) / 1000,
+                ),
+              );
+              return { ...a, remaining: left };
+            }
+            return a;
+          }),
+        );
+        setApprovalsLoading(false);
+      })
+      .catch(() => setApprovalsLoading(false));
+  }, []);
+
+  const loadTasks = useCallback(() => {
+    api.tasks
+      .list()
+      .then((r) => {
+        setTasks(r.tasks);
+        setTasksLoading(false);
+      })
+      .catch(() => setTasksLoading(false));
   }, []);
 
   useEffect(() => {
@@ -107,9 +154,15 @@ export default function App() {
       .catch(() => setSetupNeeded(false));
     api.skills().then((r) => setSkills(r.skills)).catch(() => {});
     loadAudit();
-    const t = setInterval(loadAudit, 3000);
+    loadApprovals();
+    loadTasks();
+    const t = setInterval(() => {
+      loadAudit();
+      loadApprovals();
+      loadTasks();
+    }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit]);
+  }, [loadAudit, loadApprovals, loadTasks]);
 
   // Poll a running chat run for its real stage; append the reply only
   // when the run reaches a terminal state.
@@ -164,20 +217,152 @@ export default function App() {
     return () => clearInterval(t);
   }, [running, loadAudit]);
 
-  // Undo countdown: starts only after Approve, runs 60 seconds.
+  // Undo countdown: starts at Approve (60 seconds), ticks down once
+  // a second. At zero the card shows the action as final.
   useEffect(() => {
-    if (!approval || approval.status !== "approved") return;
     const t = setInterval(() => {
-      setApproval((prev) => {
-        if (!prev || prev.status !== "approved") return prev;
-        if (prev.remaining <= 1) {
-          return { ...prev, status: "expired", remaining: 0 };
-        }
-        return { ...prev, remaining: prev.remaining - 1 };
-      });
+      setApprovals((prev) =>
+        prev.map((a) => {
+          if (
+            a.status !== "executed" ||
+            !a.undoable ||
+            a.remaining === undefined ||
+            a.remaining <= 0
+          ) {
+            return a;
+          }
+          if (a.remaining <= 1) {
+            return { ...a, status: "expired", remaining: 0 };
+          }
+          return { ...a, remaining: a.remaining - 1 };
+        }),
+      );
     }, 1000);
     return () => clearInterval(t);
-  }, [approval?.status]);
+  }, []);
+
+  async function handleApprove(id: number) {
+    try {
+      const res = await api.approvals.approve(id);
+      if (!res.ok || !res.approval) {
+        setError(res.error || "Could not approve.");
+        return;
+      }
+      const next = res.approval;
+      setApprovals((prev) =>
+        prev.map((a) =>
+          a.id === id
+            ? next.status === "executed" && next.undoable
+              ? { ...next, remaining: 60 }
+              : next
+            : a,
+        ),
+      );
+      if (res.note) setError(res.note);
+      loadAudit();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleReject(id: number) {
+    try {
+      const res = await api.approvals.reject(id);
+      if (!res.ok || !res.approval) {
+        setError(res.error || "Could not reject.");
+        return;
+      }
+      setApprovals((prev) =>
+        prev.map((a) => (a.id === id ? res.approval! : a)),
+      );
+      loadAudit();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleUndo(id: number) {
+    try {
+      const res = await api.approvals.undo(id);
+      if (!res.ok || !res.approval) {
+        setError(res.error || "Could not undo.");
+        return;
+      }
+      setApprovals((prev) =>
+        prev.map((a) => (a.id === id ? res.approval! : a)),
+      );
+      loadAudit();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleTaskCreate(
+    name: string,
+    instruction: string,
+    schedule_kind: string,
+    schedule_value: string,
+  ) {
+    try {
+      const res = await api.tasks.create(
+        name,
+        instruction,
+        schedule_kind,
+        schedule_value,
+      );
+      if (!res.ok || !res.task) {
+        setError(res.error || "Could not add the task.");
+        return;
+      }
+      setTasks((prev) => [...prev, res.task!]);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleTaskToggle(id: number, enabled: boolean) {
+    try {
+      const res = await api.tasks.update(id, { enabled });
+      if (!res.ok || !res.task) {
+        setError(res.error || "Could not update the task.");
+        return;
+      }
+      setTasks((prev) =>
+        prev.map((t) => (t.id === id ? res.task! : t)),
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleTaskDelete(id: number) {
+    try {
+      const res = await api.tasks.remove(id);
+      if (!res.ok) {
+        setError(res.error || "Could not delete the task.");
+        return;
+      }
+      setTasks((prev) => prev.filter((t) => t.id !== id));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleTaskRunNow(id: number) {
+    try {
+      const res = await api.tasks.runNow(id);
+      if (!res.ok || !res.task) {
+        setError(res.error || "Could not run the task.");
+        return;
+      }
+      setTasks((prev) =>
+        prev.map((t) => (t.id === id ? res.task! : t)),
+      );
+      loadAudit();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   // P2: open the actual excerpt for one citation, from the server —
   // the passage is re-read from the store, so it works after a
@@ -288,7 +473,12 @@ export default function App() {
     }
   }
 
-  const approvalsPending = approval && approval.status === "pending" ? 1 : 0;
+  const approvalsPending = approvals.filter(
+    (a) => a.status === "pending" || a.status === "awaiting_second",
+  ).length;
+  const firstWaiting = approvals.find(
+    (a) => a.status === "pending" || a.status === "awaiting_second",
+  );
   const headerTitle =
     section === "profile"
       ? "Profile"
@@ -335,8 +525,9 @@ export default function App() {
             </button>
           </div>
           <p className="hint">
-            ORA dot works on its own — it runs commands and changes files
-            when you ask. Everything it does is written in the audit log.
+            ORA Dot only acts when you ask — a change needs your approval
+            on its action card, and a delete needs two confirmations.
+            Everything it does is written in the audit log.
           </p>
         </div>
       </div>
@@ -656,23 +847,31 @@ export default function App() {
         ) : section === "approvals" ? (
           <div className="section">
             <ApprovalsPane
-              demo={approval}
-              onApprove={() =>
-                setApproval((a) =>
-                  a ? { ...a, status: "approved", remaining: 60 } : a,
-                )
-              }
-              onReject={() =>
-                setApproval((a) => (a ? { ...a, status: "rejected" } : a))
-              }
-              onUndo={() =>
-                setApproval((a) => (a ? { ...a, status: "undone" } : a))
-              }
+              approvals={approvals}
+              loading={approvalsLoading}
+              onApprove={handleApprove}
+              onReject={handleReject}
+              onUndo={handleUndo}
             />
           </div>
         ) : section === "tasks" ? (
           <div className="section">
-            <ScheduledTasksPane />
+            <ScheduledTasksPane
+              tasks={tasks}
+              loading={tasksLoading}
+              onCreate={handleTaskCreate}
+              onToggle={handleTaskToggle}
+              onDelete={handleTaskDelete}
+              onRunNow={handleTaskRunNow}
+            />
+          </div>
+        ) : section === "studio" ? (
+          <div className="section">
+            <StudioPane />
+          </div>
+        ) : section === "skills" ? (
+          <div className="section">
+            <SkillsPane />
           </div>
         ) : section === "inbox" ? (
           <div className="section">
@@ -711,21 +910,13 @@ export default function App() {
           </div>
         ) : null}
 
-        {approval && approval.status === "pending" && section === "chat" && (
+        {firstWaiting && section === "chat" && (
           <div style={{ padding: "0 28px 18px" }}>
             <ApprovalCard
-              demo={approval}
-              onApprove={() =>
-                setApproval((a) =>
-                  a ? { ...a, status: "approved", remaining: 60 } : a,
-                )
-              }
-              onReject={() =>
-                setApproval((a) => (a ? { ...a, status: "rejected" } : a))
-              }
-              onUndo={() =>
-                setApproval((a) => (a ? { ...a, status: "undone" } : a))
-              }
+              approval={firstWaiting}
+              onApprove={() => handleApprove(firstWaiting.id)}
+              onReject={() => handleReject(firstWaiting.id)}
+              onUndo={() => handleUndo(firstWaiting.id)}
             />
           </div>
         )}
