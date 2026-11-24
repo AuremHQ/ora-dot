@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, documents, memory, notes, pairing, skills, tools
+from .. import access, agent, audit, browser, citations, documents, memory, notes, pairing, skills, tools
 from ..config import Settings
 from ..database import Database
 from ..models import OllamaAdapter
@@ -221,6 +221,33 @@ def get_skill(skill_name: str, request: Request):
     if skill is None:
         return {"error": f"unknown skill: {skill_name}"}
     return skill.public()
+
+
+# --- P2: claim-level citations ---------------------------------------
+# Verified citations saved per run (the run registry is in-memory, so
+# the database is what lets the UI open an excerpt after a restart),
+# plus resolving one passage ID to its real excerpt. A citation is
+# verified only when the model cited an ID the tools returned in that
+# run; the routes never invent one.
+
+citations_router = APIRouter()
+
+
+@citations_router.get("/api/chat/runs/{run_id}/citations")
+def get_run_citations_endpoint(run_id: str, request: Request):
+    return {
+        "run_id": run_id,
+        "citations": citations.get_run_citations(_db(request), run_id),
+    }
+
+
+@citations_router.get("/api/citations/{passage_id}")
+def get_citation_endpoint(passage_id: str, request: Request):
+    found = citations.get_citation(_db(request), passage_id)
+    if found is None:
+        return JSONResponse(
+            {"error": f"passage {passage_id} not found"}, status_code=404)
+    return {"citation": found}
 
 
 # --- Phase 4: browser ------------------------------------------------------

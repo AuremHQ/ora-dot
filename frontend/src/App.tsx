@@ -34,6 +34,9 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
+  // P2: excerpts opened from a citation card, keyed by passage ID.
+  const [openExcerpts, setOpenExcerpts] = useState<Record<string, string>>({});
+  const [excerptMissing, setExcerptMissing] = useState<Record<string, boolean>>({});
   const [selectedSkill, setSelectedSkill] = useState("");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,6 +78,26 @@ export default function App() {
     }
   }
 
+  // P2: open the actual excerpt for one citation, from the server —
+  // the passage is re-read from the store, so it works after a
+  // restart too. A passage that no longer resolves says so plainly.
+  async function openExcerpt(passageId: string) {
+    try {
+      const d = await api.citations.get(passageId);
+      setOpenExcerpts((o) => ({ ...o, [passageId]: d.citation.excerpt }));
+    } catch {
+      setExcerptMissing((o) => ({ ...o, [passageId]: true }));
+    }
+  }
+
+  function hideExcerpt(passageId: string) {
+    setOpenExcerpts((o) => {
+      const next = { ...o };
+      delete next[passageId];
+      return next;
+    });
+  }
+
   async function send() {
     const text = input.trim();
     if (!text || busy) return;
@@ -100,6 +123,9 @@ export default function App() {
             content: run.result?.reply ?? "",
             skill: run.result?.skill,
             structured: run.result?.structured,
+            citations: run.result?.citations ?? [],
+            citations_invalid: run.result?.citations_invalid ?? [],
+            missing_evidence: run.result?.missing_evidence ?? false,
           },
         ]);
       } else if (run.status === "cancelled") {
@@ -247,6 +273,56 @@ export default function App() {
                   <pre className="structured">
                     {JSON.stringify(m.structured, null, 2)}
                   </pre>
+                )}
+                {m.citations && m.citations.length > 0 && (
+                  <div className="sources">
+                    <div className="sources-title">
+                      Sources — click a passage to open it
+                    </div>
+                    {m.citations.map((c) => (
+                      <div key={c.passage_id} className="src-card">
+                        <div className="src-head">
+                          <b>{c.title}</b>
+                          <span className="src-id">{c.passage_id}</span>
+                        </div>
+                        {openExcerpts[c.passage_id] ? (
+                          <>
+                            <pre className="src-excerpt">
+                              {openExcerpts[c.passage_id]}
+                            </pre>
+                            <button
+                              className="src-btn"
+                              onClick={() => hideExcerpt(c.passage_id)}
+                            >
+                              Hide excerpt
+                            </button>
+                          </>
+                        ) : excerptMissing[c.passage_id] ? (
+                          <p className="src-gone">
+                            Passage no longer available.
+                          </p>
+                        ) : (
+                          <button
+                            className="src-btn"
+                            onClick={() => openExcerpt(c.passage_id)}
+                          >
+                            Show excerpt
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {m.missing_evidence && (
+                  <p className="missing-note">
+                    Selected documents mein nahi mila — no sources cited.
+                  </p>
+                )}
+                {m.citations_invalid && m.citations_invalid.length > 0 && (
+                  <p className="invalid-note">
+                    {m.citations_invalid.length} reference(s) could not be
+                    verified and were not attached.
+                  </p>
                 )}
               </div>
             ))}

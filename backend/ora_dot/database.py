@@ -1,4 +1,4 @@
-"""SQLite storage (WAL mode). One database file, nine tables.
+"""SQLite storage (WAL mode). One database file, ten tables.
 
 - conversations / messages: chat history, survives restarts.
 - audit_events: append-only log of EVERY action the app takes.
@@ -12,6 +12,9 @@
 - owner / pairing_codes / devices (v3): first-run owner setup and
   device pairing — one owner row, one live pairing code at a time,
   paired devices with a hashed token each (revocable).
+- citations (v4): verified claim-level citations saved per run, so the
+  UI can open the excerpt after a restart (the run registry is
+  in-memory and does not survive one).
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -21,7 +24,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -112,6 +115,23 @@ CREATE TABLE IF NOT EXISTS devices (
     last_seen_at TEXT,
     revoked INTEGER NOT NULL DEFAULT 0
 );
+
+-- P2: verified citations, saved per run. The run registry lives in
+-- memory; this table is what lets the UI open an excerpt after a
+-- restart. One row per (run, passage) — re-saving is a no-op.
+CREATE TABLE IF NOT EXISTS citations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    conversation_id TEXT,
+    passage_id TEXT NOT NULL,
+    doc_id INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    excerpt TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(run_id, passage_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_citations_run ON citations(run_id, id);
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);

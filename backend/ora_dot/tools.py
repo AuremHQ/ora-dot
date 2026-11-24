@@ -279,9 +279,22 @@ def _shell(db: Database, settings: Settings, args: dict) -> dict:
 def _read_file(db: Database, settings: Settings, args: dict) -> dict:
     path = _resolve(settings.workdir, str(args.get("path", "")))
     try:
-        return {"ok": True, "path": str(path), "content": _cap(path.read_text(encoding="utf-8"))}
+        content = path.read_text(encoding="utf-8")
     except Exception as e:
         return {"ok": False, "error": f"cannot read {path}: {e}"}
+    result: dict = {"ok": True, "path": str(path), "content": _cap(content)}
+    # P2: passage IDs, only when this file is a document in the store.
+    # A citation must resolve to a stored document — never to an
+    # arbitrary path the model happened to read.
+    doc = documents.get_document_by_path(db, str(path))
+    if doc is not None:
+        passages = documents.get_passages(db, doc["id"])
+        result["passages"] = [
+            {"passage_id": p["passage_id"],
+             "excerpt": p["text"][:120] + ("..." if len(p["text"]) > 120 else "")}
+            for p in passages[:20]
+        ]
+    return result
 
 
 def _write_file(db: Database, settings: Settings, args: dict) -> dict:

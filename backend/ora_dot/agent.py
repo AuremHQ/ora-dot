@@ -20,7 +20,7 @@ import asyncio
 import json
 import uuid
 
-from . import audit, documents, memory, notes, skills, tools
+from . import audit, citations, documents, memory, notes, skills, tools
 from .config import Settings
 from .database import Database
 from .models import OllamaAdapter, OllamaError
@@ -40,6 +40,18 @@ SYSTEM_PROMPT = (
     "If something fails, say so plainly and say what you tried. "
     "Never invent results you did not get from a tool. "
     "Keep answers short and simple."
+)
+
+# P2 — claim-level citations. The model is shown ONLY the passage IDs
+# the tools returned in this run, and cites them like [d2-p3]. The
+# backend verifies every cited ID against that set; an ID that was
+# never retrieved is dropped, never attached. Missing evidence is said
+# plainly, with the exact phrase below, and cites nothing.
+CITATION_INSTRUCTION = (
+    "When you answer from documents, cite the passage IDs the tools "
+    "returned in this run, like [d2-p3]. Cite ONLY those IDs — never "
+    "invent one. If the documents do not contain the answer, say "
+    "'Selected documents mein nahi mila' and cite nothing."
 )
 
 
@@ -111,7 +123,14 @@ async def run_chat_async(
     run: Run | None = None,
 ) -> dict:
     """Async chat turn. Returns
-    {reply, conversation_id, actions, skill, structured, status}.
+    {reply, conversation_id, actions, skill, structured, status,
+    citations, citations_invalid, missing_evidence}.
+
+    citations are the verified ones only: passage IDs the tools
+    returned in this run, resolved to their real excerpts. IDs the
+    model cited but never retrieved land in citations_invalid and are
+    never attached. missing_evidence is True when the answer says the
+    evidence is missing (or a document skill retrieved nothing at all).
 
     status is "ok", "failed" (model unreachable), or "cancelled" (the
     user stopped the run). A cancelled run saves NO reply text — the
@@ -135,10 +154,16 @@ async def run_chat_async(
         + skill.system_prompt
         + "\n\n"
         + skills.structured_instruction(skill)
+        + "\n\n"
+        + CITATION_INSTRUCTION
     )
     # Phase 3 context — what the app knows, from the local stores.
     # Only APPROVED memory is ever shown to the model; proposed items
     # are invisible until the user approves them.
+    # P2: the documents list goes to EVERY skill, not only the
+    # document ones — the routing gap behind the search-miss bug was
+    # that general-assistant never saw the exact titles, so it could
+    # not even know which documents to search.
     context_parts: list[str] = []
     mem = memory.approved_context(db)
     if mem:
@@ -146,16 +171,15 @@ async def run_chat_async(
             "What you know about the user (approved memory — the user "
             "asked you to remember these):\n" + mem
         )
-    if skill.name in ("document-summarize", "document-draft", "document-compare"):
-        docs = documents.list_documents(db)[:30]
-        if docs:
-            lines = "\n".join(
-                f"- [{d['id']}] {d['title']} ({d['path']})" for d in docs
-            )
-            context_parts.append(
-                "Documents in the store — use search_documents to find "
-                "one, read_file to read it:\n" + lines
-            )
+    docs = documents.list_documents(db)[:30]
+    if docs:
+        lines = "\n".join(
+            f"- [{d['id']}] {d['title']} ({d['path']})" for d in docs
+        )
+        context_parts.append(
+            "Documents in the store — use search_documents to find "
+            "one, read_file to read it:\n" + lines
+        )
     if skill.name in ("notes-organize", "workspace-plan"):
         note_rows = notes.list_notes(db)[:30]
         if note_rows:
@@ -173,6 +197,9 @@ async def run_chat_async(
     history = get_history(db, cid)
     messages = [{"role": "system", "content": system_prompt}] + history
     actions: list[dict] = []
+    # P2: the passage IDs the tools returned in this run — the ONLY
+    # IDs the model may cite. Anything else it writes is invalid.
+    allowed_passages: set[str] = set()
     reply = ""
 
     try:
@@ -200,6 +227,16 @@ async def run_chat_async(
                 result = await asyncio.to_thread(
                     tools.run_tool, db, settings, name, args, actor=actor)
                 actions.append({"tool": name, "args": args, "result": result})
+                # P2: collect the passage IDs this tool call retrieved.
+                if isinstance(result, dict):
+                    if name == "search_documents":
+                        for m in result.get("matches") or []:
+                            if isinstance(m, dict) and m.get("passage_id"):
+                                allowed_passages.add(m["passage_id"])
+                    elif name == "read_file":
+                        for p in result.get("passages") or []:
+                            if isinstance(p, dict) and p.get("passage_id"):
+                                allowed_passages.add(p["passage_id"])
                 if run is not None:
                     run.actions_count = len(actions)
                 messages.append(
@@ -220,7 +257,9 @@ async def run_chat_async(
                                f"completed actions were not undone",
                         status="cancelled", duration_ms=timer.ms())
         return {"reply": None, "conversation_id": cid, "actions": actions,
-                "skill": skill.name, "structured": None, "status": "cancelled"}
+                "skill": skill.name, "structured": None, "status": "cancelled",
+                "citations": [], "citations_invalid": [],
+                "missing_evidence": False}
     except OllamaError as e:
         reply = f"I could not reach the local model: {e}"
         audit.log_event(db, actor=actor, kind="chat", action="reply",
@@ -228,10 +267,21 @@ async def run_chat_async(
                         duration_ms=timer.ms())
         save_message(db, cid, "assistant", reply)
         return {"reply": reply, "conversation_id": cid, "actions": actions,
-                "skill": skill.name, "structured": None, "status": "failed"}
+                "skill": skill.name, "structured": None, "status": "failed",
+                "citations": [], "citations_invalid": [],
+                "missing_evidence": False}
 
     if not reply:
         reply = "Done — see the actions above."
+    # P2: verify every cited passage ID against what this run actually
+    # retrieved. Verified citations are saved to the database so the UI
+    # can open the excerpt after a restart; invalid IDs are reported
+    # in the result and never attached.
+    checked = citations.verify_citations(db, reply, allowed_passages)
+    missing_evidence = citations.is_missing_evidence(
+        reply, skill.name, allowed_passages)
+    if run is not None and checked["citations"]:
+        citations.save_citations(db, run.id, cid, checked["citations"])
     structured = skills.parse_structured(reply, skill)
     save_message(db, cid, "assistant", reply)
     audit.log_event(db, actor=actor, kind="skill", action=skill.name,
@@ -241,11 +291,16 @@ async def run_chat_async(
                     status="ok", duration_ms=timer.ms())
     audit.log_event(
         db, actor=actor, kind="chat", action="reply", target=cid,
-        detail=f"reply {len(reply)} chars, {len(actions)} tool call(s)",
+        detail=f"reply {len(reply)} chars, {len(actions)} tool call(s), "
+               f"{len(checked['citations'])} verified citation(s), "
+               f"{len(checked['invalid'])} invalid",
         status="ok", duration_ms=timer.ms(),
     )
     return {"reply": reply, "conversation_id": cid, "actions": actions,
-            "skill": skill.name, "structured": structured, "status": "ok"}
+            "skill": skill.name, "structured": structured, "status": "ok",
+            "citations": checked["citations"],
+            "citations_invalid": checked["invalid"],
+            "missing_evidence": missing_evidence}
 
 
 def run_chat(
@@ -259,7 +314,8 @@ def run_chat(
     actor: str = "ora-dot",
 ) -> dict:
     """Run one chat turn. Returns
-    {reply, conversation_id, actions, skill, structured, status}.
+    {reply, conversation_id, actions, skill, structured, status,
+    citations, citations_invalid, missing_evidence}.
 
     Sync wrapper around run_chat_async, kept for existing callers
     (tests, smoke tests). Same behaviour as before, plus the "status"
