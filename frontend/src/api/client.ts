@@ -3,6 +3,18 @@ export interface ChatMessage {
   content: string;
   skill?: string;
   structured?: Record<string, unknown> | null;
+  // The tool calls this answer actually made. A sourced answer is one
+  // whose actions include a document read/search; an answer with no
+  // reading-tool actions is uncited and must look that way.
+  actions?: RunAction[];
+}
+
+// One tool call the run actually made: its name, its arguments, and
+// what came back. Source cards are built from these — never invented.
+export interface RunAction {
+  tool: string;
+  args: Record<string, unknown>;
+  result: unknown;
 }
 
 // One chat run: its real stage, its terminal state, and the three
@@ -19,7 +31,7 @@ export interface ChatRun {
   result: {
     reply: string | null;
     conversation_id: string;
-    actions: unknown[];
+    actions: RunAction[];
     skill: string;
     structured: Record<string, unknown> | null;
     status: string;
