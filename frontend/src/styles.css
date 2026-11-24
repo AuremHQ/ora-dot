@@ -196,6 +196,19 @@ header.top h1 { font-size: 17px; font-weight: 700; }
   padding: 4px 0 0;
   text-align: left;
 }
+
+/* P2: verified citation cards under a chat answer (light theme).
+ * .sources is the grid container already defined above; these are
+ * the per-citation classes from the P2 panel. */
+.sources-title { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.src-card { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; background: #fff; }
+.src-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.src-id { color: var(--accent); font-size: 12px; }
+.src-excerpt { white-space: pre-wrap; word-break: break-word; font-size: 13px; color: var(--ink); margin-top: 6px; }
+.src-btn { margin-top: 6px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--accent); font-size: 13px; cursor: pointer; }
+.src-gone { color: var(--danger); font-size: 13px; margin-top: 6px; }
+.missing-note { color: var(--warn); font-size: 13px; margin-top: 8px; }
+.invalid-note { color: var(--danger); font-size: 13px; margin-top: 8px; }
 .answer ul { margin: 0 0 10px 20px; line-height: 1.6; font-size: 15px; }
 .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .btn {

@@ -63,6 +63,9 @@ export default function App() {
   const [setupBusy, setSetupBusy] = useState(false);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [chat, setChat] = useState<ChatMessage[]>([]);
+  // P2: excerpts opened from a citation card, keyed by passage ID.
+  const [openExcerpts, setOpenExcerpts] = useState<Record<string, string>>({});
+  const [excerptMissing, setExcerptMissing] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
   const [skillId, setSkillId] = useState("");
   const [sending, setSending] = useState(false);
@@ -127,6 +130,9 @@ export default function App() {
                 skill: s.result!.skill,
                 structured: s.result!.structured,
                 actions: s.result!.actions,
+                citations: s.result!.citations ?? [],
+                citations_invalid: s.result!.citations_invalid ?? [],
+                missing_evidence: s.result!.missing_evidence ?? false,
               },
             ]);
             if (s.result.conversation_id) {
@@ -172,6 +178,26 @@ export default function App() {
     }, 1000);
     return () => clearInterval(t);
   }, [approval?.status]);
+
+  // P2: open the actual excerpt for one citation, from the server —
+  // the passage is re-read from the store, so it works after a
+  // restart too. A passage that no longer resolves says so plainly.
+  async function openExcerpt(passageId: string) {
+    try {
+      const d = await api.citations.get(passageId);
+      setOpenExcerpts((o) => ({ ...o, [passageId]: d.citation.excerpt }));
+    } catch {
+      setExcerptMissing((o) => ({ ...o, [passageId]: true }));
+    }
+  }
+
+  function hideExcerpt(passageId: string) {
+    setOpenExcerpts((o) => {
+      const next = { ...o };
+      delete next[passageId];
+      return next;
+    });
+  }
 
   async function send() {
     const text = input.trim();
@@ -404,12 +430,14 @@ export default function App() {
                     <div
                       key={i}
                       className={`answer${
-                        sourcesFromActions(m.actions).length === 0
+                        sourcesFromActions(m.actions).length === 0 &&
+                        (m.citations?.length ?? 0) === 0
                           ? " uncited"
                           : ""
                       }`}
                     >
-                      {sourcesFromActions(m.actions).length === 0 ? (
+                      {sourcesFromActions(m.actions).length === 0 &&
+                      (m.citations?.length ?? 0) === 0 ? (
                         <span className="flag none">
                           No sources — documents mein nahi mila
                         </span>
@@ -425,6 +453,56 @@ export default function App() {
                           setSection("documents");
                         }}
                       />
+                      {m.citations && m.citations.length > 0 && (
+                        <div className="sources">
+                          <div className="sources-title">
+                            Sources — click a passage to open it
+                          </div>
+                          {m.citations.map((c) => (
+                            <div key={c.passage_id} className="src-card">
+                              <div className="src-head">
+                                <b>{c.title}</b>
+                                <span className="src-id">{c.passage_id}</span>
+                              </div>
+                              {openExcerpts[c.passage_id] ? (
+                                <>
+                                  <pre className="src-excerpt">
+                                    {openExcerpts[c.passage_id]}
+                                  </pre>
+                                  <button
+                                    className="src-btn"
+                                    onClick={() => hideExcerpt(c.passage_id)}
+                                  >
+                                    Hide excerpt
+                                  </button>
+                                </>
+                              ) : excerptMissing[c.passage_id] ? (
+                                <p className="src-gone">
+                                  Passage no longer available.
+                                </p>
+                              ) : (
+                                <button
+                                  className="src-btn"
+                                  onClick={() => openExcerpt(c.passage_id)}
+                                >
+                                  Show excerpt
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {m.missing_evidence && (
+                        <p className="missing-note">
+                          Selected documents mein nahi mila — no sources cited.
+                        </p>
+                      )}
+                      {m.citations_invalid && m.citations_invalid.length > 0 && (
+                        <p className="invalid-note">
+                          {m.citations_invalid.length} reference(s) could not be
+                          verified and were not attached.
+                        </p>
+                      )}
                       <div className="actions">
                         <button
                           type="button"
