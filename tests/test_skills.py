@@ -49,7 +49,7 @@ def test_loader_rejects_bad_skill_files(tmp_path):
         "name": "general-assistant",
         "description": "ok",
         "keywords": [],
-        "tools": ["shell"],
+        "tools": ["read_file"],
         "system_prompt": "do it",
         "output_fields": [{"name": "answer", "type": "string", "description": "x"}],
     }
@@ -253,7 +253,9 @@ def test_api_skills_endpoints(tmp_path):
     r = client.get("/api/skills/code-fix")
     assert r.status_code == 200
     assert r.json()["name"] == "code-fix"
-    assert "shell" in r.json()["tools"]
+    # P0 fix: no skill may offer the shell tool any more.
+    assert "shell" not in r.json()["tools"]
+    assert set(r.json()["tools"]) == {"read_file", "write_file", "list_dir"}
 
     r = client.get("/api/skills/no-such-skill")
     assert r.json()["error"].startswith("unknown skill")

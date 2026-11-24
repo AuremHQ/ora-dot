@@ -1,67 +1,221 @@
-"""Who may reach the app — the pairing gate (Phase 5).
+"""Who may reach the app — Host check, Origin check, per-install token.
 
-The desktop (this computer) works exactly as before: no sign-in, no
-token. A phone over the tunnel or the local network is a different
-story — it gets nothing until it is paired.
+This is the P0 security fix (2026-11-23). Before it, any website the
+user visited could POST to the loopback server and run the shell tool
+on this computer: there was no Origin check, no token on any route,
+and the only gate was a Host-header check the code itself admitted
+could be forged. This module closes that hole in layers:
 
-How the app tells them apart: the Host header. The desktop opens
-``127.0.0.1:<port>`` or ``localhost:<port>``; a phone comes in on
-the tunnel hostname or the machine's LAN address. (The connection
-itself always lands on loopback — a tunnel forwards there — so the
-client IP cannot tell them apart. The Host header can.)
+1. Host validation. Only the loopback hosts (127.0.0.1, localhost,
+   ::1, on the configured port), the configured public URL's host
+   (the tunnel a paired phone comes in on), and ``testserver``
+   (tests only) are accepted. Anything else gets 403, before any
+   other check runs.
+2. Per-install desktop token. A random token (``odd_`` + 32 bytes) is
+   created once per install and stored in ``data/desktop-token``
+   (mode 0600 where the OS honours it). It is required on EVERY
+   route — including ``/api/health`` and ``/docs`` — except the
+   pairing bootstrap paths. The desktop browser gets it as an
+   HttpOnly, SameSite=Strict cookie the first time it loads the app
+   from a loopback host, so the unmodified UI keeps working. A
+   paired phone proves itself with its own device token instead.
+   The token is never logged and never appears in any API response.
+3. Origin allowlist on state-changing requests from callers WITHOUT
+   a valid token. POST/PUT/DELETE/PATCH with a foreign Origin — or
+   with a missing or ``null`` Origin — get 403. The allowed origins
+   are the loopback origins and the configured public URL's origin.
+   A request that presents a valid token is already authenticated,
+   so the Origin check does not apply to it: a cross-origin page
+   cannot present a valid token (the desktop cookie is
+   SameSite=Strict, the device cookie is SameSite=Lax and is not
+   sent on cross-site POSTs, and a custom token header needs a CORS
+   preflight the app does not grant). The Origin check therefore
+   guards exactly the requests that have no token — above all the
+   public pairing-claim endpoint. API clients (curl, scripts) that
+   send the token need no Origin header.
+4. The shell tool is gone (see tools.py) and file tools are confined
+   to the workspace — so even a caller that gets through the gate
+   cannot run commands or read outside the workspace.
 
-A paired phone proves itself with its device token — the
-``X-Ora-Dot-Token`` header, an ``Authorization: Bearer`` header, or
-the ``od_device`` cookie the claim endpoint sets. The middleware
-checks the token against the devices table and, when it is good,
-marks the request with the device (``request.state.device``) so the
-API can audit the action as ``device:<name>``.
+What a caller without a token gets: 401 ``{"error": "authentication
+required"}`` on any ``/api/`` or docs path, and the pairing page on
+any other path — the app itself never loads for it.
 
-What a phone without a token gets: ``401 {"error": "device not
-paired"}`` on any ``/api/`` path, and the pairing page on any other
-path — the app itself never loads for it.
+``testserver`` counts as the desktop: it is the Host header the
+FastAPI TestClient sends, so the existing tests keep working
+unchanged. It only ever appears in tests, and a real attacker
+cannot make a victim's browser send ``Host: testserver`` — the
+browser sets Host from the URL, and ``testserver`` is not a name
+an attacker can point at a victim. State-changing requests from
+``testserver`` skip the Origin check for the same reason; the
+token and Origin rules are proven by tests that use a real
+loopback Host instead.
 
-Honest limit, stated plainly: the Host header is not a secret. A
-client that already has the tunnel URL can send ``Host: 127.0.0.1``
-and walk past this gate. The gate stops a phone that opens the link
-without pairing — it is not a defence against a forged header. Full
-token auth for every request, desktop included, is a later step if
-Teji wants it; Phase 5 is the pairing flow itself.
-
-``testserver`` counts as local: it is the Host header the FastAPI
-TestClient sends, so the existing tests keep working unchanged.
-It only ever appears in tests.
+Honest limit, stated plainly: the Host header is not a secret, and
+this module does not try to make it one — the token and the Origin
+check do the real work. A caller that already has the desktop
+token (any local process, or anyone who can read the token file)
+is the desktop. That is the design: the token file lives next to
+the database, readable only by this computer's user.
 """
+
+import hmac
+import os
+import secrets
+from pathlib import Path
+from urllib.parse import urlparse
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import pairing
+from . import audit, pairing
+from .config import Settings
 
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+# The Host header the FastAPI TestClient sends. Tests only — see the
+# module docstring for why this is safe.
+TEST_HOST = "testserver"
 
 DEVICE_COOKIE = "od_device"
 DEVICE_HEADER = "x-ora-dot-token"
 
-# Paths a phone may use without a token: the pairing flow itself, and
-# the setup status the pairing page reads to say whether pairing is on.
-_PUBLIC_PATHS = ("/api/pairing/", "/api/setup/status", "/pair")
+DESKTOP_COOKIE = "od_desktop"
+DESKTOP_PREFIX = "odd_"
+DESKTOP_TOKEN_FILE = "desktop-token"
+
+# Paths any caller may use without a token: the pairing flow itself
+# (claim + status) and the setup status the pairing page reads.
+_PUBLIC_PATHS = ("/api/pairing/claim", "/api/pairing/status",
+                 "/api/setup/status", "/pair")
+# Paths that are documentation, not data — still token-gated.
+_DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
+
+_STATE_CHANGING = {"POST", "PUT", "DELETE", "PATCH"}
+
+# The desktop token, keyed by data dir, for the rare case the token
+# file cannot be written (read-only dir): the process still uses one
+# consistent token until it restarts. The file is the source of truth
+# whenever it can be read.
+_TOKEN_CACHE: dict[str, str] = {}
 
 
-def _host_of(request: Request) -> str:
-    host = (request.headers.get("host") or "").strip().lower()
-    # Strip the port, and the brackets around an IPv6 address.
-    if host.startswith("["):
-        host = host.split("]", 1)[0].lstrip("[")
-    else:
-        host = host.split(":", 1)[0]
-    return host
+def _split_host(raw: str) -> tuple[str, str | None]:
+    """Split a Host header into (hostname, port-or-None)."""
+    raw = (raw or "").strip().lower()
+    if raw.startswith("["):
+        host, _, rest = raw.partition("]")
+        return host.lstrip("["), rest.lstrip(":") or None
+    if ":" in raw:
+        host, _, port = raw.rpartition(":")
+        return host, port or None
+    return raw, None
 
 
-def is_local_host(request: Request) -> bool:
-    """True for the desktop on this machine (and for tests)."""
-    return _host_of(request) in LOCAL_HOSTS
+def _public_hostname(settings: Settings) -> str | None:
+    url = (getattr(settings, "public_url", "") or "").strip()
+    if not url:
+        return None
+    parsed = urlparse(url if "://" in url else "https://" + url)
+    return (parsed.hostname or "").lower() or None
+
+
+def _host_allowed(request: Request, settings: Settings) -> bool:
+    host, port = _split_host(request.headers.get("host", ""))
+    if host == TEST_HOST:
+        return True  # tests only
+    if host in LOOPBACK_HOSTS:
+        if port is None:
+            return True
+        try:
+            return int(port) == settings.port
+        except ValueError:
+            return False
+    public = _public_hostname(settings)
+    return bool(public) and host == public
+
+
+def _allowed_origins(settings: Settings) -> set[str]:
+    port = settings.port
+    origins = {
+        f"http://127.0.0.1:{port}",
+        f"http://localhost:{port}",
+        f"http://[::1]:{port}",
+    }
+    url = (getattr(settings, "public_url", "") or "").strip()
+    if url:
+        parsed = urlparse(url if "://" in url else "https://" + url)
+        if parsed.hostname:
+            scheme = (parsed.scheme or "https").lower()
+            origin = f"{scheme}://{parsed.hostname.lower()}"
+            if parsed.port:
+                origin += f":{parsed.port}"
+            origins.add(origin)
+    return origins
+
+
+def _origin_allowed(request: Request, settings: Settings) -> bool:
+    origin = (request.headers.get("origin") or "").strip().lower()
+    if not origin or origin == "null":
+        return False
+    return origin in _allowed_origins(settings)
+
+
+def get_or_create_desktop_token(data_dir: Path) -> str:
+    """The per-install desktop token: read it, or create it once.
+
+    The token is a random value stored in ``<data_dir>/desktop-token``.
+    It is created with mode 0600 where the OS honours it, and it is
+    never logged or returned by any API.
+    """
+    path = Path(data_dir) / DESKTOP_TOKEN_FILE
+    key = str(path)
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+    except FileNotFoundError:
+        pass
+    except OSError:
+        if key in _TOKEN_CACHE:
+            return _TOKEN_CACHE[key]
+    token = DESKTOP_PREFIX + secrets.token_urlsafe(32)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, token.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        # Another process created it first — read what is there.
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    except OSError:
+        pass
+    _TOKEN_CACHE[key] = token
+    return token
+
+
+def verify_desktop_token(token: str | None, expected: str) -> bool:
+    if not token or not expected:
+        return False
+    return hmac.compare_digest(token.strip(), expected)
+
+
+def desktop_token_of(request: Request) -> str | None:
+    """A desktop token from the header, the Bearer header, or the cookie."""
+    token = request.headers.get(DEVICE_HEADER)
+    if token:
+        return token.strip()
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    cookie = request.cookies.get(DESKTOP_COOKIE)
+    if cookie:
+        return cookie.strip()
+    return None
 
 
 def device_token_of(request: Request) -> str | None:
@@ -78,6 +232,17 @@ def device_token_of(request: Request) -> str | None:
     return None
 
 
+def request_auth_kind(request: Request) -> str | None:
+    """How this request authenticated: "desktop", "device", or None."""
+    return getattr(request.state, "auth_kind", None)
+
+
+def is_desktop(request: Request) -> bool:
+    """True when the caller proved itself with the desktop token
+    (or is the test client, which counts as the desktop)."""
+    return request_auth_kind(request) == "desktop"
+
+
 def request_device(request: Request) -> dict | None:
     """The paired device behind this request, if any."""
     return getattr(request.state, "device", None)
@@ -85,38 +250,154 @@ def request_device(request: Request) -> dict | None:
 
 def request_actor(request: Request) -> str:
     """The audit actor for this request: device:<name> for a paired
-    phone, ora-dot for everything else."""
+    phone, desktop for the desktop token, ora-dot for the rest."""
     device = request_device(request)
     if device is not None:
         return f"device:{device['name']}"
+    if is_desktop(request):
+        return "desktop"
     return "ora-dot"
 
 
+def _data_dir(request: Request) -> Path | None:
+    db = getattr(request.app.state, "db", None)
+    if db is not None and getattr(db, "path", None) is not None:
+        return Path(db.path).parent
+    settings = getattr(request.app.state, "settings", None)
+    if settings is not None:
+        return Path(settings.data_dir)
+    return None
+
+
+def _log_denied(request: Request, reason: str) -> None:
+    """A failed auth attempt leaves a trace in the audit log — never
+    the token or code that was tried."""
+    try:
+        db = getattr(request.app.state, "db", None)
+        if db is None:
+            return
+        audit.log_event(db, actor="auth", kind="auth", action="denied",
+                        target=request.url.path, detail=reason,
+                        status="denied")
+    except Exception:
+        # The auth decision must never depend on the audit log.
+        pass
+
+
 class DeviceAuthMiddleware(BaseHTTPMiddleware):
-    """Gate non-local requests behind a paired device token."""
+    """Host check, Origin check, per-install token on every route."""
 
     async def dispatch(self, request, call_next):
-        if is_local_host(request):
+        settings = getattr(request.app.state, "settings", None) or Settings()
+
+        # 1. Host validation — before anything else.
+        if not _host_allowed(request, settings):
+            _log_denied(request, "host not allowed")
+            return JSONResponse({"error": "host not allowed"}, status_code=403)
+
+        host, _ = _split_host(request.headers.get("host", ""))
+        is_test = host == TEST_HOST
+        if is_test:
+            # Tests only: the test client is the desktop.
+            request.state.auth_kind = "desktop"
             return await call_next(request)
+
+        # 2. Work out who the caller is, once, before any other check.
+        data_dir = _data_dir(request)
+        desktop_token = (get_or_create_desktop_token(data_dir)
+                         if data_dir is not None else "")
+        cookie_token = request.cookies.get(DESKTOP_COOKIE)
+        desktop_ok = verify_desktop_token(
+            desktop_token_of(request), desktop_token)
+        db = getattr(request.app.state, "db", None)
+        device = None
+        if not desktop_ok and db is not None:
+            token = device_token_of(request)
+            if token:
+                device = pairing.verify_device_token(db, token)
+
+        # 3. Origin allowlist on state-changing requests from callers
+        # WITHOUT a valid token (see the module docstring: a valid
+        # token already proves the caller, so the check does not
+        # apply to it).
+        if (request.method in _STATE_CHANGING and not desktop_ok
+                and device is None
+                and not _origin_allowed(request, settings)):
+            _log_denied(request, "origin not allowed")
+            return JSONResponse({"error": "origin not allowed"}, status_code=403)
 
         path = request.url.path
-        if any(path == p or path.startswith(p) for p in _PUBLIC_PATHS):
+        is_public = path in _PUBLIC_PATHS
+
+        if is_public:
+            response = await call_next(request)
+            self._set_desktop_cookie(request, response, desktop_token,
+                                     had_cookie=bool(cookie_token)
+                                     and desktop_ok)
+            return response
+
+        if not (path.startswith("/api/") or path in _DOC_PATHS):
+            # The app itself (or a static asset): the desktop gets it,
+            # a paired phone gets it, anyone else gets the pairing page.
+            if host in LOOPBACK_HOSTS:
+                request.state.auth_kind = "desktop"
+                response = await call_next(request)
+                self._set_desktop_cookie(request, response, desktop_token,
+                                         had_cookie=bool(cookie_token)
+                                         and desktop_ok)
+                return response
+            if device is None:
+                return _pairing_page_response()
+            request.state.device = device
+            request.state.auth_kind = "device"
+            pairing.touch_device(db, device["id"])
             return await call_next(request)
 
-        db = request.app.state.db
-        token = device_token_of(request)
-        device = pairing.verify_device_token(db, token) if token else None
-        if device is None:
-            if path.startswith("/api/"):
-                return JSONResponse(
-                    {"error": "device not paired — pair this device first"},
-                    status_code=401,
-                )
-            return _pairing_page_response()
+        # 4. Token auth on every /api/ and docs route.
+        if desktop_ok:
+            request.state.auth_kind = "desktop"
+            response = await call_next(request)
+            self._set_desktop_cookie(request, response, desktop_token,
+                                     had_cookie=bool(cookie_token)
+                                     and desktop_ok)
+            return response
 
-        request.state.device = device
-        pairing.touch_device(db, device["id"])
-        return await call_next(request)
+        if device is not None:
+            request.state.device = device
+            request.state.auth_kind = "device"
+            pairing.touch_device(db, device["id"])
+            return await call_next(request)
+
+        _log_denied(request, "authentication required")
+        return JSONResponse(
+            {"error": "authentication required — pair this device first "
+                      "or send the desktop token"},
+            status_code=401,
+        )
+
+    @staticmethod
+    def _set_desktop_cookie(request, response, desktop_token, had_cookie):
+        """Hand the desktop browser its token cookie, once.
+
+        Only for loopback requests that did not already carry a valid
+        desktop cookie, and only on successful responses. The cookie
+        is HttpOnly (no script can read it) and SameSite=Strict (it
+        is only ever sent on same-origin requests), and it is a
+        session cookie — closing the browser clears it, and loading
+        the app again sets a fresh one. It is NOT set for a phone on
+        the tunnel host: a phone must use its own device token.
+        """
+        if had_cookie or not desktop_token:
+            return
+        host, _ = _split_host(request.headers.get("host", ""))
+        if host not in LOOPBACK_HOSTS:
+            return
+        if getattr(request.state, "auth_kind", None) == "device":
+            return
+        if response.status_code >= 400:
+            return
+        response.set_cookie(DESKTOP_COOKIE, desktop_token,
+                            httponly=True, samesite="strict", path="/")
 
 
 def _pairing_page_response():

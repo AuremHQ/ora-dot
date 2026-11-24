@@ -26,8 +26,11 @@ from pathlib import Path
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
+# "shell" was removed by the P0 security fix (2026-11-23): the shell
+# tool is disabled, so no skill may list it — a skill that does fails
+# to load with "unknown tool".
 KNOWN_TOOLS = {
-    "shell", "read_file", "write_file", "list_dir",
+    "read_file", "write_file", "list_dir",
     # Phase 3: memory proposes, document store, notes.
     "remember", "search_documents", "save_document",
     "search_notes", "save_note",

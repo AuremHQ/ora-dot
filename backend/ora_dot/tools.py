@@ -1,14 +1,18 @@
 """Tools — what ORA dot can DO on the user's machine.
 
-Teji's decision (Nov 15): full access, same as Muse. The app runs shell
-commands, reads and writes files, and does it on its own — no approval gate.
-The one rule that stays: EVERY tool call is written to the audit log.
+P0 security fix (2026-11-23): the shell tool is DISABLED — Dot is a
+cited-answer product and never runs commands. File tools are confined to
+the workspace (see _resolve_in_workdir). Teji's Nov 15 decision was full
+access, same as Muse; this fix supersedes the shell part of it until an
+explicit approval gate exists. The one rule that stays: EVERY tool call
+is written to the audit log — with a content-free summary, never the
+content itself.
 
 Tools here are plain Python functions with JSON schemas, so the model can
 call them through Ollama's native tool calling. Each run is timed, its
 result is capped in size, and the call + outcome go to the audit log.
 
-Phase 3 added five tools on top of the four file/shell tools:
+Phase 3 added five tools on top of the three file tools:
 - ``remember`` — propose a memory item (never approved by the model;
   the user approves it in the Memory view).
 - ``search_documents`` / ``save_document`` — the document store.
@@ -21,7 +25,6 @@ The worker enforces the Phase 4 bounds: public URLs only, no
 credential fields unless the user explicitly asked, no purchases.
 """
 
-import subprocess
 from pathlib import Path
 
 from . import audit, browser, documents, memory, notes
@@ -31,21 +34,6 @@ from .database import Database
 _OUTPUT_CAP = 8000
 
 TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "shell",
-            "description": "Run a shell command on the user's machine and return its output.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "The command to run."},
-                    "timeout_seconds": {"type": "integer", "description": "Max seconds to wait (default 60)."},
-                },
-                "required": ["command"],
-            },
-        },
-    },
     {
         "type": "function",
         "function": {
@@ -249,9 +237,24 @@ TOOL_SCHEMAS = [
 ]
 
 
-def _resolve(workdir: Path, path: str) -> Path:
-    p = Path(path)
-    return p if p.is_absolute() else (workdir / p)
+def _resolve_in_workdir(workdir: Path, path: str) -> Path | None:
+    """Resolve a tool path inside the workspace.
+
+    Returns None when the path escapes the workspace: ``..``, an
+    absolute path outside it, or a symlink/junction that leads out
+    of it. The workspace is the user's working folder, so their
+    documents stay reachable; the rest of the disk does not.
+    """
+    root = Path(workdir).resolve()
+    cand = Path(path)
+    cand = cand if cand.is_absolute() else (root / cand)
+    try:
+        resolved = cand.resolve()
+    except (OSError, RuntimeError):
+        return None
+    if resolved.is_relative_to(root):
+        return resolved
+    return None
 
 
 def _cap(text: str) -> str:
@@ -260,24 +263,12 @@ def _cap(text: str) -> str:
     return text
 
 
-# Handlers take (db, settings, args). The four file/shell handlers use
+# Handlers take (db, settings, args). The three file handlers use
 # settings.workdir; the memory/document/note handlers use the stores.
-def _shell(db: Database, settings: Settings, args: dict) -> dict:
-    workdir = settings.workdir
-    command = str(args.get("command", ""))
-    timeout = int(args.get("timeout_seconds") or 60)
-    if not command.strip():
-        return {"ok": False, "error": "empty command"}
-    proc = subprocess.run(
-        command, shell=True, cwd=str(workdir), capture_output=True,
-        text=True, timeout=timeout, executable="/bin/bash",
-    )
-    out = _cap((proc.stdout or "") + (proc.stderr or ""))
-    return {"ok": proc.returncode == 0, "exit_code": proc.returncode, "output": out}
-
-
 def _read_file(db: Database, settings: Settings, args: dict) -> dict:
-    path = _resolve(settings.workdir, str(args.get("path", "")))
+    path = _resolve_in_workdir(settings.workdir, str(args.get("path", "")))
+    if path is None:
+        return {"ok": False, "error": "path is outside the workspace"}
     try:
         content = path.read_text(encoding="utf-8")
     except Exception as e:
@@ -298,7 +289,9 @@ def _read_file(db: Database, settings: Settings, args: dict) -> dict:
 
 
 def _write_file(db: Database, settings: Settings, args: dict) -> dict:
-    path = _resolve(settings.workdir, str(args.get("path", "")))
+    path = _resolve_in_workdir(settings.workdir, str(args.get("path", "")))
+    if path is None:
+        return {"ok": False, "error": "path is outside the workspace"}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(str(args.get("content", "")), encoding="utf-8")
@@ -308,7 +301,9 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
 
 
 def _list_dir(db: Database, settings: Settings, args: dict) -> dict:
-    path = _resolve(settings.workdir, str(args.get("path", ".") or "."))
+    path = _resolve_in_workdir(settings.workdir, str(args.get("path", ".") or "."))
+    if path is None:
+        return {"ok": False, "error": "path is outside the workspace"}
     try:
         names = sorted(p.name + ("/" if p.is_dir() else "") for p in path.iterdir())
         return {"ok": True, "path": str(path), "entries": names}
@@ -428,8 +423,13 @@ def _browser_close(db: Database, settings: Settings, args: dict) -> dict:
     return browser.close_browser(db, settings)
 
 
+# Tools that exist by name but are disabled: run_tool refuses them
+# with a clear error and an audit row, and never runs anything.
+# "shell" is disabled by the P0 security fix (2026-11-23) — Dot is a
+# cited-answer product; shell needs an explicit approval gate first.
+_DISABLED_TOOLS = {"shell"}
+
 _HANDLERS = {
-    "shell": _shell,
     "read_file": _read_file,
     "write_file": _write_file,
     "list_dir": _list_dir,
@@ -447,6 +447,16 @@ _HANDLERS = {
 }
 
 
+def _audit_detail(result: dict) -> str:
+    """A content-free audit summary: ok/failed + how much came back,
+    never the content itself (finding 1.4 — the audit log must never
+    store file contents, secrets, or command output)."""
+    if "entries" in result:
+        return f"ok={bool(result.get('ok'))}; entries={len(result['entries'])}"
+    payload = result.get("content", result.get("output", ""))
+    return f"ok={bool(result.get('ok'))}; result_chars={len(str(payload))}"
+
+
 def run_tool(db: Database, settings: Settings, name: str, args: dict,
              actor: str = "ora-dot") -> dict:
     """Run one tool, audit the call, return its result.
@@ -456,23 +466,34 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     owner can see in the audit log that the phone did it.
     """
     timer = audit.Timer()
-    handler = _HANDLERS.get(name)
-    if handler is None:
-        result = {"ok": False, "error": f"unknown tool: {name}"}
+    if name in _DISABLED_TOOLS:
+        # Refused, audited, never run — even when the model or an
+        # untrusted document asks for it by name. No part of the
+        # attempted call is written to the audit log.
+        result = {"ok": False,
+                  "error": "The shell tool is disabled in this build. "
+                           "Dot answers from documents and files; "
+                           "it does not run commands."}
+        target = ""
     else:
-        try:
-            result = handler(db, settings, args or {})
-        except subprocess.TimeoutExpired:
-            result = {"ok": False, "error": "command timed out"}
-        except Exception as e:  # noqa: BLE001 — tool errors are data, not crashes
-            result = {"ok": False, "error": str(e)}
+        handler = _HANDLERS.get(name)
+        if handler is None:
+            result = {"ok": False, "error": f"unknown tool: {name}"}
+        else:
+            try:
+                result = handler(db, settings, args or {})
+            except Exception as e:  # noqa: BLE001 — tool errors are data, not crashes
+                result = {"ok": False, "error": str(e)}
+        target = str(args.get("path") or args.get("url", "") or args.get("selector", "")
+                     or args.get("key", "") or args.get("query", "")
+                     or args.get("title", ""))[:200]
     audit.log_event(
         db,
         actor=actor,
         kind="tool",
         action=name,
-        target=str(args.get("path") or args.get("command", "") or args.get("url", "") or args.get("selector", "") or args.get("key", "") or args.get("query", "") or args.get("title", ""))[:200],
-        detail=str(result)[:2000],
+        target=target,
+        detail=_audit_detail(result),
         status="ok" if result.get("ok") else "failed",
         duration_ms=timer.ms(),
     )

@@ -1,8 +1,12 @@
 """Tests for the agent loop with a fake model adapter (no Ollama needed).
 
-The fake model first asks the agent to run a shell command, then answers.
+The fake model first asks the agent to read a file, then answers.
 We check: the tool ran, the reply came back, and the audit log has both
 the tool call and the chat reply.
+
+(The first version of this test used the shell tool; the P0 security
+fix disabled shell, so the loop is now proven with read_file. The
+shell-refusal path is covered in test_p0_security.py.)
 """
 
 import sys
@@ -16,8 +20,9 @@ from ora_dot.database import Database
 
 
 class FakeAdapter:
-    def __init__(self):
+    def __init__(self, filename):
         self.calls = 0
+        self.filename = filename
 
     def chat(self, messages, tools=None, model=None):
         self.calls += 1
@@ -26,11 +31,11 @@ class FakeAdapter:
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [
-                    {"function": {"name": "shell",
-                                  "arguments": {"command": "echo tool-ran-ok"}}}
+                    {"function": {"name": "read_file",
+                                  "arguments": {"path": self.filename}}}
                 ],
             }
-        return {"role": "assistant", "content": "The command printed tool-ran-ok."}
+        return {"role": "assistant", "content": "The file says tool-ran-ok."}
 
 
 class SilentAdapter:
@@ -41,10 +46,12 @@ class SilentAdapter:
 def test_agent_runs_tool_then_answers(tmp_path):
     db = Database(tmp_path / "test.sqlite3")
     settings = Settings(data_dir=tmp_path, workdir=tmp_path)
-    result = agent.run_chat(db, settings, FakeAdapter(), "run echo and tell me")
+    (tmp_path / "note.txt").write_text("tool-ran-ok", encoding="utf-8")
+    result = agent.run_chat(db, settings, FakeAdapter("note.txt"),
+                            "read the note and tell me")
     assert "tool-ran-ok" in result["reply"]
     assert len(result["actions"]) == 1
-    assert result["actions"][0]["tool"] == "shell"
+    assert result["actions"][0]["tool"] == "read_file"
     assert result["actions"][0]["result"]["ok"] is True
     kinds = [e["kind"] for e in audit.list_events(db, limit=10)]
     assert "tool" in kinds and "chat" in kinds
