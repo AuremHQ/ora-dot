@@ -144,6 +144,46 @@ def test_launcher_has_first_run_steps():
     assert "ORA dot\\data" in text
 
 
+def test_launcher_is_crlf_no_bom_balanced_parens():
+    # P0b (Nov 23): the shipped launcher could not run under cmd.exe at
+    # all — LF-only endings broke the first parenthesised block, and an
+    # unbalanced '(' in an echo line left the model-download block
+    # unclosed (exit 255, zero output). A UTF-8 BOM also broke @echo off.
+    data = LAUNCHER.read_bytes()
+    assert not data.startswith(b"\xef\xbb\xbf")  # no UTF-8 BOM
+    assert data.count(b"\r\n") > 0  # CRLF endings
+    assert b"\n" not in data.replace(b"\r\n", b"")  # no bare LF
+    text = data.decode("utf-8")
+    assert "(about 5 GB, once only)" not in text  # the unbalanced paren
+    assert "downloading the qwen3:8b model, about 5 GB, once only" in text
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("echo "):
+            assert line.count("(") == line.count(")"), line
+
+
+def test_launcher_polls_health_before_opening_browser():
+    # P0b (Nov 23): the launcher waited a fixed ~5 s, then opened the
+    # browser unconditionally — whether the server was up or not. It
+    # must poll the real health endpoint until the server answers, and
+    # on timeout print an error and wait instead of opening a dead page.
+    text = LAUNCHER.read_text(encoding="utf-8")
+    assert "/api/health" in text
+    assert "curl" in text
+    assert "goto :server_up" in text
+    assert "did not start within 4 minutes" in text
+    browser_open = 'start "" "http://127.0.0.1:8898"'
+    # The browser opens only after the :server_up label is reached...
+    assert text.index(":server_up") < text.index(browser_open)
+    # ...and the timeout path (error + pause) comes before it too.
+    assert text.index("did not start within 4 minutes") < text.index(
+        browser_open
+    )
+    # The old fixed-wait-then-open sequence is gone: no unconditional
+    # open follows a bare sleep.
+    assert "Give the server a moment to come up, then open it." not in text
+
+
 def test_nsi_compiles_to_real_exe():
     makensis = shutil.which("makensis")
     if makensis is None:
