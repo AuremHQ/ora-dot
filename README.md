@@ -1,13 +1,23 @@
-# ORA dot — local core (Phase 1)
+# ORA dot — local AI workspace
+
+> ⚠️ STATUS (24 Nov 2026): P0 security + P1 + P2 citations + Model Autopilot + UI rebuild all merged on main. Permission model v2 (Nov 24) in draft PR #11 — full PC control WITH approval gates. Installer `ORADotSetup.exe` built, not yet run on a Windows PC. Frontend: Vite 8.3.8.
 
 ORA dot is an AI workspace that lives on the user's own computer. You talk
 to it in plain words and it does the work — chat, documents, coding,
 research, files, and actions — on open-source models (Ollama first).
 
-**Teji's decision (Nov 15, 2026): the app works the same as Muse — full
-access, it does anything on its own.** The one guardrail that stays is the
-audit log: every action is written down, so the user can always see what
-it did. The self-improvement loop stays gated (Loop C style). See `SPEC.md`.
+**Permission model v2 (Teji's decision, 24 Nov 2026 — replaces the Nov 15
+full-access call): full PC control WITH user approval gates.** (1) No
+autonomous action — Dot never acts on its own. (2) User asks for data →
+Dot fetches it from anywhere on the PC. (3) User asks to change or
+arrange something → Dot does it, after the user approves (Approve click).
+(4) Delete → the user confirms TWICE. (5) A scheduled task is a standing
+approval — it runs later with no prompts. (6) Chrome extension + full GUI
+control (cursor, click, typing), under the same gates. What stays from
+P0: per-install token, host validation, Origin allowlist. The audit log
+records every action, so the user can always see what Dot did. The
+self-improvement loop stays gated (Loop C style). Design:
+`dot-permission-model-v2.md`; refined spec: `ora-dot-v2-refined-spec.md`.
 
 ## Run it
 
@@ -80,9 +90,9 @@ New endpoints:
 - `POST /api/chat` — now accepts an optional `skill` and returns
   `{reply, conversation_id, actions, skill, structured}`
 
-Every chat turn writes a `skill` event to the audit log. There are no
-approval cards — Teji's full-access decision removed the approval gate;
-the audit log is the record instead.
+Every chat turn writes a `skill` event to the audit log. Approval gates
+apply under permission model v2 (Nov 24): the model proposes, the user
+approves a change before it happens; the audit log is the record.
 
 ## Browser worker (Phase 4)
 
@@ -281,3 +291,12 @@ not been *run* on a Windows PC yet. That install run is still owed.
   simulating the phone, not by scanning the QR on a real phone.
 - No full token auth for every request (see the honest limit above).
 - No real install run of `ORADotSetup.exe` on a Windows PC yet.
+- Drop Inbox design approved (23 Nov) — build not started.
+- Live voice: interrupt V1 stopped on Teji's order (23 Nov); TTS unblocked
+  (Kokoro bench 14/14, Magpie v2602 ready); the TTS bake-off restart is
+  Teji's call.
+- Phase 2 (not in PR #11): Media Studio engine; Skills/Plugins loader
+  (with a SkillSpector scan gate before any skill install).
+
+Suite on main: 134 passed / 8 skipped / 0 failed (24 Nov 2026); the v2
+branch adds 11 tests (145/8/0), zero regressions.
