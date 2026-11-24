@@ -15,7 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from . import browser, pairing
 from .access import DeviceAuthMiddleware
 from .api import (
-    audit_router, browser_router, chat_router, citations_router,
+    audit_router, autopilot_router, browser_router, chat_router,
+    citations_router,
     documents_router, health_router, memory_router, notes_router,
     pairing_router, setup_router, skills_router, tools_router,
 )
@@ -73,6 +74,7 @@ def create_app() -> FastAPI:
     app.include_router(browser_router)
     app.include_router(setup_router)
     app.include_router(pairing_router)
+    app.include_router(autopilot_router)
 
     if FRONTEND_DIST.is_dir():
         app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")
