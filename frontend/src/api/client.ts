@@ -3,12 +3,24 @@ export interface ChatMessage {
   content: string;
   skill?: string;
   structured?: Record<string, unknown> | null;
+  // The tool calls this answer actually made. A sourced answer is one
+  // whose actions include a document read/search; an answer with no
+  // reading-tool actions is uncited and must look that way.
+  actions?: RunAction[];
   // P2: verified citations attached to this answer (excerpt opens on
   // click), IDs the model cited but never retrieved, and whether the
   // answer says the evidence is missing.
   citations?: Citation[];
   citations_invalid?: string[];
   missing_evidence?: boolean;
+}
+
+// One tool call the run actually made: its name, its arguments, and
+// what came back. Source cards are built from these — never invented.
+export interface RunAction {
+  tool: string;
+  args: Record<string, unknown>;
+  result: unknown;
 }
 
 // P2: one verified claim-level citation — a passage ID the tools
@@ -34,7 +46,7 @@ export interface ChatRun {
   result: {
     reply: string | null;
     conversation_id: string;
-    actions: unknown[];
+    actions: RunAction[];
     skill: string;
     structured: Record<string, unknown> | null;
     status: string;
