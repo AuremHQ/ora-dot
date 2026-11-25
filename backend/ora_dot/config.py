@@ -57,6 +57,10 @@ class Settings:
     # Off by default; run.sh turns it on (ORA_DOT_SCHEDULER=1).
     scheduler_enabled: bool = False
     scheduler_poll_seconds: int = 60
+    # Drop Inbox pilot: the one user-chosen local folder (read-only).
+    # Empty = NOT SET — a placeholder Teji fills in; Dot never invents
+    # a path on his PC. Env: ORA_DOT_DROP_INBOX_FOLDER.
+    drop_inbox_folder: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -85,6 +89,8 @@ class Settings:
             s.browser_agent_max_turns = int(v)
         if os.environ.get("ORA_DOT_SCHEDULER") == "1":
             s.scheduler_enabled = True
+        if v := os.environ.get("ORA_DOT_DROP_INBOX_FOLDER"):
+            s.drop_inbox_folder = v
         return s
 
     @property

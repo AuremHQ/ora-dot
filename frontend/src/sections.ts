@@ -36,7 +36,7 @@ export const SECTIONS: Section[] = [
   { id: "approvals", label: "Approvals", status: "live" },
   { id: "tasks", label: "Scheduled Tasks", status: "live" },
   { id: "documents", label: "Documents & Links", status: "live" },
-  { id: "inbox", label: "Drop Inbox", status: "approved" },
+  { id: "inbox", label: "Drop Inbox", status: "live" },
   { id: "vault", label: "Vault", status: "planned" },
   { id: "memory", label: "Memory", status: "live" },
   { id: "notes", label: "Notes", status: "live" },
@@ -54,3 +54,4 @@ export const STATUS_TAG: Record<SectionStatus, string> = {
   planned: "PLANNED",
   target: "TARGET",
 };
+

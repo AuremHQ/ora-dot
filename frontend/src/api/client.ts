@@ -90,6 +90,64 @@ export interface AuditEvent {
   duration_ms: number;
 }
 
+
+export interface DropInboxItem {
+  id: number;
+  filename: string;
+  size_bytes: number;
+  mtime_ns: number;
+  sha256: string;
+  state: string;
+  noticed_at: string;
+  created_at: string;
+}
+
+export interface DropInboxStatus {
+  configured: boolean;
+  folder: string;
+  folder_set_by: string;
+  enabled: boolean;
+  supported_types: string[];
+  new_count: number;
+  exports_dir: string;
+}
+
+export interface DropInboxPassage {
+  id: string;
+  text: string;
+}
+
+export interface DraftCheck {
+  id: string;
+  status: "passed" | "failed" | "pending";
+  reason: string;
+  description: string;
+}
+
+export interface DraftScore {
+  score: number;
+  passed: number;
+  failed: number;
+  pending: number;
+  blocked: boolean;
+  checks: DraftCheck[];
+}
+
+export interface DropInboxDraft {
+  draft_id: string;
+  item_id: number;
+  instruction: string;
+  job: string;
+  source_sha256: string;
+  source_filename: string;
+  draft: string;
+  claims: { text: string; passage: string }[];
+  missing: string[];
+  conflicts: string[];
+  status: string;
+  created_at: string;
+}
+
 export interface Health {
   status: string;
   model: string;
@@ -507,6 +565,62 @@ export const api = {
   // The extension reads the od_desktop cookie and sends it as the
   // x-ora-dot-token header; actions without approval open a pending
   // approval instead of running.
+  dropInbox: {
+    status: () => req<DropInboxStatus>("/api/drop-inbox/status"),
+    configure: (folder: string) =>
+      req<{ ok: boolean; config?: DropInboxStatus; error?: string }>(
+        "/api/drop-inbox/configure",
+        { method: "POST", body: JSON.stringify({ folder }) },
+      ),
+    setIntake: (enabled: boolean) =>
+      req<{ ok: boolean; config?: DropInboxStatus; error?: string }>(
+        "/api/drop-inbox/intake",
+        { method: "POST", body: JSON.stringify({ enabled }) },
+      ),
+    scan: () =>
+      req<{ ok: boolean; paused?: boolean; new?: number; items?: DropInboxItem[]; error?: string }>(
+        "/api/drop-inbox/scan",
+        { method: "POST" },
+      ),
+    list: (state?: string) =>
+      req<{ items: DropInboxItem[] }>(
+        state ? `/api/drop-inbox/items?state=${state}` : "/api/drop-inbox/items",
+      ),
+    read: (id: number) =>
+      req<{ ok: boolean; item?: DropInboxItem; passages?: DropInboxPassage[]; error?: string }>(
+        `/api/drop-inbox/items/${id}/read`,
+        { method: "POST" },
+      ),
+    draft: (id: number, instruction: string) =>
+      req<{ ok: boolean; draft?: DropInboxDraft; score?: DraftScore; error?: string }>(
+        `/api/drop-inbox/items/${id}/draft`,
+        { method: "POST", body: JSON.stringify({ instruction }) },
+      ),
+    approve: (id: number) =>
+      req<{ ok: boolean; draft_id?: string; reversal_closes_at?: string; error?: string }>(
+        `/api/drop-inbox/items/${id}/approve`,
+        { method: "POST", body: JSON.stringify({}) },
+      ),
+    stageExport: (item_id: number, filename: string) =>
+      req<{ ok: boolean; export_id?: string; destination?: string; commit_after?: string; reversal_seconds?: number; error?: string }>(
+        "/api/drop-inbox/export",
+        { method: "POST", body: JSON.stringify({ item_id, filename }) },
+      ),
+    commitExport: (export_id: string) =>
+      req<{ ok: boolean; destination?: string; status?: string; note?: string; error?: string; commit_after?: string }>(
+        `/api/drop-inbox/export/${export_id}/commit`,
+        { method: "POST" },
+      ),
+    cancelExport: (export_id: string) =>
+      req<{ ok: boolean; status?: string; error?: string }>(
+        `/api/drop-inbox/export/${export_id}/cancel`,
+        { method: "POST" },
+      ),
+    dismiss: (id: number) =>
+      req<{ ok: boolean; error?: string }>(`/api/drop-inbox/items/${id}`, {
+        method: "DELETE",
+      }),
+  },
   extension: {
     status: () => req<ExtensionStatus>("/api/extension/status"),
     action: (tool: string, args: Record<string, unknown> = {}) =>

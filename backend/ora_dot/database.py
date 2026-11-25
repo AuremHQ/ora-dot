@@ -1,4 +1,4 @@
-"""SQLite storage (WAL mode). One database file, ten tables.
+"""SQLite storage (WAL mode). One database file, twelve tables.
 
 - conversations / messages: chat history, survives restarts.
 - audit_events: append-only log of EVERY action the app takes.
@@ -15,6 +15,9 @@
 - citations (v4): verified claim-level citations saved per run, so the
   UI can open the excerpt after a restart (the run registry is
   in-memory and does not survive one).
+- drop_inbox_config / drop_inbox_items (v7): Drop Inbox pilot — the one
+  user-chosen read-only folder and its queue bookkeeping (filename, size,
+  content hash, noticed time, state). No file contents, no draft text.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -24,7 +27,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -208,6 +211,31 @@ CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);
 CREATE INDEX IF NOT EXISTS idx_memory_status ON memory_items(status, id);
 CREATE INDEX IF NOT EXISTS idx_documents_title ON documents(title);
 CREATE INDEX IF NOT EXISTS idx_notes_title ON notes(title);
+
+-- Drop Inbox (pilot): queue bookkeeping ONLY — filename, size, content
+-- hash (the item's version), noticed time, state. No file contents, no
+-- draft text, no instruction text ever lands here. Drafts live in
+-- memory only; exports go to <data_dir>/exports/.
+CREATE TABLE IF NOT EXISTS drop_inbox_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    folder TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drop_inbox_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new',
+    noticed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drop_inbox_state ON drop_inbox_items(state, id);
+CREATE INDEX IF NOT EXISTS idx_drop_inbox_version ON drop_inbox_items(filename, sha256);
 """
 
 _lock = threading.Lock()

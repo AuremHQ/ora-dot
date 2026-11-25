@@ -2,17 +2,20 @@ import { SECTIONS, STATUS_TAG, type SectionId } from "../sections";
 
 /** Left navigation — the 14 sections in the brief's order, each with
  * its honest status tag. Approvals carries a pending-count badge so
- * a waiting approval is never missed. */
+ * a waiting approval is never missed; Drop Inbox carries a new-arrival
+ * badge the same way. */
 export default function Sidebar({
   section,
   onSelect,
   approvalsPending,
+  inboxNew,
   ownerName,
   onOpenProfile,
 }: {
   section: SectionId;
   onSelect: (id: SectionId) => void;
   approvalsPending: number;
+  inboxNew: number;
   ownerName: string;
   onOpenProfile: () => void;
 }) {
@@ -32,6 +35,9 @@ export default function Sidebar({
             <span className="tags">
               {s.id === "approvals" && approvalsPending > 0 && (
                 <span className="tag count">{approvalsPending}</span>
+              )}
+              {s.id === "inbox" && inboxNew > 0 && (
+                <span className="tag count">{inboxNew}</span>
               )}
               <span className={`tag ${s.status === "live" ? "live" : s.status === "planned" ? "plan" : "build"}`}>
                 {STATUS_TAG[s.status]}
