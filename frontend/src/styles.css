@@ -55,6 +55,40 @@ textarea:focus-visible, select:focus-visible {
   overflow-y: auto;
 }
 .brand { color: #fff; font-weight: 700; font-size: 18px; padding: 4px 10px 14px; }
+.side-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.side-head .brand { flex: 1; min-width: 0; }
+.collapse-btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin-top: 2px;
+  border: 1px solid #263040;
+  border-radius: 8px;
+  background: none;
+  color: var(--side-text);
+  font-size: 16px;
+  line-height: 1;
+}
+.collapse-btn:hover { background: var(--side-active); color: #fff; }
+.nav-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: none; /* shown only in the collapsed desktop rail */
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--side-text);
+  background: #1c232e;
+}
+.side-foot .nav-icon { display: none; }
+.side-foot .owner-name { display: inline; }
+.nav button.active .nav-icon { background: var(--side-active); color: #fff; }
+/* Mobile overlay scrim — hidden on desktop, shown under the open
+ * sidebar on small screens (see the 900px query below). */
+.scrim { display: none; }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav button {
   display: flex;
@@ -540,9 +574,55 @@ header.top h1 { font-size: 17px; font-weight: 700; }
   overflow: hidden;
 }
 
+/* ---- Collapsible sidebar (desktop only, min-width 901px) ----
+ * Icons-only rail: the grid column shrinks to 64px, labels and
+ * status tags hide, the Approvals pending count stays as a badge
+ * on its tile. Scoped to wide screens so it never interferes with
+ * the small-screen overlay sidebar (fixed 280px, see below). */
+@media (min-width: 901px) {
+  .app.sidebar-collapsed { grid-template-columns: 64px 1fr 300px; }
+  .app.sidebar-collapsed.activity-closed { grid-template-columns: 64px 1fr; }
+  .side.collapsed { padding: 18px 8px; align-items: center; }
+  .side.collapsed .side-head { flex-direction: column; align-items: center; gap: 10px; }
+  .side.collapsed .brand { padding: 4px 0 0; text-align: center; }
+  .side.collapsed .collapse-btn { margin-top: 0; }
+  .side.collapsed .nav { width: 100%; }
+  .side.collapsed .nav-icon { display: inline-flex; }
+  .side.collapsed .nav button {
+    position: relative;
+    justify-content: center;
+    padding: 4px 0;
+    min-height: 40px;
+  }
+  .side.collapsed .nav-label { display: none; }
+  .side.collapsed .tags { position: absolute; top: -2px; right: -2px; }
+  .side.collapsed .tag:not(.count) { display: none; }
+  .side.collapsed .tag.count { padding: 1px 5px; font-size: 10px; }
+  .side.collapsed .side-foot { padding: 12px 0 4px; border-top: 1px solid #263040; width: 100%; display: flex; justify-content: center; }
+  .side.collapsed .side-foot button { width: auto; padding: 0; text-align: center; }
+  .side.collapsed .side-foot .nav-icon { display: inline-flex; }
+  .side.collapsed .side-foot .owner-name { display: none; }
+  .side.collapsed .side-foot small { display: none; }
+}
+
 /* ---- Small screens ---- */
 @media (max-width: 900px) {
-  .app, .app.activity-closed { grid-template-columns: 1fr; }
+  .app, .app.activity-closed, .app.sidebar-collapsed, .app.sidebar-collapsed.activity-closed { grid-template-columns: 1fr; }
+  .app.side-open .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 30;
+  }
+  /* The mobile sidebar is always the full overlay — the desktop
+   * collapsed rail never applies here, even if it was persisted. */
+  .collapse-btn { display: none; }
+  .side.collapsed .nav-icon,
+  .side.collapsed .side-foot .nav-icon { display: none; }
+  .side.collapsed .side-foot .owner-name { display: inline; }
+  .side.collapsed .nav-label { display: inline; }
+  .side.collapsed .tag:not(.count) { display: inline-block; }
   .side {
     position: fixed;
     left: 0;

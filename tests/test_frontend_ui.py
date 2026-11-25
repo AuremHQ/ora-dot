@@ -168,6 +168,57 @@ def test_package_json_untouched():
     assert pkg["dependencies"]["react"] == "^18.3.1"
 
 
+def test_collapsible_sidebar_toggle():
+    """Collapsible sidebar (Nov 25): a toggle in Sidebar.tsx, the
+    collapsed state in App.tsx, persisted in localStorage, and the
+    icons-only rail in the stylesheet. The toggle must not remove
+    any section or the Approvals pending-count badge — the badge
+    stays visible on its tile when collapsed."""
+    sidebar = read_src("components/Sidebar.tsx")
+    assert 'aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}' in sidebar
+    assert "onToggleCollapse" in sidebar
+    assert "nav-icon" in sidebar
+    # Every section still renders its label and its status tag; the
+    # Approvals count badge is still rendered (not deleted).
+    assert "nav-label" in sidebar
+    assert "STATUS_TAG[s.status]" in sidebar
+    assert 's.id === "approvals" && approvalsPending > 0' in sidebar
+    app = read_src("App.tsx")
+    assert "sidebarCollapsed" in app
+    assert "ora-dot.sidebar-collapsed" in app
+    assert "localStorage.getItem" in app
+    assert "localStorage.setItem" in app
+    assert "sidebar-collapsed" in app
+    # The Activity panel must not cover the chat on first load at
+    # phone width — it starts closed on small screens only.
+    assert "window.innerWidth > 900" in app
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert "@media (min-width: 901px)" in css
+    assert ".app.sidebar-collapsed" in css
+    assert "grid-template-columns: 64px 1fr 300px" in css
+    assert ".side.collapsed .nav-label { display: none; }" in css
+    # The count badge survives the collapse (only status tags hide).
+    assert ".side.collapsed .tag:not(.count) { display: none; }" in css
+
+
+def test_mobile_sidebar_overlay():
+    """Small screens (~390px): the sidebar is a hidden overlay opened
+    by the hamburger, main content goes full width, and tapping the
+    scrim closes it. The collapsed desktop rail must not apply on
+    small screens even if it was persisted."""
+    app = read_src("App.tsx")
+    assert "menu-btn" in app
+    assert 'aria-label="Open navigation"' in app
+    assert "side-open" in app
+    assert 'className="scrim"' in app
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert "@media (max-width: 900px)" in css
+    assert ".app.side-open .side { transform: none; }" in css
+    assert ".app.side-open .scrim" in css
+    assert ".collapse-btn { display: none; }" in css
+    assert ".app.sidebar-collapsed, .app.sidebar-collapsed.activity-closed { grid-template-columns: 1fr; }" in css
+
+
 @pytest.mark.skipif(
     shutil.which("npm") is None or not (FRONTEND / "node_modules").exists(),
     reason="npm or node_modules missing — run `npm install` in frontend/ first",

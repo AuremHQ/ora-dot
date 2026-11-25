@@ -81,8 +81,35 @@ export default function App() {
   const [error, setError] = useState("");
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
-  const [activityOpen, setActivityOpen] = useState(true);
+  // Activity panel: open by default on desktop, closed by default
+  // on small screens — at ~390px it is a fixed overlay that would
+  // otherwise cover the whole chat on first load.
+  const [activityOpen, setActivityOpen] = useState<boolean>(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 900,
+  );
   const [sideOpen, setSideOpen] = useState(false);
+  // Collapsible sidebar (desktop): persisted so the layout the user
+  // picked survives a reload. No localStorage existed in the app
+  // before this; the read/write are guarded so a blocked store
+  // (private mode) just falls back to expanded.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("ora-dot.sidebar-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem("ora-dot.sidebar-collapsed", next ? "1" : "0");
+      } catch {
+        // Storage unavailable — the toggle still works for this session.
+      }
+      return next;
+    });
+  }, []);
   const [openDocId, setOpenDocId] = useState<number | null>(null);
   const [pendingFile, setPendingFile] = useState("");
   const [chatDragging, setChatDragging] = useState(false);
@@ -537,7 +564,7 @@ export default function App() {
 
   return (
     <div
-      className={`app${activityOpen ? "" : " activity-closed"}${sideOpen ? " side-open" : ""}`}
+      className={`app${activityOpen ? "" : " activity-closed"}${sideOpen ? " side-open" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}`}
     >
       <Sidebar
         section={section}
@@ -548,7 +575,18 @@ export default function App() {
           setSection("profile");
           setSideOpen(false);
         }}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={toggleSidebarCollapsed}
       />
+      {/* Mobile overlay scrim: tapping outside the open sidebar
+          closes it. Shown only on small screens (see styles.css). */}
+      {sideOpen && (
+        <div
+          className="scrim"
+          onClick={() => setSideOpen(false)}
+          aria-hidden="true"
+        />
+      )}
       <div className="main">
         <header className="top">
           <button
