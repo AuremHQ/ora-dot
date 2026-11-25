@@ -24,7 +24,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -201,6 +201,22 @@ CREATE TABLE IF NOT EXISTS browser_agent_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_browser_runs_status ON browser_agent_runs(status, id);
+
+-- v7 (Vault pane, Lane A): saved logins. password_enc holds the
+-- Fernet ciphertext of the password, never the password itself —
+-- the key lives in <data_dir>/vault.key (0600), never in the DB.
+-- Nothing the app returns ever contains password_enc: list/create/
+-- delete responses carry password_masked ("••••••••") only.
+CREATE TABLE IF NOT EXISTS vault_logins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site TEXT NOT NULL,
+    username TEXT NOT NULL,
+    password_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);

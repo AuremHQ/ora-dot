@@ -37,7 +37,7 @@ export const SECTIONS: Section[] = [
   { id: "tasks", label: "Scheduled Tasks", status: "live" },
   { id: "documents", label: "Documents & Links", status: "live" },
   { id: "inbox", label: "Drop Inbox", status: "approved" },
-  { id: "vault", label: "Vault", status: "planned" },
+  { id: "vault", label: "Vault", status: "live" },
   { id: "memory", label: "Memory", status: "live" },
   { id: "notes", label: "Notes", status: "live" },
   { id: "devices", label: "Devices", status: "live" },

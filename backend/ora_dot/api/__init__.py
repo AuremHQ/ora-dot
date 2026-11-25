@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, documents, media, memory, notes, pairing, plugin_loader, skills, tools
+from .. import access, agent, audit, browser, documents, media, memory, notes, pairing, plugin_loader, skills, tools, vault
 from ..config import Settings
 from ..database import Database
 from ..models import OllamaAdapter
@@ -629,6 +629,75 @@ def delete_note(note_id: int, request: Request):
     note = result["note"]
     audit.log_event(_db(request), actor="user", kind="note", action="delete",
                     target=note["title"], detail=note["body"][:500], status="ok")
+    return result
+
+
+# --- Vault --------------------------------------------------------------
+# Password Vault (Lane A). Saved logins, local only, masked only:
+# no route ever returns a password or its ciphertext — list/create/
+# delete carry password_masked ("••••••••") and nothing else. The
+# password is encrypted at rest (vault.py); the audit event carries
+# the site only. Delete is a live delete under Permission Model v2
+# rule 4, so it needs TWO confirmations in one request (confirm and
+# confirm_again) — one confirm is refused, and the login stays.
+
+vault_router = APIRouter()
+
+
+class VaultCreate(BaseModel):
+    site: str
+    username: str
+    password: str
+
+
+class VaultDelete(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+@vault_router.get("/api/vault")
+def list_vault(request: Request):
+    return {"logins": vault.list_logins(_db(request))}
+
+
+@vault_router.post("/api/vault")
+def create_vault_login(body: VaultCreate, request: Request):
+    db = _db(request)
+    result = vault.create_login(
+        db, _settings(request).data_dir,
+        body.site, body.username, body.password)
+    if not result.get("ok"):
+        return result
+    login = result["login"]
+    audit.log_event(db, actor="user", kind="vault", action="create",
+                    target=login["site"], detail="", status="ok")
+    return result
+
+
+@vault_router.delete("/api/vault/{login_id}")
+def delete_vault_login(login_id: int, body: VaultDelete | None = None,
+                       request: Request = None):
+    db = _db(request)
+    target = vault.get_login(db, login_id)
+    if target is None:
+        return JSONResponse(
+            {"ok": False, "error": f"login {login_id} not found"},
+            status_code=404)
+    if not (body and body.confirm and body.confirm_again):
+        audit.log_event(db, actor="user", kind="vault",
+                        action="delete_denied", target=target["site"],
+                        detail="delete needs two confirmations",
+                        status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "deleting a login needs two confirmations:"
+                      " confirm and confirm_again"},
+            status_code=400)
+    result = vault.delete_login(db, login_id)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="vault", action="delete",
+                    target=target["site"], detail="", status="ok")
     return result
 
 

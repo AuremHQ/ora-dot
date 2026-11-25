@@ -27,7 +27,7 @@ SECTIONS = [
     ("Scheduled Tasks", "LIVE"),
     ("Documents & Links", "LIVE"),
     ("Drop Inbox", "APPROVED"),
-    ("Vault", "PLANNED"),
+    ("Vault", "LIVE"),
     ("Memory", "LIVE"),
     ("Notes", "LIVE"),
     ("Devices", "LIVE"),
@@ -77,21 +77,39 @@ def test_all_components_exist():
 
 def test_planned_sections_labelled_honestly():
     """A planned feature must say PLANNED on the screen, not look live.
-    Approvals + Scheduled Tasks went LIVE in Dot v2, so the honest
-    labels now live on the still-planned slots (Studio, Skills, Vault)."""
+    Approvals + Scheduled Tasks went LIVE in Dot v2, and the Vault went
+    LIVE with the Lane A build — so the honest labels now live on the
+    still-planned slots (Studio, Skills)."""
     assert "PLANNED — design preview." in read_src(
         "components/StudioPane.tsx"
     )
     assert "PLANNED — design preview." in read_src(
         "components/SkillsPane.tsx"
     )
-    assert "PLANNED — design preview." in read_src("components/VaultPane.tsx")
     assert "DESIGN APPROVED — not built yet." in read_src(
         "components/DropInboxPane.tsx"
     )
     assert "TARGET — P2, not built yet." in read_src(
         "components/CitedSourcesPane.tsx"
     )
+
+
+def test_vault_pane_is_live_and_masked_only():
+    """Vault went LIVE with the Lane A build: real add/list/delete
+    against /api/vault, passwords masked only — no reveal, no copy of
+    a password, no PLANNED label left on the pane."""
+    vault = read_src("components/VaultPane.tsx")
+    assert "PLANNED — design preview." not in vault
+    assert "password_masked" in vault
+    assert "••••••••" in vault
+    assert "Pakka delete kar dun?" in vault
+    assert "Reveal" not in vault
+    assert "Copy password" not in vault
+    assert "session-only" not in vault
+    client = (SRC / "api" / "client.ts").read_text(encoding="utf-8")
+    assert "vault:" in client
+    assert "/api/vault" in client
+    assert "confirm_again" in client
 
 
 def test_voice_is_honestly_coming_soon():

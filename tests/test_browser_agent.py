@@ -135,16 +135,21 @@ def _approve(db, settings, approval_id):
 
 # --- Schema ----------------------------------------------------------------
 
-def test_schema_version_6_has_browser_agent_runs(tmp_path):
+def test_schema_version_7_has_browser_agent_runs_and_vault(tmp_path):
     db, settings = _setup(tmp_path)
     assert db.query_one(
-        "SELECT version FROM schema_migrations")["version"] == 6
+        "SELECT version FROM schema_migrations")["version"] == 7
     cols = [r["name"] for r in db.query(
         "PRAGMA table_info(browser_agent_runs)")]
     for col in ("task", "status", "driver", "pending_approval_id",
                 "steps_json", "summary_json", "conversation_id",
                 "created_at", "finished_at"):
         assert col in cols
+    # v7 (Vault pane, Lane A): saved logins, ciphertext only.
+    vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
+    for col in ("site", "username", "password_enc",
+                "created_at", "updated_at"):
+        assert col in vcols
 
 
 def test_create_get_list_runs(tmp_path):

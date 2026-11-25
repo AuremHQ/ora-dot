@@ -18,7 +18,7 @@ from .api import (
     audit_router, browser_router, chat_router, documents_router,
     health_router, media_router, memory_router, notes_router,
     pairing_router, plugins_router, setup_router, skills_router,
-    tools_router,
+    tools_router, vault_router,
 )
 from .config import settings
 from .database import Database
@@ -72,6 +72,7 @@ def create_app() -> FastAPI:
     app.include_router(memory_router)
     app.include_router(documents_router)
     app.include_router(notes_router)
+    app.include_router(vault_router)
     app.include_router(browser_router)
     app.include_router(setup_router)
     app.include_router(pairing_router)
