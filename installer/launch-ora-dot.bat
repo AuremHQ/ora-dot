@@ -71,8 +71,9 @@ start "ORA dot" /min "%VENV_PY%" -m ora_dot.main
 
 REM --- 4. Wait until the server answers, then open the browser. ---
 REM Poll the real health endpoint (GET /api/health returns 200 when the
-REM server is up). A cold start takes up to about 2 minutes, so allow
-REM about 4 minutes before giving up. Never open a dead page: on
+REM server is up -- or 401 since P0 token auth landed, which also proves
+REM the server is listening). A cold start takes up to about 2 minutes,
+REM so allow about 4 minutes before giving up. Never open a dead page: on
 REM timeout this prints an error and waits, so the window stays open.
 echo Waiting for ORA dot to start...
 where curl >nul 2>nul
@@ -85,7 +86,7 @@ if errorlevel 1 (
 )
 set "HEALTH_URL=http://127.0.0.1:8898/api/health"
 for /L %%i in (1,1,48) do (
-    curl -s -o nul -w "%%{http_code}" "%HEALTH_URL%" 2>nul | findstr /C:"200" >nul
+    curl -s -o nul -w "%%{http_code}" "%HEALTH_URL%" 2>nul | findstr /C:"200" /C:"401" >nul
     if not errorlevel 1 goto :server_up
     ping -n 6 127.0.0.1 >nul 2>nul
 )
