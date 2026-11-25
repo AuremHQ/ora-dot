@@ -32,7 +32,7 @@ SECTIONS = [
     ("Notes", "LIVE"),
     ("Devices", "LIVE"),
     ("Cited Sources", "TARGET"),
-    ("Voice", "PLANNED"),
+    ("Voice", "LIVE"),
     ("Activity", "LIVE"),
     ("Media Studio", "PLANNED"),
     ("Skills & Plugins", "PLANNED"),
@@ -94,17 +94,34 @@ def test_planned_sections_labelled_honestly():
     )
 
 
-def test_voice_is_honestly_coming_soon():
-    """Voice has no engine today: the mic must be disabled and the
-    screen must say so. Nothing may pretend to listen."""
+def test_voice_is_honestly_live():
+    """Voice went LIVE (Lane B, Nov 25): read-aloud + push-to-talk are
+    built on the browser's speech services, and live conversation is
+    still honestly disabled with "Coming Soon". Nothing may pretend
+    live conversation works."""
     app = read_src("App.tsx")
     voice = read_src("components/VoicePane.tsx")
-    assert "Voice — Coming Soon" in voice
-    assert "No voice engine is running yet" in voice
-    assert "Mic — Soon" in voice
-    assert 'title="Voice — Coming Soon"' in app
-    assert "Listening" not in all_src_text()
-    assert "Voice — Live" not in all_src_text()
+    # Read-aloud is real: speaks Dot's latest reply, with a Stop.
+    assert "Read last reply aloud" in voice
+    assert "Stop speaking" in voice
+    assert "speechSynthesis" in voice
+    # Push-to-talk is real: hold to talk, transcript becomes a chat
+    # message; the "Listening" state only exists while holding.
+    assert "Hold to talk" in voice
+    assert "Listening… release to send" in voice
+    assert "SpeechRecognition" in voice or "webkitSpeechRecognition" in voice
+    # The three settings are separate controls, not one blob.
+    assert "ASR language" in voice
+    assert "Reply language" in voice
+    assert "Voice — the read-aloud voice" in voice
+    # Live conversation is still honestly disabled — never live.
+    assert "Live conversation — Coming Soon" in voice
+    assert "Live conversation — Live" not in voice
+    assert "no ASR or TTS" in voice
+    # The chat box mic is still unwired — it points at the Voice
+    # section instead of pretending to listen.
+    assert 'title="Voice — see the Voice section"' in app
+    assert "Voice — Coming Soon" not in app
 
 
 def test_chat_keeps_stop_and_export():

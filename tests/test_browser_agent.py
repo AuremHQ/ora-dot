@@ -135,10 +135,10 @@ def _approve(db, settings, approval_id):
 
 # --- Schema ----------------------------------------------------------------
 
-def test_schema_version_6_has_browser_agent_runs(tmp_path):
+def test_schema_version_7_has_browser_agent_runs(tmp_path):
     db, settings = _setup(tmp_path)
     assert db.query_one(
-        "SELECT version FROM schema_migrations")["version"] == 6
+        "SELECT version FROM schema_migrations")["version"] == 7
     cols = [r["name"] for r in db.query(
         "PRAGMA table_info(browser_agent_runs)")]
     for col in ("task", "status", "driver", "pending_approval_id",

@@ -12,14 +12,16 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browser, pairing
+from . import browser, pairing, scheduler
 from .access import DeviceAuthMiddleware
 from .api import (
-    audit_router, browser_router, chat_router, documents_router,
-    health_router, media_router, memory_router, notes_router,
-    pairing_router, plugins_router, setup_router, skills_router,
-    tools_router,
+    approvals_router, audit_router, autopilot_router, browser_agent_router,
+    browser_router,
+    chat_router, citations_router, documents_router, extension_router,
+    health_router, memory_router, notes_router, pairing_router,
+    setup_router, skills_router, tasks_router, tools_router, voice_router,
 )
+from .demo_invoices import router as demo_invoices_router
 from .config import settings
 from .database import Database
 from .models import OllamaAdapter
@@ -47,9 +49,23 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        yield
-        # Stop the isolated browser worker, if it was started.
-        browser.close_worker()
+        # Dot v2: scheduled tasks run on their own when the scheduler
+        # is enabled (ORA_DOT_SCHEDULER=1, set by run.sh). The loop
+        # never raises — a failed sweep just tries again next minute.
+        import asyncio
+
+        task = None
+        if settings.scheduler_enabled:
+            task = asyncio.create_task(
+                scheduler.scheduler_loop(
+                    app, poll_seconds=settings.scheduler_poll_seconds))
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+            # Stop the isolated browser worker, if it was started.
+            browser.close_worker()
 
     app = FastAPI(title="ORA dot", version="0.1.0", lifespan=lifespan)
     app.state.db = db
@@ -64,17 +80,26 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(chat_router)
+    app.include_router(citations_router)
     app.include_router(tools_router)
     app.include_router(audit_router)
     app.include_router(skills_router)
-    app.include_router(media_router)
-    app.include_router(plugins_router)
     app.include_router(memory_router)
     app.include_router(documents_router)
     app.include_router(notes_router)
     app.include_router(browser_router)
     app.include_router(setup_router)
     app.include_router(pairing_router)
+    app.include_router(autopilot_router)
+    app.include_router(approvals_router)
+    app.include_router(tasks_router)
+    app.include_router(extension_router)
+    app.include_router(browser_agent_router)
+    app.include_router(voice_router)
+    # Demo invoice portal — a practice site for the browser agent.
+    # Loopback only, demo data only; the browser-use driver allow-lists
+    # this exact base URL, and the Playwright worker never opens it.
+    app.include_router(demo_invoices_router)
 
     if FRONTEND_DIST.is_dir():
         app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")

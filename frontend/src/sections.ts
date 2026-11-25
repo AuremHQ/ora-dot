@@ -42,7 +42,7 @@ export const SECTIONS: Section[] = [
   { id: "notes", label: "Notes", status: "live" },
   { id: "devices", label: "Devices", status: "live" },
   { id: "sources", label: "Cited Sources", status: "target" },
-  { id: "voice", label: "Voice", status: "planned" },
+  { id: "voice", label: "Voice", status: "live" },
   { id: "activity", label: "Activity", status: "live" },
   { id: "studio", label: "Media Studio", status: "planned" },
   { id: "skills", label: "Skills & Plugins", status: "planned" },

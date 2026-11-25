@@ -1,4 +1,4 @@
-"""SQLite storage (WAL mode). One database file, ten tables.
+"""SQLite storage (WAL mode). One database file, eleven tables.
 
 - conversations / messages: chat history, survives restarts.
 - audit_events: append-only log of EVERY action the app takes.
@@ -15,6 +15,8 @@
 - citations (v4): verified claim-level citations saved per run, so the
   UI can open the excerpt after a restart (the run registry is
   in-memory and does not survive one).
+- voice_settings (v7): the Voice pane's three separate settings
+  (ASR language / reply language / voice) — one row, id = 1.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -24,7 +26,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -201,6 +203,18 @@ CREATE TABLE IF NOT EXISTS browser_agent_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_browser_runs_status ON browser_agent_runs(status, id);
+
+-- v7 (Voice pane, Nov 2026): voice settings — three SEPARATE settings
+-- (ASR language / reply language / voice), one row (id = 1). See
+-- voice_settings.py. No TTS/ASR engine runs on the PC yet; these are
+-- the stored preferences the pane's browser speech services use.
+CREATE TABLE IF NOT EXISTS voice_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    asr_language TEXT NOT NULL DEFAULT 'en-IN',
+    reply_language TEXT NOT NULL DEFAULT 'en',
+    voice TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
