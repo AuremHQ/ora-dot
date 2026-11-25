@@ -34,8 +34,8 @@ SECTIONS = [
     ("Cited Sources", "TARGET"),
     ("Voice", "PLANNED"),
     ("Activity", "LIVE"),
-    ("Media Studio", "PLANNED"),
-    ("Skills & Plugins", "PLANNED"),
+    ("Media Studio", "LIVE"),
+    ("Skills & Plugins", "LIVE"),
 ]
 
 COMPONENTS = [
@@ -77,12 +77,14 @@ def test_all_components_exist():
 
 def test_planned_sections_labelled_honestly():
     """A planned feature must say PLANNED on the screen, not look live.
-    Approvals + Scheduled Tasks went LIVE in Dot v2, so the honest
-    labels now live on the still-planned slots (Studio, Skills, Vault)."""
-    assert "PLANNED — design preview." in read_src(
+    Media Studio + Skills & Plugins went LIVE in Lane C (Nov 25), so
+    the honest labels now live on the still-planned slots only (Vault).
+    The two live panes must call their real APIs instead, and the
+    Skills pane must show the SkillSpector score for each plugin."""
+    assert "PLANNED — design preview." not in read_src(
         "components/StudioPane.tsx"
     )
-    assert "PLANNED — design preview." in read_src(
+    assert "PLANNED — design preview." not in read_src(
         "components/SkillsPane.tsx"
     )
     assert "PLANNED — design preview." in read_src("components/VaultPane.tsx")
@@ -92,6 +94,17 @@ def test_planned_sections_labelled_honestly():
     assert "TARGET — P2, not built yet." in read_src(
         "components/CitedSourcesPane.tsx"
     )
+    studio = read_src("components/StudioPane.tsx")
+    assert "api.media.banner" in studio
+    assert "api.media.videoVertical" in studio
+    assert "api.media.audioTrim" in studio
+    skills_pane = read_src("components/SkillsPane.tsx")
+    assert "api.plugins.list" in skills_pane
+    assert "api.plugins.install" in skills_pane
+    assert "SkillSpector" in skills_pane
+    client = read_src("api/client.ts")
+    assert "/api/media/banner" in client
+    assert "/api/plugins/install" in client
 
 
 def test_voice_is_honestly_coming_soon():

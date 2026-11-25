@@ -2,13 +2,15 @@
 + Phase 5 owner setup / device pairing)."""
 
 import asyncio
+import re
 import time
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, documents, media, memory, notes, pairing, plugin_loader, skills, tools
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, scheduler, skills, tools
+from ..autopilot import autopilot_router
 from ..config import Settings
 from ..database import Database
 from ..models import OllamaAdapter
@@ -223,6 +225,33 @@ def get_skill(skill_name: str, request: Request):
     return skill.public()
 
 
+# --- P2: claim-level citations ---------------------------------------
+# Verified citations saved per run (the run registry is in-memory, so
+# the database is what lets the UI open an excerpt after a restart),
+# plus resolving one passage ID to its real excerpt. A citation is
+# verified only when the model cited an ID the tools returned in that
+# run; the routes never invent one.
+
+citations_router = APIRouter()
+
+
+@citations_router.get("/api/chat/runs/{run_id}/citations")
+def get_run_citations_endpoint(run_id: str, request: Request):
+    return {
+        "run_id": run_id,
+        "citations": citations.get_run_citations(_db(request), run_id),
+    }
+
+
+@citations_router.get("/api/citations/{passage_id}")
+def get_citation_endpoint(passage_id: str, request: Request):
+    found = citations.get_citation(_db(request), passage_id)
+    if found is None:
+        return JSONResponse(
+            {"error": f"passage {passage_id} not found"}, status_code=404)
+    return {"citation": found}
+
+
 # --- Phase 4: browser ------------------------------------------------------
 # The isolated browser worker (Playwright/Chromium, separate process).
 # Status is read-only; close stops the worker (audited, actor "user").
@@ -283,7 +312,7 @@ def get_setup_status(request: Request):
 
 @setup_router.post("/api/setup/owner")
 def create_owner(body: OwnerCreate, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "owner setup is only possible on this computer"},
             status_code=403,
@@ -303,7 +332,7 @@ def create_owner(body: OwnerCreate, request: Request):
 
 @setup_router.put("/api/setup/owner")
 def update_owner_endpoint(body: OwnerUpdate, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "owner changes are only possible on this computer"},
             status_code=403,
@@ -339,7 +368,7 @@ def get_pairing_status(request: Request):
 
 @pairing_router.post("/api/pairing/enable")
 def enable_pairing(body: PairingEnable, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "pairing can only be changed on this computer"},
             status_code=403,
@@ -356,7 +385,7 @@ def enable_pairing(body: PairingEnable, request: Request):
 
 @pairing_router.post("/api/pairing/code")
 def create_code(request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "pairing codes are only created on this computer"},
             status_code=403,
@@ -384,6 +413,10 @@ def claim_code(body: PairingClaim, request: Request):
     db = _db(request)
     result = pairing.claim_pairing_code(db, body.code, body.device_name)
     if not result.get("ok"):
+        # 10.5: a failed claim leaves a trace — never the code tried.
+        audit.log_event(db, actor="pairing", kind="auth",
+                        action="claim_denied", target="/api/pairing/claim",
+                        detail="wrong, used, or expired code", status="denied")
         return result
     device = result["device"]
     audit.log_event(db, actor="user", kind="pairing", action="claim",
@@ -400,7 +433,7 @@ def claim_code(body: PairingClaim, request: Request):
 
 @pairing_router.get("/api/pairing/devices")
 def list_paired_devices(request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"error": "device list is only visible on this computer"},
             status_code=403,
@@ -410,7 +443,7 @@ def list_paired_devices(request: Request):
 
 @pairing_router.post("/api/pairing/devices/{device_id}/revoke")
 def revoke_paired_device(device_id: int, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "devices can only be revoked on this computer"},
             status_code=403,
@@ -461,7 +494,7 @@ def create_memory(body: MemoryCreate, request: Request):
     item = result["item"]
     audit.log_event(_db(request), actor="user", kind="memory",
                     action="approve" if item["status"] == "approved" else "propose",
-                    target=item["key"], detail=item["content"][:500], status="ok")
+                    target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
 
 
@@ -472,7 +505,7 @@ def approve_memory(item_id: int, request: Request):
         return result
     item = result["item"]
     audit.log_event(_db(request), actor="user", kind="memory", action="approve",
-                    target=item["key"], detail=item["content"][:500], status="ok")
+                    target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
 
 
@@ -483,7 +516,7 @@ def delete_memory(item_id: int, request: Request):
         return result
     item = result["item"]
     audit.log_event(_db(request), actor="user", kind="memory", action="delete",
-                    target=item["key"], detail=item["content"][:500], status="ok")
+                    target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
 
 
@@ -596,7 +629,7 @@ def create_note(body: NoteCreate, request: Request):
         return result
     note = result["note"]
     audit.log_event(_db(request), actor="user", kind="note", action="create",
-                    target=note["title"], detail=note["body"][:500], status="ok")
+                    target=note["title"], detail=f"body_chars={len(note['body'])}", status="ok")
     return result
 
 
@@ -617,7 +650,7 @@ def update_note(note_id: int, body: NoteUpdate, request: Request):
         return result
     note = result["note"]
     audit.log_event(_db(request), actor="user", kind="note", action="update",
-                    target=note["title"], detail=note["body"][:500], status="ok")
+                    target=note["title"], detail=f"body_chars={len(note['body'])}", status="ok")
     return result
 
 
@@ -628,21 +661,411 @@ def delete_note(note_id: int, request: Request):
         return result
     note = result["note"]
     audit.log_event(_db(request), actor="user", kind="note", action="delete",
-                    target=note["title"], detail=note["body"][:500], status="ok")
+                    target=note["title"], detail=f"body_chars={len(note['body'])}", status="ok")
     return result
 
 
+# --- Dot v2: approvals -----------------------------------------------------
+# The approval gate (Permission Model v2). A change proposed by the
+# model sits here as a pending approval until the user clicks Approve
+# — approving executes it at once and opens the 60-second Undo window.
+# A live delete takes two separate approvals. Every route is
+# token-gated by the middleware like all other /api/ routes.
+
+approvals_router = APIRouter()
+
+
+@approvals_router.get("/api/approvals")
+def list_approvals_endpoint(status: str | None = None, request: Request = None):
+    return {"approvals": gates.list_approvals(_db(request), status)}
+
+
+@approvals_router.get("/api/approvals/{approval_id}")
+def get_approval_endpoint(approval_id: int, request: Request):
+    found = gates.get_approval(_db(request), approval_id)
+    if found is None:
+        return JSONResponse(
+            {"error": f"approval {approval_id} not found"}, status_code=404)
+    return {"approval": found}
+
+
+def _approval_executor(db, settings, actor):
+    """The function that runs an approved tool call, with the gate
+    already satisfied — the approval itself is the authority."""
+    def run(tool: str, args: dict) -> dict:
+        return tools.run_tool(
+            db, settings, tool, args, actor=actor,
+            gate=gates.Gate(origin="approved"))
+    return run
+
+
+@approvals_router.post("/api/approvals/{approval_id}/approve")
+def approve_approval_endpoint(approval_id: int, request: Request):
+    db = _db(request)
+    settings = _settings(request)
+    actor = access.request_actor(request)
+    return gates.approve(
+        db, settings, approval_id, actor=actor,
+        executor=_approval_executor(db, settings, actor))
+
+
+@approvals_router.post("/api/approvals/{approval_id}/reject")
+def reject_approval_endpoint(approval_id: int, request: Request):
+    return gates.reject(_db(request), approval_id,
+                        actor=access.request_actor(request))
+
+
+@approvals_router.post("/api/approvals/{approval_id}/undo")
+def undo_approval_endpoint(approval_id: int, request: Request):
+    return gates.undo(_db(request), _settings(request), approval_id,
+                      actor=access.request_actor(request))
+
+
+# --- Dot v2: scheduled tasks ----------------------------------------------
+# Rule 5: a scheduled task is a standing approval. Creating it IS the
+# one-time approval — the UI shows the full definition first. The task
+# then runs silently, with zero prompts at run time.
+
+tasks_router = APIRouter()
+
+
+class TaskCreate(BaseModel):
+    name: str
+    instruction: str
+    schedule_kind: str
+    schedule_value: str
+
+
+class TaskUpdate(BaseModel):
+    name: str | None = None
+    instruction: str | None = None
+    schedule_kind: str | None = None
+    schedule_value: str | None = None
+    enabled: bool | None = None
+
+
+@tasks_router.get("/api/tasks")
+def list_tasks_endpoint(request: Request):
+    return {"tasks": scheduler.list_tasks(_db(request))}
+
+
+@tasks_router.post("/api/tasks")
+def create_task_endpoint(body: TaskCreate, request: Request):
+    return scheduler.create_task(
+        _db(request), name=body.name, instruction=body.instruction,
+        schedule_kind=body.schedule_kind,
+        schedule_value=body.schedule_value)
+
+
+@tasks_router.get("/api/tasks/{task_id}")
+def get_task_endpoint(task_id: int, request: Request):
+    found = scheduler.get_task(_db(request), task_id)
+    if found is None:
+        return JSONResponse(
+            {"error": f"task {task_id} not found"}, status_code=404)
+    return {"task": found}
+
+
+@tasks_router.put("/api/tasks/{task_id}")
+def update_task_endpoint(task_id: int, body: TaskUpdate, request: Request):
+    return scheduler.update_task(
+        _db(request), task_id, name=body.name, instruction=body.instruction,
+        schedule_kind=body.schedule_kind,
+        schedule_value=body.schedule_value, enabled=body.enabled)
+
+
+@tasks_router.delete("/api/tasks/{task_id}")
+def delete_task_endpoint(task_id: int, request: Request):
+    return scheduler.delete_task(_db(request), task_id)
+
+
+@tasks_router.post("/api/tasks/{task_id}/run")
+async def run_task_now_endpoint(task_id: int, request: Request):
+    """Run one scheduled task right now (manual trigger from the UI).
+    Same standing approval as a scheduled run — zero prompts."""
+    db = _db(request)
+    task = scheduler.get_task(db, task_id)
+    if task is None:
+        return JSONResponse(
+            {"error": f"task {task_id} not found"}, status_code=404)
+    result = await scheduler.run_task(
+        db, _settings(request), _adapter(request), task,
+        skill_registry=request.app.state.skills,
+        actor=access.request_actor(request))
+    return {"ok": True, "task": scheduler.get_task(db, task_id),
+            "result": result}
+
+
+# --- Dot v2: Chrome extension ----------------------------------------------
+# The extension's typed entry point. It talks to Dot with the desktop
+# token (read from the od_desktop cookie by the extension) and acts
+# only on the user's behalf: browser actions go through the same
+# approval gate as chat — a click or fill without an approval opens a
+# pending approval instead of running.
+
+extension_router = APIRouter()
+
+
+class ExtensionAction(BaseModel):
+    tool: str
+    args: dict = {}
+    approval_id: int | None = None
+
+
+@extension_router.get("/api/extension/status")
+def extension_status(request: Request):
+    settings = _settings(request)
+    status = browser.browser_status(settings)
+    return {
+        "ok": True,
+        "connected": True,
+        "backend": gui.BACKEND,
+        "browser_running": status.get("running", False),
+        "browser_url": status.get("url"),
+        "pending_approvals": len(gates.pending_approvals(_db(request))),
+    }
+
+
+@extension_router.post("/api/extension/action")
+def extension_action_endpoint(body: ExtensionAction, request: Request):
+    db = _db(request)
+    settings = _settings(request)
+    actor = access.request_actor(request)
+    if body.tool not in tools._HANDLERS:
+        return JSONResponse(
+            {"ok": False, "error": f"unknown tool: {body.tool}"},
+            status_code=400)
+    if body.tool not in ("browser_open", "browser_read", "browser_click",
+                         "browser_fill", "browser_download", "browser_close",
+                         "gui_move", "gui_click", "gui_double_click",
+                         "gui_scroll", "gui_type", "gui_key"):
+        return JSONResponse(
+            {"ok": False,
+             "error": f"tool {body.tool} is not available to the extension"},
+            status_code=400)
+    gate = gates.Gate.extension()
+    return tools.run_tool(db, settings, body.tool, body.args,
+                          actor=actor, gate=gate)
+
+
+# --- Browser agent ---------------------------------------------------------
+# A multi-step web task in the real browser, one gated action at a
+# time. Start returns the run at once (202); the run is driven in the
+# background and polled. A sensitive step pauses the run with a pending
+# approval — approve it (existing /api/approvals endpoint), then resume
+# here. A secret the user types at approval time is held in memory
+# only, for this run, and never stored.
+
+browser_agent_router = APIRouter()
+
+
+class BrowserAgentRunRequest(BaseModel):
+    task: str
+    kind: str | None = None  # 'chromium' (default) or 'chrome'
+    headless: bool | None = None
+
+
+class BrowserAgentSecretRequest(BaseModel):
+    name: str
+    value: str
+
+
+class BrowserAgentResumeRequest(BaseModel):
+    note: str | None = None
+
+
+async def _execute_agent_run(app, run_id: int, first_message: str,
+                             chat_run) -> None:
+    """Worker task for one browser-agent run. Drives the turns under
+    the one-active-run slot, so it never fights a chat run for the GPU.
+    The terminal state is set by browser_agent.drive_run itself. A
+    Stop cancels this task (the registry attached it to chat_run)."""
+    registry: RunRegistry = app.state.runs
+    db: Database = app.state.db
+    settings: Settings = app.state.settings
+    adapter: OllamaAdapter = app.state.adapter
+    try:
+        async with registry.slot():
+            await browser_agent.drive_run(
+                db, settings, adapter, run_id, first_message,
+                chat_run=chat_run)
+    except asyncio.CancelledError:
+        browser_agent.stop_run(db, run_id)
+        raise
+    except Exception as e:  # noqa: BLE001 — a run must never die silently
+        browser_agent.stop_run(db, run_id)
+        audit.log_event(db, actor="browser-agent", kind="browser-agent",
+                        action="failed", target=f"run {run_id}",
+                        detail=f"run failed: {e}", status="failed")
+
+
+@browser_agent_router.post("/api/browser-agent/run", status_code=202)
+async def start_browser_agent_run(body: BrowserAgentRunRequest,
+                                  request: Request):
+    """Start a browser-agent run. Returns the run at once — poll
+    GET /api/browser-agent/runs/{id} for steps and the Done card."""
+    db = _db(request)
+    settings = _settings(request)
+    task = (body.task or "").strip()
+    if not task:
+        return JSONResponse({"error": "task is empty"}, status_code=400)
+    driver = settings.browser_driver
+    if driver == "browser-use":
+        browser.configure_browser_use_driver(
+            settings,
+            allowed_domains=browser_agent.extract_domains(task, settings),
+            secrets={},
+            kind=body.kind or "chromium",
+            headless=True if body.headless is None else body.headless)
+    row = browser_agent.create_run(db, task, driver=driver)
+    registry: RunRegistry = request.app.state.runs
+    chat_run = registry.create(
+        message=task, conversation_id=None,
+        skill="browser-agent", actor="browser-agent")
+    registry.start(chat_run, _execute_agent_run(
+        request.app, row["id"], task, chat_run))
+    return row
+
+
+@browser_agent_router.get("/api/browser-agent/runs")
+def list_browser_agent_runs(request: Request):
+    return {"runs": browser_agent.list_runs(_db(request))}
+
+
+@browser_agent_router.get("/api/browser-agent/runs/{run_id}")
+def get_browser_agent_run(run_id: int, request: Request):
+    db = _db(request)
+    row = browser_agent.get_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    if row["pending_approval_id"]:
+        row["pending_approval"] = gates.get_approval(
+            db, row["pending_approval_id"])
+    return row
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/secret")
+async def set_browser_agent_secret(run_id: int,
+                                   body: BrowserAgentSecretRequest,
+                                   request: Request):
+    """Hold a secret for this run only, in memory. The value is never
+    stored in the database or the audit log. Used when the user types a
+    password at approval time: send it here, then approve the card,
+    then resume the run."""
+    from ..browser_use_driver import is_secret_placeholder
+
+    db = _db(request)
+    row = browser_agent.get_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    if row["status"] != "awaiting_approval":
+        return JSONResponse(
+            {"error": f"run {run_id} is {row['status']} — a secret can "
+                      "only be given while it awaits approval"},
+            status_code=400)
+    name = (body.name or "").strip()
+    if not name or not re.match(r"^[A-Za-z0-9_-]{1,64}$", name):
+        return JSONResponse({"error": "bad secret name"}, status_code=400)
+    if not body.value:
+        return JSONResponse({"error": "secret value is empty"},
+                            status_code=400)
+    browser_agent.set_run_secret(run_id, name, body.value)
+    if _settings(request).browser_driver == "browser-use":
+        driver = browser.get_browser_use_driver(_settings(request))
+        driver.set_secrets(browser_agent.run_secrets(run_id))
+    audit.log_event(db, actor="user", kind="browser-agent",
+                    action="secret", target=f"run {run_id}",
+                    detail=f"secret '{name}' given for this run only",
+                    status="ok")
+    return {"ok": True, "run_id": run_id, "name": name}
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/resume",
+                           status_code=202)
+async def resume_browser_agent_run(run_id: int,
+                                   body: BrowserAgentResumeRequest,
+                                   request: Request):
+    """Resume a run that awaits approval. The pending approval must
+    already be decided: approved -> the run continues from that step
+    (the model re-calls the approved tool and gets its result);
+    rejected -> the run stops cleanly with a plain message."""
+    db = _db(request)
+    row = browser_agent.get_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    if row["status"] != "awaiting_approval":
+        return JSONResponse(
+            {"error": f"run {run_id} is {row['status']} — only a run "
+                      "awaiting approval can be resumed"},
+            status_code=400)
+    approval = gates.get_approval(db, row["pending_approval_id"] or -1)
+    if approval is None:
+        return JSONResponse({"error": "pending approval not found"},
+                            status_code=400)
+    if approval["status"] == "pending" or approval["status"] == "awaiting_second":
+        return JSONResponse(
+            {"error": "approve or reject the pending step first"},
+            status_code=400)
+    if approval["status"] == "rejected":
+        browser_agent.stop_run(db, run_id)
+        audit.log_event(db, actor="user", kind="browser-agent",
+                        action="stopped", target=f"run {run_id}",
+                        detail=f"user rejected: {approval['what'][:200]}",
+                        status="ok")
+        return browser_agent.get_run(db, run_id)
+    note = (body.note or "").strip()
+    if not note:
+        args = approval.get("args") or {}
+        note = (f"The user approved: {approval['what']}. Call "
+                f"{approval['tool']} again with exactly these arguments: "
+                f"{args} — the result is ready. Then continue the task.")
+    registry: RunRegistry = request.app.state.runs
+    chat_run = registry.create(
+        message=note, conversation_id=row["conversation_id"],
+        skill="browser-agent", actor="browser-agent")
+    registry.start(chat_run, _execute_agent_run(
+        request.app, run_id, note, chat_run))
+    return browser_agent.get_run(db, run_id)
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/stop")
+async def stop_browser_agent_run(run_id: int, request: Request):
+    """Stop a run. Idempotent: stopping a finished run reports its
+    real state, never an error."""
+    db = _db(request)
+    registry: RunRegistry = request.app.state.runs
+    chat_run_id = browser_agent._LIVE_CHAT_RUN.get(run_id)
+    if chat_run_id:
+        registry.request_stop(chat_run_id)
+    row = browser_agent.stop_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    return {"ok": True, "run": row}
+
+
 # --- Phase 2: Media Studio -------------------------------------------
-# Local creative jobs (banner / image / video / audio). Every job runs
-# only because the user asked for it (v2 rule 1) and is audited.
+# Local creative jobs (banner / image / video / audio), ported from
+# draft PR #16 (branch dot-phase2-2026-11-25). Every job runs only
+# because the user asked for it (v2 rule 1) and is audited.
 # Mutating endpoints are local-only, like owner setup: the desktop on
-# this machine may run them; a remote caller gets 403.
+# this machine may run them; a paired phone gets 403. (Port note: PR
+# #16 used access.is_local_host, which main HEAD does not have — the
+# main-HEAD idiom is access.is_desktop, same meaning here: desktop
+# token, or the test client.)
 
 media_router = APIRouter()
 
 
 def _local_only(request: Request, what: str):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": f"{what} is only possible on this computer"},
             status_code=403,
@@ -746,11 +1169,11 @@ def media_audio_trim(body: AudioTrimRequest, request: Request):
 
 # --- Phase 2: Skills / Plugins loader --------------------------------
 # Install / enable / disable / uninstall live behind the SkillSpector
-# scan gate (plugin_loader). A blocked scan is refused visibly: the
-# API returns blocked=true with the findings, the refusal is recorded
-# in the registry, and an audit event with status "blocked" is written.
-# Installs and deletes are local-only; uninstall needs the v2
-# double-confirm (confirm + confirm_again).
+# scan gate (plugin_loader), ported from draft PR #16. A blocked scan
+# is refused visibly: the API returns blocked=true with the findings,
+# the refusal is recorded in the registry, and an audit event with
+# status "blocked" is written. Installs and deletes are local-only;
+# uninstall needs the v2 double-confirm (confirm + confirm_again).
 
 plugins_router = APIRouter()
 
@@ -768,6 +1191,32 @@ class PluginUninstallRequest(BaseModel):
 @plugins_router.get("/api/plugins")
 def list_plugins_endpoint(request: Request):
     return plugin_loader.list_plugins(_settings(request))
+
+
+@plugins_router.get("/api/plugins/builtin")
+def list_builtin_plugins_endpoint(request: Request):
+    """Skills that ship with Dot, ready to install with one click.
+
+    Lane C addition (not in PR #16): the Skills pane needs the
+    server-side path of the built-in pack — the browser cannot know
+    it. Only the name, path and description leave the machine, and
+    only to the desktop (local-only, like install).
+    """
+    denied = _local_only(request, "Plugin install")
+    if denied is not None:
+        return denied
+    from pathlib import Path
+
+    builtin = (Path(__file__).resolve().parent.parent
+               / "plugins_builtin" / "cinematic")
+    return {"builtin": [{
+        "name": "cinematic",
+        "path": str(builtin),
+        "description": "Built-in Cinematic Skill — banners, photo "
+                       "resize, video trim, Reels 9:16 crop, audio "
+                       "trim. Ships with Dot; installs behind the "
+                       "SkillSpector scan gate like any other skill.",
+    }]}
 
 
 @plugins_router.post("/api/plugins/install")

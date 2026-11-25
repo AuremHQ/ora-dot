@@ -1,43 +1,272 @@
-/** Skills & Plugins — PLANNED, not built. The screen is designed and
- * labelled honestly; no skill installs and no loader runs here.
+import { useCallback, useEffect, useState } from "react";
+import {
+  api,
+  type BuiltinPlugin,
+  type PluginEntry,
+  type PluginRefusal,
+} from "../api/client";
+
+/** Skills & Plugins — LIVE (Phase 2, wired to /api/plugins/*).
  *
- * Phase 2 record (Teji's hard rule — DO NOT LOSE): when the
- * plugin/skill loader is built, it MUST run a SkillSpector scan on
- * any skill/repo BEFORE install and gate on critical/high findings.
- * No skill installs unscanned. The scan result MUST be shown on the
- * install approval card. */
+ * Teji's hard rule, built in, not weakened: every install runs a
+ * SkillSpector scan FIRST and a critical/high finding BLOCKS it —
+ * nothing is copied, the refusal (score + findings) is recorded and
+ * shown here. A missing scanner, a failed scan, or an unreadable
+ * report blocks the install too. Installing always needs the user's
+ * explicit approval: the install card shows what the skill is and
+ * asks first; only Approve sends approved=true. Uninstall needs two
+ * confirmations, like every live delete. */
+
+function ScoreBadge({ score, severity }: { score: number | null; severity: string | null }) {
+  if (score === null || score === undefined) {
+    return <span className="badge proposed">Not scanned yet</span>;
+  }
+  const blocked = severity === "HIGH" || severity === "CRITICAL";
+  return (
+    <span className={blocked ? "badge failed" : "badge ok"}>
+      SkillSpector {score} · {severity || "?"}
+    </span>
+  );
+}
+
 export default function SkillsPane() {
+  const [plugins, setPlugins] = useState<PluginEntry[]>([]);
+  const [refused, setRefused] = useState<PluginRefusal[]>([]);
+  const [builtin, setBuiltin] = useState<BuiltinPlugin[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [installPath, setInstallPath] = useState("");
+  // The install the user is being asked to approve (path + label).
+  const [pendingInstall, setPendingInstall] = useState<{ path: string; label: string } | null>(null);
+  const [installResult, setInstallResult] = useState("");
+  // The plugin the user confirmed once for uninstall ("pakka?" step).
+  const [pendingUninstall, setPendingUninstall] = useState<string | null>(null);
+  const [busy, setBusy] = useState("");
+
+  const refresh = useCallback(() => {
+    setLoading(true);
+    Promise.all([api.plugins.list(), api.plugins.builtin()])
+      .then(([listed, built]) => {
+        setPlugins(listed.plugins);
+        setRefused(listed.refused);
+        setBuiltin(built.builtin);
+        setError("");
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => refresh(), [refresh]);
+
+  async function doInstall(path: string) {
+    setInstallResult("");
+    setBusy("install");
+    try {
+      const r = await api.plugins.install(path, true);
+      if (r.ok) {
+        setInstallResult(
+          `Installed ${r.plugin?.name}. SkillSpector score ${r.score ?? "?"} (${r.severity ?? "?"}).`,
+        );
+        setPendingInstall(null);
+        setInstallPath("");
+        refresh();
+      } else if (r.blocked) {
+        setInstallResult(
+          `BLOCKED — install refused, nothing was copied. SkillSpector score ${r.score ?? "?"} (${r.severity ?? "?"}): ${r.reason ?? ""}`,
+        );
+        setPendingInstall(null);
+        refresh();
+      } else {
+        setInstallResult(`Install failed: ${r.error ?? r.reason ?? "unknown error"}`);
+        setPendingInstall(null);
+      }
+    } catch (e) {
+      setInstallResult(`Install failed: ${String(e)}`);
+      setPendingInstall(null);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function toggle(name: string, enable: boolean) {
+    setBusy(name);
+    try {
+      const r = enable ? await api.plugins.enable(name) : await api.plugins.disable(name);
+      if (!r.ok) setError(r.error || "toggle failed");
+      else refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function uninstall(name: string) {
+    setBusy(name);
+    try {
+      const r = await api.plugins.uninstall(name, true, true);
+      if (!r.ok) setError(r.error || "uninstall failed");
+      else {
+        setPendingUninstall(null);
+        refresh();
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
   return (
     <div className="section-inner">
       <h2>Skills &amp; Plugins</h2>
       <p className="hint">
-        Built-in skills ship with Dot; extra skills come from a GitHub
-        repo or a local folder — always with your approval first.
+        Built-in skills ship with Dot; extra skills come from a local
+        folder — always with your approval first, and always scanned
+        for safety before anything is installed.
       </p>
-      <div className="planned-note">
-        <b>PLANNED — design preview.</b> Skills &amp; Plugins are not
-        built yet. Nothing here installs or runs. Installing a plugin
-        will always need your explicit approval first.
-      </div>
+      {loading && <p className="hint">Loading…</p>}
+      {error && (
+        <p className="hint">
+          <b>Something went wrong:</b> {error}
+        </p>
+      )}
+
       <div className="card">
         <b>Cinematic Skill — built-in</b>
-        <span className="badge proposed">PLANNED</span>
+        <span className="badge ok">LIVE</span>
         <small>
           Video trim/merge, auto-captions, Reels crop, banner templates,
-          background removal, batch resize, audio cleanup. Ships with Dot
-          — no setup needed once it lands.
+          background removal, batch resize, audio cleanup. Ships with Dot.
         </small>
+        {builtin.map((b) => (
+          <div key={b.name} className="row">
+            <small>{b.description}</small>
+            <button
+              disabled={busy !== "" || plugins.some((p) => p.name === b.name)}
+              onClick={() => setPendingInstall({ path: b.path, label: b.name })}
+            >
+              {plugins.some((p) => p.name === b.name)
+                ? "Installed"
+                : "Install built-in pack"}
+            </button>
+          </div>
+        ))}
       </div>
+
       <div className="card">
-        <b>Plugin / Skill Loader</b>
-        <span className="badge proposed">PLANNED</span>
+        <b>Install a skill from a local folder</b>
+        <span className="badge ok">LIVE</span>
         <small>
-          Add a skill from a GitHub repo URL or a local folder. Every
-          install shows what the skill asks for and needs your approval.
-          Every action a plugin takes still goes through the approval
-          gate — and every skill is scanned for safety before install.
+          Paste the folder path (a GitHub repo works once you have checked
+          it out locally — Dot never downloads a repo itself). Installing
+          runs a SkillSpector scan first: a critical/high finding blocks
+          the install and nothing is copied.
         </small>
+        <div className="form row">
+          <input
+            value={installPath}
+            onChange={(e) => setInstallPath(e.target.value)}
+            placeholder="Skill folder path, e.g. C:\Users\Teji\skills\my-skill"
+            aria-label="Skill folder path"
+          />
+          <button
+            disabled={busy !== "" || !installPath.trim()}
+            onClick={() =>
+              setPendingInstall({ path: installPath, label: installPath })
+            }
+          >
+            Review install…
+          </button>
+        </div>
+        {pendingInstall && (
+          <div className="planned-note">
+            <b>Install this skill?</b> {pendingInstall.label}
+            <br />
+            Dot will scan it with SkillSpector first. A critical/high
+            finding blocks the install and nothing is copied. The skill
+            can only act through the approval gate, like everything else.
+            <div className="row">
+              <button disabled={busy !== ""} onClick={() => doInstall(pendingInstall.path)}>
+                {busy === "install" ? "Scanning & installing…" : "Approve install"}
+              </button>
+              <button className="ghost" onClick={() => setPendingInstall(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+        {installResult && <p className="hint">{installResult}</p>}
       </div>
+
+      <h3>Installed skills</h3>
+      {plugins.length === 0 && !loading && (
+        <p className="hint">No extra skills installed yet.</p>
+      )}
+      {plugins.map((p) => (
+        <div key={p.name} className="card">
+          <b>{p.name}</b>
+          <ScoreBadge score={p.score} severity={p.severity} />
+          <small>
+            {p.enabled ? "Enabled" : "Disabled"} · installed {p.installed_at}
+            <br />
+            From: {p.source}
+          </small>
+          <div className="row">
+            <button
+              disabled={busy !== ""}
+              onClick={() => toggle(p.name, !p.enabled)}
+            >
+              {busy === p.name ? "Working…" : p.enabled ? "Disable" : "Enable"}
+            </button>
+            {pendingUninstall === p.name ? (
+              <>
+                <button
+                  className="danger"
+                  disabled={busy !== ""}
+                  onClick={() => uninstall(p.name)}
+                >
+                  Pakka delete kar dun?
+                </button>
+                <button className="ghost" onClick={() => setPendingUninstall(null)}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                className="danger"
+                disabled={busy !== ""}
+                onClick={() => setPendingUninstall(p.name)}
+              >
+                Uninstall
+              </button>
+            )}
+          </div>
+        </div>
+      ))}
+
+      {refused.length > 0 && (
+        <>
+          <h3>Blocked installs — refused by the safety scan</h3>
+          {refused.map((r) => (
+            <div key={r.name} className="card">
+              <b>{r.name}</b>
+              <ScoreBadge score={r.score} severity={r.severity} />
+              <small>
+                {r.reason} · {r.at}
+                <br />
+                From: {r.source}
+              </small>
+              {r.findings.map((f, i) => (
+                <small key={i}>
+                  {f.severity} · {f.category} · {f.pattern} ({f.file}
+                  {f.line ? `:${f.line}` : ""})
+                </small>
+              ))}
+            </div>
+          ))}
+        </>
+      )}
     </div>
   );
 }

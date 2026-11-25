@@ -44,8 +44,8 @@ export const SECTIONS: Section[] = [
   { id: "sources", label: "Cited Sources", status: "target" },
   { id: "voice", label: "Voice", status: "planned" },
   { id: "activity", label: "Activity", status: "live" },
-  { id: "studio", label: "Media Studio", status: "planned" },
-  { id: "skills", label: "Skills & Plugins", status: "planned" },
+  { id: "studio", label: "Media Studio", status: "live" },
+  { id: "skills", label: "Skills & Plugins", status: "live" },
 ];
 
 export const STATUS_TAG: Record<SectionStatus, string> = {

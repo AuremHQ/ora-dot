@@ -295,8 +295,19 @@ not been *run* on a Windows PC yet. That install run is still owed.
 - Live voice: interrupt V1 stopped on Teji's order (23 Nov); TTS unblocked
   (Kokoro bench 14/14, Magpie v2602 ready); the TTS bake-off restart is
   Teji's call.
-- Phase 2 (not in PR #11): Media Studio engine; Skills/Plugins loader
-  (with a SkillSpector scan gate before any skill install).
+- Phase 2 (Lane C, 25 Nov 2026 — ported from draft PR #16, panes built):
+  Media Studio engine (banner SVG, FFmpeg image resize, video trim +
+  9:16 crop, audio trim) and Skills/Plugins loader with the
+  SkillSpector scan gate (critical/high findings block install, nothing
+  copied; install needs explicit approval; uninstall needs two
+  confirmations). Media tools are mutating under the v2 gate, so a
+  chat/extension call opens an approval card naming the exact job.
+  Endpoints: `POST /api/media/banner`, `/api/media/image/resize`,
+  `/api/media/video/trim`, `/api/media/video/vertical`,
+  `/api/media/audio/trim`, `GET /api/plugins`,
+  `GET /api/plugins/builtin`, `POST /api/plugins/install`,
+  `POST /api/plugins/{name}/enable|disable`,
+  `DELETE /api/plugins/{name}`.
 
 Suite on main: 134 passed / 8 skipped / 0 failed (24 Nov 2026); the v2
 branch adds 11 tests (145/8/0), zero regressions.
