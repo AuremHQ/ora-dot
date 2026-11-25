@@ -17,8 +17,8 @@ from .access import DeviceAuthMiddleware
 from .api import (
     audit_router, browser_router, chat_router, documents_router,
     health_router, media_router, memory_router, notes_router,
-    pairing_router, plugins_router, setup_router, skills_router,
-    tools_router,
+    pairing_router, plugins_router, profile_router, setup_router,
+    skills_router, tools_router,
 )
 from .config import settings
 from .database import Database
@@ -75,6 +75,7 @@ def create_app() -> FastAPI:
     app.include_router(browser_router)
     app.include_router(setup_router)
     app.include_router(pairing_router)
+    app.include_router(profile_router)
 
     if FRONTEND_DIST.is_dir():
         app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")

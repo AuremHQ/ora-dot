@@ -44,7 +44,7 @@ export default function Sidebar({
         <button type="button" onClick={onOpenProfile}>
           {ownerName || "Owner name"}
         </button>
-        <small>Profile — PLANNED</small>
+        <small>Profile — LIVE</small>
       </div>
     </aside>
   );

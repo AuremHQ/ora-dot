@@ -19,6 +19,7 @@ import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
 import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
+import ProfilePane from "./components/ProfilePane";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
@@ -899,22 +900,12 @@ export default function App() {
           </div>
         ) : section === "profile" ? (
           <div className="section">
-            <div className="section-inner">
-              <h2>Profile</h2>
-              <div className="planned-note">
-                <b>PLANNED — design preview.</b> Profile settings are not
-                built yet. Nothing here is saved.
-              </div>
-              <div className="card">
-                <b>{ownerName || "Owner name"}</b>
-                <span className="target">
-                  Model: {health ? health.model : "…"}
-                </span>
-                <span className="target">
-                  Everything runs on this PC — nothing leaves it.
-                </span>
-              </div>
-            </div>
+            <ProfilePane
+              onSaved={(ownerName) => {
+                setOwnerName(ownerName);
+                api.health().then(setHealth).catch(() => undefined);
+              }}
+            />
           </div>
         ) : null}
 
