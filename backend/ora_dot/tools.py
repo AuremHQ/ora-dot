@@ -51,7 +51,7 @@ scheduled task — creating it IS the one-time approval).
 import subprocess
 from pathlib import Path
 
-from . import audit, browser, documents, gates, gui, memory, notes, scheduler
+from . import audit, browser, documents, gates, gui, media, memory, notes, scheduler
 from .config import Settings
 from .database import Database
 
@@ -255,6 +255,71 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "media_banner",
+            "description": "Create a banner / social graphic (SVG) from a title. Presets: youtube (2560x1440), instagram (1080x1080), linkedin (1584x396), thumbnail (1280x720). Output lands in the local media folder. A change — the user approves the exact action on a card before it runs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "The banner headline text."},
+                    "preset": {"type": "string", "description": "One of: youtube, instagram, linkedin, thumbnail (default youtube)."},
+                    "subtitle": {"type": "string", "description": "Optional smaller line under the title."},
+                },
+                "required": ["title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "media_image_resize",
+            "description": "Resize an image on the PC with FFmpeg. Output lands in the local media folder. A change — the user approves the exact action on a card before it runs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path, or relative to the workdir."},
+                    "width": {"type": "integer", "description": "Target width in pixels (16-8192)."},
+                    "height": {"type": "integer", "description": "Target height in pixels (16-8192)."},
+                },
+                "required": ["path", "width", "height"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "media_video_trim",
+            "description": "Trim a video clip: keep duration_seconds starting at start_seconds. Output lands in the local media folder. A change — the user approves the exact action on a card before it runs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path, or relative to the workdir."},
+                    "start_seconds": {"type": "number", "description": "Where the clip starts (>= 0)."},
+                    "duration_seconds": {"type": "number", "description": "How long the clip is (> 0)."},
+                },
+                "required": ["path", "start_seconds", "duration_seconds"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "media_audio_trim",
+            "description": "Trim an audio file, with an optional fade-out at the end. Output lands in the local media folder. A change — the user approves the exact action on a card before it runs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path, or relative to the workdir."},
+                    "start_seconds": {"type": "number", "description": "Where the clip starts (>= 0)."},
+                    "duration_seconds": {"type": "number", "description": "How long the clip is (> 0)."},
+                    "fade_out_seconds": {"type": "number", "description": "Optional fade-out length in seconds (must be < duration)."},
+                },
+                "required": ["path", "start_seconds", "duration_seconds"],
             },
         },
     },
@@ -703,6 +768,38 @@ def _schedule_task(db: Database, settings: Settings, args: dict) -> dict:
     )
 
 
+# --- Phase 2: Media Studio tools -------------------------------------
+# Thin wrappers over media.py — the engine does the work, the tool
+# layer only passes the user's exact request through. (Ported from
+# draft PR #16; the gate treats these as mutating, so a chat or
+# extension call opens an approval card first.)
+
+def _media_banner(db: Database, settings: Settings, args: dict) -> dict:
+    return media.create_banner(
+        settings, str(args.get("title", "")),
+        preset=str(args.get("preset") or "youtube"),
+        subtitle=str(args.get("subtitle") or ""))
+
+
+def _media_image_resize(db: Database, settings: Settings, args: dict) -> dict:
+    return media.resize_image(
+        settings, str(args.get("path", "")),
+        args.get("width"), args.get("height"))
+
+
+def _media_video_trim(db: Database, settings: Settings, args: dict) -> dict:
+    return media.trim_video(
+        settings, str(args.get("path", "")),
+        args.get("start_seconds"), args.get("duration_seconds"))
+
+
+def _media_audio_trim(db: Database, settings: Settings, args: dict) -> dict:
+    return media.trim_audio(
+        settings, str(args.get("path", "")),
+        args.get("start_seconds"), args.get("duration_seconds"),
+        fade_out_seconds=args.get("fade_out_seconds") or 0)
+
+
 _HANDLERS = {
     "read_file": _read_file,
     "write_file": _write_file,
@@ -727,6 +824,10 @@ _HANDLERS = {
     "gui_type": _gui_type,
     "gui_key": _gui_key,
     "schedule_task": _schedule_task,
+    "media_banner": _media_banner,
+    "media_image_resize": _media_image_resize,
+    "media_video_trim": _media_video_trim,
+    "media_audio_trim": _media_audio_trim,
 }
 
 

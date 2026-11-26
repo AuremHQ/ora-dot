@@ -42,6 +42,9 @@ KNOWN_TOOLS = {
     "gui_move", "gui_click", "gui_double_click", "gui_scroll",
     "gui_type", "gui_key",
     "schedule_task",
+    # Phase 2 (Media Studio): banner / image / video / audio tools.
+    "media_banner", "media_image_resize", "media_video_trim",
+    "media_audio_trim",
 }
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 FALLBACK_SKILL = "general-assistant"

@@ -86,9 +86,8 @@ def test_planned_sections_labelled_honestly():
         "components/SkillsPane.tsx"
     )
     assert "PLANNED — design preview." in read_src("components/VaultPane.tsx")
-    assert "DESIGN APPROVED — not built yet." in read_src(
-        "components/DropInboxPane.tsx"
-    )
+    # Drop Inbox went LIVE in PR #17, so it no longer carries the
+    # "DESIGN APPROVED — not built yet." label — the live pane replaced it.
     assert "TARGET — P2, not built yet." in read_src(
         "components/CitedSourcesPane.tsx"
     )

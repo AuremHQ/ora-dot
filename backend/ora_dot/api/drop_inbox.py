@@ -93,7 +93,7 @@ def get_status(request: Request):
 
 @drop_inbox_router.post("/api/drop-inbox/configure")
 def configure(body: ConfigureRequest, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "the drop folder is only picked on this computer"},
             status_code=403,
@@ -107,7 +107,7 @@ def configure(body: ConfigureRequest, request: Request):
 
 @drop_inbox_router.post("/api/drop-inbox/intake")
 def set_intake(body: IntakeRequest, request: Request):
-    if not access.is_local_host(request):
+    if not access.is_desktop(request):
         return JSONResponse(
             {"ok": False, "error": "intake is only changed on this computer"},
             status_code=403,

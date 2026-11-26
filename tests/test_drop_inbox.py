@@ -428,7 +428,8 @@ def test_api_configure_is_desktop_only(tmp_path):
     client = _client(tmp_path, folder)
     # TestClient sends Host: testserver, which counts as local; a
     # non-local host without a paired token never reaches the route —
-    # the pairing gate answers 401 first.
+    # the host gate answers 403 first (not 401: the pairing gate only
+    # runs for allowed hosts).
     r = client.post("/api/drop-inbox/configure", json={"folder": str(folder)},
                     headers={"Host": "192.168.1.50:8898"})
-    assert r.status_code == 401
+    assert r.status_code == 403
