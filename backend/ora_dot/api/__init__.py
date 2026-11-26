@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, scheduler, skills, tools
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools
 from ..autopilot import autopilot_router
 from ..config import Settings
 from ..database import Database
@@ -349,6 +349,89 @@ def update_owner_endpoint(body: OwnerUpdate, request: Request):
                     target=owner["name"],
                     detail=f"default model {owner['default_model']}", status="ok")
     return result
+
+
+# --- Profile pane ----------------------------------------------------------
+# The owner's own settings: display name, default model, language,
+# and rotating the per-install desktop token (the repo has no PIN —
+# the desktop token IS the credential, so rotation is the "change
+# PIN"). Reads are open to any authenticated caller (the pane needs
+# them); writes are desktop-only, like the owner endpoints. Nothing
+# here ever returns a secret value.
+
+profile_router = APIRouter()
+
+
+class ProfileUpdate(BaseModel):
+    name: str | None = None
+    default_model: str | None = None
+    language: str | None = None
+
+
+@profile_router.get("/api/profile")
+def get_profile_endpoint(request: Request):
+    db = _db(request)
+    settings = _settings(request)
+    data = profile.get_profile(db)
+    # The brief's Profile screen also shows where Dot lives: the
+    # local address and the data folder on this PC.
+    data["local_address"] = settings.base_url
+    data["data_dir"] = str(settings.data_dir)
+    data["app"] = "ora-dot"
+    return data
+
+
+@profile_router.put("/api/profile")
+def update_profile_endpoint(body: ProfileUpdate, request: Request):
+    if not access.is_desktop(request):
+        return JSONResponse(
+            {"ok": False, "error": "profile changes are only possible on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    result = profile.update_profile(
+        db, name=body.name, default_model=body.default_model,
+        language=body.language)
+    if not result.get("ok"):
+        return result
+    updated = result["profile"]
+    if updated["owner"] is not None:
+        _apply_model(request, updated["owner"]["default_model"])
+    # Same extra fields as GET, so the PUT response is a full profile.
+    settings = _settings(request)
+    updated["local_address"] = settings.base_url
+    updated["data_dir"] = str(settings.data_dir)
+    updated["app"] = "ora-dot"
+    audit.log_event(db, actor="user", kind="setup", action="profile_update",
+                    target=updated["owner"]["name"] if updated["owner"] else "",
+                    detail=f"default model {updated['owner']['default_model']}, "
+                           f"language {updated['language']}"
+                           if updated["owner"] else "not set up",
+                    status="ok")
+    return result
+
+
+@profile_router.post("/api/profile/rotate-token")
+def rotate_token_endpoint(request: Request):
+    if not access.is_desktop(request):
+        return JSONResponse(
+            {"ok": False, "error": "rotating the desktop token is only possible on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    settings = _settings(request)
+    if not access.rotate_desktop_token(settings.data_dir):
+        return JSONResponse(
+            {"ok": False, "error": "could not write the new desktop token"},
+            status_code=500,
+        )
+    # The token value is never in the response, the log, or anywhere
+    # else — only the fact that it changed.
+    audit.log_event(db, actor="user", kind="setup",
+                    action="desktop_token_rotated",
+                    target="", detail="desktop token rotated from Profile",
+                    status="ok")
+    return {"ok": True}
 
 
 pairing_router = APIRouter()

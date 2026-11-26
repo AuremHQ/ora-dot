@@ -19,6 +19,7 @@ import DropInboxPane from "./components/DropInboxPane";
 import Inspector from "./components/Inspector";
 import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
+import ProfilePane from "./components/ProfilePane";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
@@ -151,12 +152,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
-  // Inspector: open by default on desktop, closed by default on
-  // small screens — below 768px it is a fixed overlay that would
-  // otherwise cover the chat on first load (see styles.css).
-  const [activityOpen, setActivityOpen] = useState<boolean>(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 768,
-  );
+  const [activityOpen, setActivityOpen] = useState(true);
   const [sideOpen, setSideOpen] = useState(false);
   // Compact UI: sidebar rail state (localStorage pref + auto-collapse
   // below 1180px + Ctrl+B) and the dark/light theme (dark default,
@@ -1042,22 +1038,12 @@ export default function App() {
           </div>
         ) : section === "profile" ? (
           <div className="section">
-            <div className="section-inner">
-              <h2>Profile</h2>
-              <div className="planned-note">
-                <b>PLANNED — design preview.</b> Profile settings are not
-                built yet. Nothing here is saved.
-              </div>
-              <div className="card">
-                <b>{ownerName || "Owner name"}</b>
-                <span className="target">
-                  Model: {health ? health.model : "…"}
-                </span>
-                <span className="target">
-                  Everything runs on this PC — nothing leaves it.
-                </span>
-              </div>
-            </div>
+            <ProfilePane
+              onSaved={(ownerName) => {
+                setOwnerName(ownerName);
+                api.health().then(setHealth).catch(() => undefined);
+              }}
+            />
           </div>
         ) : null}
 

@@ -518,6 +518,13 @@ header.top h1 { font-size: 15px; font-weight: 700; white-space: nowrap; }
   font-size: 14px;
   font-family: inherit;
 }
+/* Profile pane: labelled fields stack full-width. */
+.form label input, .form label select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  box-sizing: border-box;
+}
 .form textarea { resize: vertical; }
 .form button, .card button {
   padding: 8px 16px;
@@ -696,8 +703,6 @@ header.top h1 { font-size: 15px; font-weight: 700; white-space: nowrap; }
     box-shadow: -4px 0 16px rgba(0, 0, 0, 0.3);
   }
   .menu-btn { display: inline-block; }
-  /* The desktop rail never applies in the drawer: hide its toggle. */
-  .collapse-btn { display: none; }
   header.top { padding: 0 10px; }
   .header-actions .skill-select { max-width: 120px; }
   .col, .composer { padding-left: 14px; padding-right: 14px; }

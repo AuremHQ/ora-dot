@@ -202,6 +202,41 @@ def get_or_create_desktop_token(data_dir: Path) -> str:
     return token
 
 
+def rotate_desktop_token(data_dir: Path) -> bool:
+    """Replace the per-install desktop token with a fresh random one.
+
+    The Profile pane's "change PIN": the repo has no PIN, so rotating
+    this token is the equivalent — the old token stops working at
+    once. The new token is written atomically (temp file + rename,
+    mode 0600) and the in-process cache is cleared, so the next
+    request reads the new file. The token value is never logged and
+    never returned — callers get True/False only. The desktop browser
+    picks up a fresh cookie the next time it loads the app from
+    loopback; a paired phone is unaffected (device tokens are
+    separate). Returns False only when the new token cannot be
+    written — the old token then stays in place.
+    """
+    path = Path(data_dir) / DESKTOP_TOKEN_FILE
+    key = str(path)
+    token = DESKTOP_PREFIX + secrets.token_urlsafe(32)
+    tmp_path = path.with_name(DESKTOP_TOKEN_FILE + ".tmp")
+    try:
+        fd = os.open(tmp_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, token.encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, path)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    _TOKEN_CACHE.pop(key, None)
+    return True
+
+
 def verify_desktop_token(token: str | None, expected: str) -> bool:
     if not token or not expected:
         return False
