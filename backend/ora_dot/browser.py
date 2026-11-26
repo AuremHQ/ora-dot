@@ -281,6 +281,11 @@ class BrowserWorker:
     def click(self, selector: str) -> dict:
         return self.send({"cmd": "click", "selector": selector})
 
+    def describe(self, selector: str) -> dict:
+        """Read one element's tag / text / aria-label + page url/title
+        without acting on it (P0: approval-card enrichment)."""
+        return self.send({"cmd": "describe", "selector": selector})
+
     def fill(self, selector: str, value: str, allow_credentials: bool) -> dict:
         return self.send({"cmd": "fill", "selector": selector,
                           "value": value, "allow_credentials": allow_credentials})
@@ -491,6 +496,50 @@ def download_file(db: Database, settings: Settings, url: str) -> dict:
         result = {"ok": False, "error": str(e)}
     _audit(db, "download", url, result, timer)
     return result
+
+
+def describe_element(settings: Settings, selector: str) -> dict | None:
+    """Browser-observed metadata for one element (tag, visible text,
+    aria-label, page URL/title) — for the approval card. Returns None
+    when the driver cannot observe it (no browser running, driver
+    without describe, element missing): the caller then falls back
+    to the raw selector, labelled unverified. Never raises, never
+    acts on the page. No audit event — describing is a read of the
+    already-open page, not an action."""
+    if not str(selector or "").strip():
+        return None
+    try:
+        driver = get_driver(settings)
+        describe = getattr(driver, "describe", None)
+        if describe is None:
+            return None
+        result = describe(selector)
+    except Exception:  # noqa: BLE001 — no metadata is a fallback, not a crash
+        return None
+    if not isinstance(result, dict) or not result.get("ok"):
+        return None
+    element = result.get("element") or {}
+    return {
+        "tag": str(element.get("tag") or ""),
+        "text": str(element.get("text") or ""),
+        "aria_label": str(element.get("aria_label") or ""),
+        "href": str(element.get("href") or ""),
+        "url": str(result.get("url") or ""),
+        "title": str(result.get("title") or ""),
+    }
+
+
+def current_page(settings: Settings) -> dict | None:
+    """The open page's URL/title, if a browser is running — page
+    context for a download approval. None when nothing is open."""
+    try:
+        status = browser_status(settings)
+    except Exception:  # noqa: BLE001 — no page context is a fallback
+        return None
+    if not status.get("running") or not status.get("url"):
+        return None
+    return {"url": str(status.get("url") or ""),
+            "title": str(status.get("title") or "")}
 
 
 def close_browser(db: Database, settings: Settings) -> dict:

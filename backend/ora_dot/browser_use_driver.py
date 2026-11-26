@@ -136,6 +136,8 @@ def cell_locate(selector: str) -> str:
         "tag: el.tagName, type: el.getAttribute('type') || '', "
         "name: el.getAttribute('name') || '', "
         "id: el.getAttribute('id') || '', "
+        "aria_label: el.getAttribute('aria-label') || '', "
+        "href: el.getAttribute('href') || '', "
         "autocomplete: el.getAttribute('autocomplete') || ''}); })()"
     )
     return (
@@ -451,6 +453,35 @@ class BrowserUseDriver:
             return {"ok": True, "title": info.get("title", ""),
                     "url": info["url"], "text": text}
 
+    def describe(self, selector: str) -> dict:
+        """Read one element's tag / text / aria-label + page url/title
+        without acting on it (P0: approval-card enrichment). The
+        browser-use driver CAN supply every field: cell_locate
+        returns tag, text, type, name, id, aria-label and href, and
+        the driver tracks the current url/title itself."""
+        with self._lock:
+            try:
+                self.start()
+                found = self._exec(cell_locate(selector))
+            except BrowserUseError as e:
+                return {"ok": False, "error": str(e)}
+            except Exception as e:  # noqa: BLE001 — a driver error is data
+                return {"ok": False, "error": str(e)[:500]}
+            if found.get("missing"):
+                return {"ok": False,
+                        "error": f"no element matches '{selector}'"}
+            return {"ok": True,
+                    "element": {
+                        "tag": str(found.get("tag", "")),
+                        "text": str(found.get("text", "")),
+                        "aria_label": str(found.get("aria_label", "")),
+                        "href": str(found.get("href", "")),
+                        "type": str(found.get("type", "")),
+                        "name": str(found.get("name", "")),
+                        "id": str(found.get("id", "")),
+                    },
+                    "url": self._url or "", "title": self._title or ""}
+
     def click(self, selector: str) -> dict:
         with self._lock:
             try:
@@ -478,7 +509,12 @@ class BrowserUseDriver:
                 return {"ok": False, "error": "the click did not answer"}
             self._note_page(info)
             return {"ok": True, "url": info["url"],
-                    "title": info.get("title", "")}
+                    "title": info.get("title", ""),
+                    "element": {
+                        "tag": str(found.get("tag", "")),
+                        "text": str(found.get("text", "")),
+                        "aria_label": str(found.get("aria_label", "")),
+                        "href": str(found.get("href", ""))}}
 
     def fill(self, selector: str, value: str,
              allow_credentials: bool = False) -> dict:
@@ -525,7 +561,12 @@ class BrowserUseDriver:
                 return {"ok": False, "error": str(e)[:500]}
             if typed.get("ok") is False:
                 return typed
-            return {"ok": True, "url": self._url or ""}
+            return {"ok": True, "url": self._url or "",
+                    "element": {
+                        "tag": str(found.get("tag", "")),
+                        "text": str(found.get("text", "")),
+                        "aria_label": str(found.get("aria_label", "")),
+                        "href": str(found.get("href", ""))}}
 
     def download(self, url: str, downloads_dir: Path) -> dict:
         with self._lock:

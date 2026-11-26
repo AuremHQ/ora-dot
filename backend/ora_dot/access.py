@@ -282,21 +282,6 @@ def is_desktop(request: Request) -> bool:
     return request_auth_kind(request) == "desktop"
 
 
-def is_local_host(request: Request) -> bool:
-    """True when the caller is this computer's desktop.
-
-    PR #16's api/__init__.py calls this at the owner, pairing and
-    media endpoints, but the function was never defined — those
-    endpoints raised AttributeError on main. This alias restores
-    exactly the check those endpoints used before #16 (is_desktop:
-    the caller proved itself with the desktop token, or is the test
-    client). If a weaker host-only check is ever intended here, that
-    is a separate decision — this alias changes no behaviour versus
-    the pre-#16 code.
-    """
-    return is_desktop(request)
-
-
 def request_device(request: Request) -> dict | None:
     """The paired device behind this request, if any."""
     return getattr(request.state, "device", None)

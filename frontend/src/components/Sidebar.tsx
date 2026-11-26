@@ -1,50 +1,96 @@
-import { SECTIONS, STATUS_TAG, type SectionId } from "../sections";
+import {
+  SECTION_GROUPS,
+  SECTIONS,
+  STATUS_TAG,
+  type SectionId,
+} from "../sections";
 
-/** Left navigation — the 14 sections in the brief's order, each with
- * its honest status tag. Approvals carries a pending-count badge so
- * a waiting approval is never missed. */
+/** Left navigation — the 14 sections in the brief's order, in 4
+ * groups. Expanded it is a 224px sidebar; collapsed it is a 60px
+ * icon rail (initial tile + hover tooltip, approvals count kept as
+ * an amber badge on the rail so a waiting approval is never missed).
+ * Below 768px the same element becomes a 260px slide-over drawer
+ * (App owns the open state + backdrop). */
 export default function Sidebar({
   section,
   onSelect,
   approvalsPending,
   ownerName,
-  onOpenProfile,
+  collapsed,
+  onToggleCollapse,
 }: {
   section: SectionId;
   onSelect: (id: SectionId) => void;
   approvalsPending: number;
   ownerName: string;
-  onOpenProfile: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
 }) {
   return (
-    <aside className="side" aria-label="Main navigation">
-      <div className="brand">ORA Dot</div>
+    <aside
+      className={`side${collapsed ? " rail" : ""}`}
+      aria-label="Main navigation"
+    >
+      <div className="brand">{collapsed ? "D" : "ORA Dot"}</div>
       <nav className="nav" aria-label="Sections">
-        {SECTIONS.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            className={section === s.id ? "active" : ""}
-            aria-current={section === s.id ? "page" : undefined}
-            onClick={() => onSelect(s.id)}
-          >
-            <span className="nav-label">{s.label}</span>
-            <span className="tags">
-              {s.id === "approvals" && approvalsPending > 0 && (
-                <span className="tag count">{approvalsPending}</span>
-              )}
-              <span className={`tag ${s.status === "live" ? "live" : s.status === "planned" ? "plan" : "build"}`}>
-                {STATUS_TAG[s.status]}
-              </span>
-            </span>
-          </button>
+        {SECTION_GROUPS.map((g) => (
+          <div key={g} className="nav-group">
+            {!collapsed && <div className="nav-group-label">{g}</div>}
+            {SECTIONS.filter((s) => s.group === g).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={section === s.id ? "active" : ""}
+                aria-current={section === s.id ? "page" : undefined}
+                title={collapsed ? s.label : undefined}
+                aria-label={s.label}
+                onClick={() => onSelect(s.id)}
+              >
+                <span className="nav-icon" aria-hidden="true">
+                  {s.label.charAt(0)}
+                </span>
+                {!collapsed && (
+                  <>
+                    <span className="nav-label">{s.label}</span>
+                    <span className="tags">
+                      {s.id === "approvals" && approvalsPending > 0 && (
+                        <span className="tag count">{approvalsPending}</span>
+                      )}
+                      <span
+                        className={`tag ${s.status === "live" ? "live" : s.status === "planned" ? "plan" : "build"}`}
+                      >
+                        {STATUS_TAG[s.status]}
+                      </span>
+                    </span>
+                  </>
+                )}
+                {collapsed &&
+                  s.id === "approvals" &&
+                  approvalsPending > 0 && (
+                    <span className="tag count rail-count">
+                      {approvalsPending}
+                    </span>
+                  )}
+              </button>
+            ))}
+          </div>
         ))}
       </nav>
       <div className="side-foot">
-        <button type="button" onClick={onOpenProfile}>
-          {ownerName || "Owner name"}
+        <button
+          type="button"
+          className="collapse-btn"
+          onClick={onToggleCollapse}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={
+            collapsed
+              ? "Expand sidebar (Ctrl+B)"
+              : "Collapse sidebar (Ctrl+B)"
+          }
+        >
+          {collapsed ? "»" : "« Collapse"}
         </button>
-        <small>Profile — LIVE</small>
+        {!collapsed && <small>{ownerName || "Owner name"}</small>}
       </div>
     </aside>
   );

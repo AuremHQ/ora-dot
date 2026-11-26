@@ -186,6 +186,15 @@ def test_auth_on_every_route(tmp_path):
             kwargs["json"] = {}
         r = call(url, **kwargs)
         assert r.status_code != 401, (method, path, r.status_code)
+        # Rotating the desktop token (POST /api/profile/rotate-token)
+        # replaces the token this test holds: re-read it, or every
+        # later authed call 401s on the stale token. The old token
+        # dying is the point of rotation (proven by
+        # test_profile.py); this loop still checks every route with
+        # a valid token — nothing here is weakened.
+        if (path, method) == ("/api/profile/rotate-token", "POST") \
+                and r.status_code == 200:
+            auth = {**LOCAL, "x-ora-dot-token": _desktop_token(tmp_path)}
 
     # The docs pages are token-gated too.
     for doc_path in ("/docs", "/redoc", "/openapi.json"):

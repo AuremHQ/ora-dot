@@ -26,14 +26,22 @@ from pathlib import Path
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
+# Dot v2 (2026-11-24): the shell is back behind the approval gate, so
+# skills may list it again — a skill that does must still pass the
+# gate, and the gate refuses anything the user did not approve.
 KNOWN_TOOLS = {
-    "shell", "read_file", "write_file", "list_dir",
+    "read_file", "write_file", "list_dir",
     # Phase 3: memory proposes, document store, notes.
     "remember", "search_documents", "save_document",
     "search_notes", "save_note",
     # Phase 4: the isolated browser worker.
     "browser_open", "browser_read", "browser_click", "browser_fill",
     "browser_download", "browser_close",
+    # Dot v2: gated shell + delete, GUI control, scheduler.
+    "shell", "delete_file",
+    "gui_move", "gui_click", "gui_double_click", "gui_scroll",
+    "gui_type", "gui_key",
+    "schedule_task",
     # Phase 2 (Media Studio): banner / image / video / audio tools.
     "media_banner", "media_image_resize", "media_video_trim",
     "media_audio_trim",
@@ -41,8 +49,11 @@ KNOWN_TOOLS = {
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 FALLBACK_SKILL = "general-assistant"
 
-# The 15-skill starter pack, in order. Order is the tie-breaker when two
-# skills match the same number of keywords.
+# The 17-skill starter pack, in order. Order is the tie-breaker when two
+# skills match the same number of keywords. casual-chat is LAST on
+# purpose: its greeting keywords ("hello", "hey") are substrings of
+# ordinary words ("they"), so any other skill that scores at all wins
+# the tie; a pure greeting scores only for casual-chat.
 STARTER_SKILLS = [
     "general-assistant",
     "code-explain",
@@ -59,6 +70,8 @@ STARTER_SKILLS = [
     "files-organize",
     "spreadsheet-analyze",
     "schedule-task",
+    "browser-agent",
+    "casual-chat",
 ]
 
 
@@ -117,8 +130,9 @@ def parse_skill(data: dict, where: str) -> Skill:
     description = _require_str(data, "description", where)
     keywords = _require_str_list(data, "keywords", where)
     tools = _require_str_list(data, "tools", where)
-    if not tools:
-        raise SkillError(f"{where}: 'tools' must not be empty")
+    # P0: casual-chat has NO tools (tools: []) — a greeting must not
+    # offer the model any tool. None / a non-list is still rejected
+    # by _require_str_list above; only an empty list is allowed here.
     unknown = sorted(set(tools) - KNOWN_TOOLS)
     if unknown:
         raise SkillError(f"{where}: unknown tool(s): {', '.join(unknown)}")

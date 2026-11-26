@@ -2,6 +2,10 @@ export interface ChatMessage {
   role: string;
   content: string;
   skill?: string;
+  // Client-side time the assistant reply arrived (for the answer
+  // meta strip). Set by App when the run finishes; never from the
+  // server.
+  received_at?: string;
   structured?: Record<string, unknown> | null;
   // The tool calls this answer actually made. A sourced answer is one
   // whose actions include a document read/search; an answer with no
@@ -96,6 +100,8 @@ export interface Health {
   ollama_available: boolean;
   ollama_url: string;
   audit_events: number;
+  // P0: read-only scheduler status for the UI indicator.
+  scheduler_enabled?: boolean;
 }
 
 export interface MemoryItem {
@@ -489,9 +495,15 @@ export const api = {
       ),
     get: (id: number) =>
       req<{ approval: Approval }>(`/api/approvals/${id}`),
-    approve: (id: number) =>
+    approve: (id: number, credentialAuthorized = false) =>
       req<ApprovalResult>(`/api/approvals/${id}/approve`, {
         method: "POST",
+        // P0: the user's explicit credential checkbox. Only ever
+        // true when the user ticked it on the card — never from the
+        // model. Defaults to false (no body field sent as true).
+        body: JSON.stringify({
+          credential_authorized: credentialAuthorized,
+        }),
       }),
     reject: (id: number) =>
       req<ApprovalResult>(`/api/approvals/${id}/reject`, {

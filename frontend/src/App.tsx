@@ -9,7 +9,6 @@ import {
   type ScheduledTask,
   type Skill,
 } from "./api/client";
-import ActivityPanel from "./components/ActivityPanel";
 import ApprovalCard from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BrowserAgentPane from "./components/BrowserAgentPane";
@@ -17,6 +16,7 @@ import CitedSourcesPane from "./components/CitedSourcesPane";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
+import Inspector from "./components/Inspector";
 import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
 import ProfilePane from "./components/ProfilePane";
@@ -31,6 +31,7 @@ import StudioPane from "./components/StudioPane";
 import VaultPane from "./components/VaultPane";
 import VoicePane from "./components/VoicePane";
 import { SECTIONS, type SectionId } from "./sections";
+import { useCompactSidebar } from "./hooks/useCompactSidebar";
 
 /** ORA Dot — chat-first layout.
  *
@@ -62,6 +63,75 @@ function downloadText(filename: string, text: string) {
   URL.revokeObjectURL(url);
 }
 
+/** Answer meta strip (compact UI): Sources · Actions · Memory ·
+ * model · time, collapsible. Every value comes from the run itself
+ * (actions it made, citations attached, client-side arrival time);
+ * Memory says "updated" only when the run actually called remember. */
+function AnswerMeta({
+  message,
+  model,
+}: {
+  message: ChatMessage;
+  model?: string;
+}) {
+  const sources =
+    sourcesFromActions(message.actions).length +
+    (message.citations?.length ?? 0);
+  const actions = message.actions?.length ?? 0;
+  const memoryTouched = (message.actions ?? []).some(
+    (a) => a.tool === "remember",
+  );
+  const time = message.received_at
+    ? new Date(message.received_at).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
+  return (
+    <details className="meta-strip">
+      <summary>
+        Sources {sources} · Actions {actions} · Memory{" "}
+        {memoryTouched ? "updated" : "untouched"} · {model ?? "…"}
+        {time ? ` · ${time}` : ""}
+      </summary>
+      <dl>
+        <div>
+          <dt>Sources</dt>
+          <dd>{sources} — from what this run actually read</dd>
+        </div>
+        <div>
+          <dt>Actions</dt>
+          <dd>{actions} tool call(s)</dd>
+        </div>
+        <div>
+          <dt>Memory</dt>
+          <dd>
+            {memoryTouched
+              ? "Updated by this answer (the remember tool ran)."
+              : "Not touched by this answer."}
+          </dd>
+        </div>
+        <div>
+          <dt>Model</dt>
+          <dd>{model ?? "…"}</dd>
+        </div>
+        {message.skill && (
+          <div>
+            <dt>Skill</dt>
+            <dd>{message.skill}</dd>
+          </div>
+        )}
+        {time && (
+          <div>
+            <dt>Time</dt>
+            <dd>{time}</dd>
+          </div>
+        )}
+      </dl>
+    </details>
+  );
+}
+
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [ownerName, setOwnerName] = useState("");
@@ -84,6 +154,28 @@ export default function App() {
   const [section, setSection] = useState<SectionId>("chat");
   const [activityOpen, setActivityOpen] = useState(true);
   const [sideOpen, setSideOpen] = useState(false);
+  // Compact UI: sidebar rail state (localStorage pref + auto-collapse
+  // below 1180px + Ctrl+B) and the dark/light theme (dark default,
+  // remembered in localStorage).
+  const { collapsed: sidebarCollapsed, toggle: toggleSidebar } =
+    useCompactSidebar();
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      return window.localStorage.getItem("ora-dot-theme") === "light"
+        ? "light"
+        : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem("ora-dot-theme", theme);
+    } catch {
+      // Storage unavailable — the theme still applies this session.
+    }
+  }, [theme]);
   const [openDocId, setOpenDocId] = useState<number | null>(null);
   const [pendingFile, setPendingFile] = useState("");
   const [chatDragging, setChatDragging] = useState(false);
@@ -188,6 +280,7 @@ export default function App() {
                 citations: s.result!.citations ?? [],
                 citations_invalid: s.result!.citations_invalid ?? [],
                 missing_evidence: s.result!.missing_evidence ?? false,
+                received_at: new Date().toISOString(),
               },
             ]);
             if (s.result.conversation_id) {
@@ -199,12 +292,14 @@ export default function App() {
               {
                 role: "assistant",
                 content: "Cancelled — this answer was stopped before it finished.",
+                received_at: new Date().toISOString(),
               },
             ]);
           } else if (s.status === "error") {
             setChat((c) => [
               ...c,
-              { role: "assistant", content: `Error: ${s.error || "chat run failed"}` },
+              { role: "assistant", content: `Error: ${s.error || "chat run failed"}`,
+                received_at: new Date().toISOString() },
             ]);
           }
           setRunning(null);
@@ -243,9 +338,9 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
-  async function handleApprove(id: number) {
+  async function handleApprove(id: number, credentialAuthorized = false) {
     try {
-      const res = await api.approvals.approve(id);
+      const res = await api.approvals.approve(id, credentialAuthorized);
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not approve.");
         return;
@@ -448,11 +543,7 @@ export default function App() {
   }
 
   function handleSelect(id: SectionId) {
-    if (id === "activity") {
-      setActivityOpen(true);
-    } else {
-      setSection(id);
-    }
+    setSection(id);
     setSideOpen(false);
   }
 
@@ -482,9 +573,7 @@ export default function App() {
     (a) => a.status === "pending" || a.status === "awaiting_second",
   );
   const headerTitle =
-    section === "profile"
-      ? "Profile"
-      : SECTIONS.find((s) => s.id === section)?.label ?? "Chat";
+    SECTIONS.find((s) => s.id === section)?.label ?? "Chat";
 
   if (setupNeeded === null) {
     return (
@@ -538,18 +627,23 @@ export default function App() {
 
   return (
     <div
-      className={`app${activityOpen ? "" : " activity-closed"}${sideOpen ? " side-open" : ""}`}
+      className={`app${sidebarCollapsed ? " nav-rail" : ""}${activityOpen ? "" : " inspector-closed"}${sideOpen ? " side-open" : ""}`}
     >
       <Sidebar
         section={section}
         onSelect={handleSelect}
         approvalsPending={approvalsPending}
         ownerName={ownerName}
-        onOpenProfile={() => {
-          setSection("profile");
-          setSideOpen(false);
-        }}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={toggleSidebar}
       />
+      {sideOpen && (
+        <div
+          className="backdrop"
+          onClick={() => setSideOpen(false)}
+          aria-hidden="true"
+        />
+      )}
       <div className="main">
         <header className="top">
           <button
@@ -560,12 +654,65 @@ export default function App() {
           >
             ☰ Menu
           </button>
+          <span className="topbar-brand">ORA Dot</span>
           <h1>{headerTitle}</h1>
           <div className="header-actions">
+            <select
+              className="skill-select"
+              value={skillId}
+              onChange={(e) => setSkillId(e.target.value)}
+              aria-label="Skill"
+            >
+              <option value="">Auto — Dot picks the skill</option>
+              {skills.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.name} — {s.description}
+                </option>
+              ))}
+            </select>
             <span className="model">
               <span className="pill-local">Local</span>
               {health ? `model ${health.model}` : "model …"}
             </span>
+            <span className="model sched">
+              {health
+                ? `Scheduler: ${health.scheduler_enabled === false ? "OFF" : "ON"}`
+                : "Scheduler: …"}
+            </span>
+            <button
+              type="button"
+              className="icon-btn approvals-btn"
+              onClick={() => setSection("approvals")}
+              aria-label={
+                approvalsPending > 0
+                  ? `Approvals, ${approvalsPending} waiting`
+                  : "Approvals"
+              }
+            >
+              Approvals
+              {approvalsPending > 0 && (
+                <span className="tag count">{approvalsPending}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() =>
+                setTheme((t) => (t === "dark" ? "light" : "dark"))
+              }
+              aria-label={
+                theme === "dark"
+                  ? "Switch to light theme"
+                  : "Switch to dark theme"
+              }
+              title={
+                theme === "dark"
+                  ? "Switch to light theme"
+                  : "Switch to dark theme"
+              }
+            >
+              {theme === "dark" ? "☀" : "☾"}
+            </button>
             <button
               type="button"
               className="icon-btn"
@@ -645,6 +792,10 @@ export default function App() {
                           setOpenDocId(id);
                           setSection("documents");
                         }}
+                      />
+                      <AnswerMeta
+                        message={m}
+                        model={health?.model}
                       />
                       {m.citations && m.citations.length > 0 && (
                         <div className="sources">
@@ -753,19 +904,6 @@ export default function App() {
                     </button>
                   </span>
                 )}
-                <select
-                  className="skill-select"
-                  value={skillId}
-                  onChange={(e) => setSkillId(e.target.value)}
-                  aria-label="Skill"
-                >
-                  <option value="">Auto — Dot picks the skill</option>
-                  {skills.map((s) => (
-                    <option key={s.name} value={s.name}>
-                      {s.name} — {s.description}
-                    </option>
-                  ))}
-                </select>
                 <div className="input-row">
                   <button
                     type="button"
@@ -910,7 +1048,7 @@ export default function App() {
         ) : null}
 
         {firstWaiting && section === "chat" && (
-          <div style={{ padding: "0 28px 18px" }}>
+          <div className="approval-dock">
             <ApprovalCard
               approval={firstWaiting}
               onApprove={() => handleApprove(firstWaiting.id)}
@@ -921,7 +1059,7 @@ export default function App() {
         )}
       </div>
       {activityOpen && (
-        <ActivityPanel
+        <Inspector
           audit={audit}
           approvalsPending={approvalsPending}
           onClose={() => setActivityOpen(false)}
