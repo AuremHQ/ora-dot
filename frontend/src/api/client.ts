@@ -2,6 +2,10 @@ export interface ChatMessage {
   role: string;
   content: string;
   skill?: string;
+  // Client-side time the assistant reply arrived (for the answer
+  // meta strip). Set by App when the run finishes; never from the
+  // server.
+  received_at?: string;
   structured?: Record<string, unknown> | null;
   // The tool calls this answer actually made. A sourced answer is one
   // whose actions include a document read/search; an answer with no
@@ -96,6 +100,8 @@ export interface Health {
   ollama_available: boolean;
   ollama_url: string;
   audit_events: number;
+  // P0: read-only scheduler status for the UI indicator.
+  scheduler_enabled?: boolean;
 }
 
 export interface MemoryItem {
@@ -133,6 +139,7 @@ export interface NoteRow {
   created_at: string;
   updated_at: string;
 }
+
 
 // A saved login as the API returns it: masked only. There is no
 // password field on purpose — the server never sends one.
@@ -394,21 +401,6 @@ export const api = {
         method: "DELETE",
       }),
   },
-  // Password Vault: saved logins, local only, masked only. Delete is
-  // a live delete (v2 rule 4), so it carries both confirmations.
-  vault: {
-    list: () => req<{ logins: VaultLogin[] }>("/api/vault"),
-    create: (site: string, username: string, password: string) =>
-      req<{ ok: boolean; login?: VaultLogin; error?: string }>("/api/vault", {
-        method: "POST",
-        body: JSON.stringify({ site, username, password }),
-      }),
-    remove: (id: number, confirm: boolean, confirm_again: boolean) =>
-      req<{ ok: boolean; error?: string }>(`/api/vault/${id}`, {
-        method: "DELETE",
-        body: JSON.stringify({ confirm, confirm_again }),
-      }),
-  },
   setup: {
     status: () => req<SetupStatus>("/api/setup/status"),
     createOwner: (name: string, default_model: string) =>
@@ -478,9 +470,15 @@ export const api = {
       ),
     get: (id: number) =>
       req<{ approval: Approval }>(`/api/approvals/${id}`),
-    approve: (id: number) =>
+    approve: (id: number, credentialAuthorized = false) =>
       req<ApprovalResult>(`/api/approvals/${id}/approve`, {
         method: "POST",
+        // P0: the user's explicit credential checkbox. Only ever
+        // true when the user ticked it on the card — never from the
+        // model. Defaults to false (no body field sent as true).
+        body: JSON.stringify({
+          credential_authorized: credentialAuthorized,
+        }),
       }),
     reject: (id: number) =>
       req<ApprovalResult>(`/api/approvals/${id}/reject`, {
@@ -539,5 +537,20 @@ export const api = {
         "/api/extension/action",
         { method: "POST", body: JSON.stringify({ tool, args }) },
       ),
+  },
+  // Password Vault: saved logins, local only, masked only. Delete is
+  // a live delete (v2 rule 4), so it carries both confirmations.
+  vault: {
+    list: () => req<{ logins: VaultLogin[] }>("/api/vault"),
+    create: (site: string, username: string, password: string) =>
+      req<{ ok: boolean; login?: VaultLogin; error?: string }>("/api/vault", {
+        method: "POST",
+        body: JSON.stringify({ site, username, password }),
+      }),
+    remove: (id: number, confirm: boolean, confirm_again: boolean) =>
+      req<{ ok: boolean; error?: string }>(`/api/vault/${id}`, {
+        method: "DELETE",
+        body: JSON.stringify({ confirm, confirm_again }),
+      }),
   },
 };

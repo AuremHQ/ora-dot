@@ -15,6 +15,14 @@
 - citations (v4): verified claim-level citations saved per run, so the
   UI can open the excerpt after a restart (the run registry is
   in-memory and does not survive one).
+- drop_inbox_config / drop_inbox_items (v9): Drop Inbox pilot — the one
+  user-chosen read-only folder and its queue bookkeeping (filename, size,
+  content hash, noticed time, state). No file contents, no draft text.
+- voice_settings (v10): the Voice pane's three separate settings
+  (ASR language / reply language / voice) — one row, id = 1.
+- vault_logins (v11): Password Vault saved logins. password_enc holds
+  the Fernet ciphertext of the password, never the password itself —
+  the key lives in <data_dir>/vault.key (0600), never in the DB.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -24,7 +32,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 11
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -139,6 +147,14 @@ CREATE INDEX IF NOT EXISTS idx_citations_run ON citations(run_id, id);
 -- undo_data_json is the snapshot taken before execution (previous file
 -- content, or "did not exist") — only file/document/note writes have
 -- one, and only inside the 60-second undo window.
+-- v8 (P0 reliability): an approval now records the ACTUAL outcome
+-- of its execution, so a failed execution is never replayed as a
+-- success. result_ok is 1 only when the executor returned ok; 
+-- result_json is the stored result dict (small, no secrets — a
+-- credential fill stores the selector only, never the value).
+-- credential_authorized is 1 only when the user explicitly ticked
+-- the credential checkbox on the approval card; the model setting
+-- allow_credentials=true never authorises a credential on its own.
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -154,6 +170,9 @@ CREATE TABLE IF NOT EXISTS approvals (
     run_id TEXT,
     conversation_id TEXT,
     undo_data_json TEXT,
+    result_ok INTEGER NOT NULL DEFAULT 0,
+    result_json TEXT,
+    credential_authorized INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     decided_at TEXT,
     executed_at TEXT,
@@ -202,22 +221,6 @@ CREATE TABLE IF NOT EXISTS browser_agent_runs (
 
 CREATE INDEX IF NOT EXISTS idx_browser_runs_status ON browser_agent_runs(status, id);
 
--- v7 (Vault pane, Lane A): saved logins. password_enc holds the
--- Fernet ciphertext of the password, never the password itself —
--- the key lives in <data_dir>/vault.key (0600), never in the DB.
--- Nothing the app returns ever contains password_enc: list/create/
--- delete responses carry password_masked ("••••••••") only.
-CREATE TABLE IF NOT EXISTS vault_logins (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    site TEXT NOT NULL,
-    username TEXT NOT NULL,
-    password_enc TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
-
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);
@@ -240,16 +243,91 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        # P0: a writer that briefly holds the lock (e.g. the scheduler
+        # loop) must not fail a reader at once — wait up to 5 s.
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init(self) -> None:
         with _lock, self._connect() as conn:
             conn.executescript(_SCHEMA)
+            applied = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT version FROM schema_migrations")
+            }
+            for version, migrate in MIGRATIONS:
+                if version not in applied:
+                    migrate(conn)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO schema_migrations "
+                        "(version) VALUES (?)",
+                        (version,),
+                    )
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
                 (SCHEMA_VERSION,),
             )
             conn.commit()
+
+    @staticmethod
+    def _migrate_v8(conn: sqlite3.Connection) -> None:
+        """Idempotent v8 migration: add the approvals outcome columns
+        to EXISTING user databases. CREATE TABLE IF NOT EXISTS only
+        helps fresh databases — without this step a column-add would
+        silently never reach a database created by an older version.
+        This is the first entry of the ordered MIGRATIONS list below:
+        check each column with PRAGMA table_info, add only the
+        missing one. Safe to run on every open, on v6/v7/v8 databases
+        alike.
+        v7 is skipped on purpose: PRs #17/#18/#22 each already use v7
+        for different tables, so P0 targets v8 to avoid colliding.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(approvals)")}
+        for column, ddl in (
+            ("result_ok", "INTEGER NOT NULL DEFAULT 0"),
+            ("result_json", "TEXT"),
+            ("credential_authorized", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in existing:
+                conn.execute(
+                    f"ALTER TABLE approvals ADD COLUMN {column} {ddl}")
+
+    @staticmethod
+    def _migrate_v9(conn: sqlite3.Connection) -> None:
+        """Idempotent v9 migration: Drop Inbox pilot tables (PR #17).
+
+        Renumbered from the branch's v7 — P0 already took v8, and v7
+        was claimed three ways (#17/#18/#22). Queue bookkeeping ONLY:
+        filename, size, content hash (the item's version), noticed
+        time, state. No file contents, no draft text, no instruction
+        text ever lands here. Drafts live in memory only; exports go
+        to <data_dir>/exports/. CREATE TABLE / CREATE INDEX IF NOT
+        EXISTS, so running it twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS drop_inbox_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    folder TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drop_inbox_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new',
+    noticed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drop_inbox_state ON drop_inbox_items(state, id);
+CREATE INDEX IF NOT EXISTS idx_drop_inbox_version ON drop_inbox_items(filename, sha256);
+""")
 
     def execute(self, sql: str, params=()):
         with _lock, self._connect() as conn:
@@ -264,6 +342,75 @@ class Database:
     def query_one(self, sql: str, params=()):
         rows = self.query(sql, params)
         return rows[0] if rows else None
+
+
+    @staticmethod
+    def _migrate_v10(conn: sqlite3.Connection) -> None:
+        """Idempotent v10 migration: Voice pane settings table (PR #18).
+
+        Renumbered from the branch's v7 — P0 already took v8 and #17
+        took v9. One row (id = 1) holding the three separate settings:
+        asr_language (DEFAULT 'en-IN'), reply_language (DEFAULT 'en'),
+        voice (DEFAULT ''). CREATE TABLE IF NOT EXISTS, so running it
+        twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS voice_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    asr_language TEXT NOT NULL DEFAULT 'en-IN',
+    reply_language TEXT NOT NULL DEFAULT 'en',
+    voice TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+""")
+
+    @staticmethod
+    def _migrate_v11(conn: sqlite3.Connection) -> None:
+        """Idempotent v11 migration: Password Vault logins table (PR #22).
+
+        Renumbered from the branch's v7 — P0 already took v8, #17 took
+        v9 and #18 took v10. password_enc holds the Fernet ciphertext
+        of the password, never the password itself; the key lives in
+        <data_dir>/vault.key (0600), never in the DB. CREATE TABLE /
+        CREATE INDEX IF NOT EXISTS, so running it twice (or on a fresh
+        database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS vault_logins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site TEXT NOT NULL,
+    username TEXT NOT NULL,
+    password_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
+""")
+
+
+# Ordered, idempotent schema migrations. Each entry is
+# (version, function) where function(conn) upgrades a database to
+# that version and is safe to run more than once — it checks before
+# it alters (see _migrate_v8). Database._init() applies every
+# migration whose version is not yet recorded in schema_migrations,
+# in version order, and records each one it applies.
+#
+# Rules for adding one (P1 pre-step, 2026-11-25):
+# - Append at the end with the NEXT version number — never renumber
+#   an existing entry, and never reuse a version. v7 was claimed by
+#   three PRs at once (#17/#18/#22), so P0 skipped to v8; the next
+#   migrations take v9, v10, v11 in merge order (#17→v9, #18→v10,
+#   #22→v11). SCHEMA_VERSION must stay equal to the highest version
+#   in this list.
+# - A table that CREATE TABLE IF NOT EXISTS already creates on every
+#   init (like #21's version-neutral `preferences`) needs no entry.
+MIGRATIONS = [
+    (8, Database._migrate_v8),
+    (9, Database._migrate_v9),
+    (10, Database._migrate_v10),
+    (11, Database._migrate_v11),
+]
 
 
 def row_to_dict(row: sqlite3.Row) -> dict:

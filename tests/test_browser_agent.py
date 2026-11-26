@@ -123,33 +123,36 @@ def _install_fake(monkeypatch):
     return fake
 
 
-def _approve(db, settings, approval_id):
+def _approve(db, settings, approval_id, credential_authorized=False):
     """Approve exactly like the /api/approvals endpoint does: the
-    executor runs the approved tool call with the gate satisfied."""
+    executor runs the approved tool call with the gate satisfied.
+    P0: credential_authorized is the user's checkbox on the card —
+    the test passes True when the user approves the login step
+    (that approval IS the credential authorisation), False otherwise.
+    """
     def executor(tool, args):
         from ora_dot import tools
         return tools.run_tool(db, settings, tool, args, actor="user",
                               gate=gates.Gate(origin="approved"))
-    return gates.approve(db, settings, approval_id, executor=executor)
+    return gates.approve(db, settings, approval_id, executor=executor,
+                         credential_authorized=credential_authorized)
 
 
 # --- Schema ----------------------------------------------------------------
 
-def test_schema_version_7_has_browser_agent_runs_and_vault(tmp_path):
+def test_schema_version_8_has_browser_agent_runs(tmp_path):
+    # P0 behaviour change (was version 6): the schema is v8 — v7 is
+    # taken three ways by PRs #17/#18/#22, and v8 adds the approvals
+    # outcome columns (result_ok / result_json / credential_authorized).
     db, settings = _setup(tmp_path)
     assert db.query_one(
-        "SELECT version FROM schema_migrations")["version"] == 7
+        "SELECT version FROM schema_migrations")["version"] == 8
     cols = [r["name"] for r in db.query(
         "PRAGMA table_info(browser_agent_runs)")]
     for col in ("task", "status", "driver", "pending_approval_id",
                 "steps_json", "summary_json", "conversation_id",
                 "created_at", "finished_at"):
         assert col in cols
-    # v7 (Vault pane, Lane A): saved logins, ciphertext only.
-    vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
-    for col in ("site", "username", "password_enc",
-                "created_at", "updated_at"):
-        assert col in vcols
 
 
 def test_create_get_list_runs(tmp_path):
@@ -221,7 +224,11 @@ def test_sensitive_step_pauses_for_approval_then_resumes(
     # The user types the password at the approval card (in memory only).
     browser_agent.set_run_secret(run["id"], "password", SECRET)
     fake.secrets["password"] = SECRET
-    approved = _approve(db, settings, approval_id)
+    # P0: approving this login step IS the credential authorisation —
+    # the user ticked the checkbox on the card, so credential_authorized
+    # is True. The model's own allow_credentials=true no longer
+    # authorises anything on its own.
+    approved = _approve(db, settings, approval_id, credential_authorized=True)
     assert approved["ok"] is True
     assert approved["result"]["ok"] is True
     fills = [c for c in fake.calls if c[0] == "fill"]
@@ -359,3 +366,20 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["downloads"] == ["INV-2047.pdf"]
     assert summary["confirmation"] == "PD-58213"
     assert summary["seconds"] >= 0
+
+
+def test_schema_version_11_has_vault_logins(tmp_path):
+    # v11 (Vault pane, Lane A, PR #22): saved logins, ciphertext only.
+    # Renumbered from the branch's v7 — P0 took v8, #17 took v9,
+    # #18 took v10. The table lives in _migrate_v11, not _SCHEMA.
+    db, settings = _setup(tmp_path)
+    assert db.query_one(
+        "SELECT version FROM schema_migrations ORDER BY version DESC"
+    )["version"] == 11
+    vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
+    for col in ("site", "username", "password_enc",
+                "created_at", "updated_at"):
+        assert col in vcols
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='index' AND "
+        "name='idx_vault_site'") is not None
