@@ -1270,9 +1270,12 @@ def uninstall_plugin_endpoint(name: str, body: PluginUninstallRequest,
 # no route ever returns a password or its ciphertext — list/create/
 # delete carry password_masked ("••••••••") and nothing else. The
 # password is encrypted at rest (vault.py); the audit event carries
-# the site only. Delete is a live delete under Permission Model v2
-# rule 4, so it needs TWO confirmations in one request (confirm and
-# confirm_again) — one confirm is refused, and the login stays.
+# the site only. Local-only is ENFORCED per route with _local_only
+# (same helper as Media/Plugins): a paired phone with a valid device
+# token gets 403, never the vault. Delete is a live delete under
+# Permission Model v2 rule 4, so it needs TWO confirmations in one
+# request (confirm and confirm_again) — one confirm is refused, and
+# the login stays.
 
 vault_router = APIRouter()
 
@@ -1290,11 +1293,17 @@ class VaultDelete(BaseModel):
 
 @vault_router.get("/api/vault")
 def list_vault(request: Request):
+    denied = _local_only(request, "Password Vault")
+    if denied is not None:
+        return denied
     return {"logins": vault.list_logins(_db(request))}
 
 
 @vault_router.post("/api/vault")
 def create_vault_login(body: VaultCreate, request: Request):
+    denied = _local_only(request, "Password Vault")
+    if denied is not None:
+        return denied
     db = _db(request)
     result = vault.create_login(
         db, _settings(request).data_dir,
@@ -1310,6 +1319,9 @@ def create_vault_login(body: VaultCreate, request: Request):
 @vault_router.delete("/api/vault/{login_id}")
 def delete_vault_login(login_id: int, body: VaultDelete | None = None,
                        request: Request = None):
+    denied = _local_only(request, "Password Vault")
+    if denied is not None:
+        return denied
     db = _db(request)
     target = vault.get_login(db, login_id)
     if target is None:
