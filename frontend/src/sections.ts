@@ -70,12 +70,12 @@ export const SECTIONS: Section[] = [
     group: "WORK",
   },
   // STUDIO
-  { id: "studio", label: "Media Studio", status: "planned", group: "STUDIO" },
+  { id: "studio", label: "Media Studio", status: "live", group: "STUDIO" },
   { id: "voice", label: "Voice", status: "planned", group: "STUDIO" },
   {
     id: "skills",
     label: "Skills & Plugins",
-    status: "planned",
+    status: "live",
     group: "STUDIO",
   },
   // SYSTEM
