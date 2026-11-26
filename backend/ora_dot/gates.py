@@ -63,6 +63,11 @@ MUTATING_TOOLS = {
     "browser_click", "browser_fill", "browser_download", "browser_close",
     "gui_move", "gui_click", "gui_double_click", "gui_scroll",
     "gui_type", "gui_key",
+    # Phase 2 (Media Studio): creating a banner / resized image / trimmed
+    # clip writes a file, so a chat/extension call goes through the
+    # approval gate like any other change — never silent.
+    "media_banner", "media_image_resize", "media_video_trim",
+    "media_audio_trim",
 }
 
 DELETE_TOOLS = {"delete_file"}
@@ -287,6 +292,28 @@ def describe_tool_call(tool: str, args: dict) -> tuple[str, str, list, str]:
         return (f"Press keys: {args.get('keys', '')}",
                 "You asked Dot to press these keys.",
                 [], "change")
+    if tool == "media_banner":
+        return (f"Create a {args.get('preset', 'youtube')} banner "
+                f"'{args.get('title', '')}'",
+                "You asked Dot to make this banner on this PC.",
+                [], "change")
+    if tool == "media_image_resize":
+        return (f"Resize image {args.get('path', '')} to "
+                f"{args.get('width')}x{args.get('height')}",
+                "You asked Dot to resize this photo on this PC.",
+                [_file_entry(str(args.get('path', '')))], "change")
+    if tool == "media_video_trim":
+        return (f"Trim video {args.get('path', '')} — keep "
+                f"{args.get('duration_seconds')}s from "
+                f"{args.get('start_seconds')}s",
+                "You asked Dot to trim this video on this PC.",
+                [_file_entry(str(args.get('path', '')))], "change")
+    if tool == "media_audio_trim":
+        return (f"Trim audio {args.get('path', '')} — keep "
+                f"{args.get('duration_seconds')}s from "
+                f"{args.get('start_seconds')}s",
+                "You asked Dot to trim this audio on this PC.",
+                [_file_entry(str(args.get('path', '')))], "change")
     return (f"Run {tool}", "You asked Dot to do this.", [], "change")
 
 
