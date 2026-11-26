@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { formatBytes, type Approval } from "../api/client";
 
-/** The real approval card — Permission Model v2 (2026-11-24).
+/** The real approval card — Permission Model v2 (2026-11-24),
+ * restyled to the compact design system (Nov 2026): 3px amber left
+ * bar (red for a delete), bold action line, collapsible Details.
  *
  * pending → Approve runs a change at once and opens a 60-second Undo
  * window (when the action can be undone). A delete needs TWO separate
@@ -9,7 +11,14 @@ import { formatBytes, type Approval } from "../api/client";
  * executes it. The card always names the EXACT action and the EXACT
  * files — never a vague "Dot wants to make changes". Deletes show
  * file names, count, and total size. `remaining` (seconds left in the
- * Undo window) is counted down by App, from the server's undo_until. */
+ * Undo window) is counted down by App, from the server's undo_until.
+ *
+ * DOM facts: the API folds the browser-observed element (visible
+ * text / aria-label / tag) and page origin into `approval.what`
+ * (see gates.describe_tool_call) — there is no separate `dom`
+ * field on the approval, so Details shows what the API actually
+ * sends (tool, source, raw selector). The raw selector stays inside
+ * Details only, never as the headline. */
 
 export type ApprovalStatus = Approval["status"];
 
@@ -41,9 +50,12 @@ export default function ApprovalCard({
     approval.tool === "browser_download";
   const selector =
     typeof approval.args?.selector === "string" ? approval.args.selector : "";
+  // The server labels an unobserved element in `what` itself.
+  const selectorUnverified = approval.what.includes("not observed");
+  const tone = approval.kind === "delete" ? " approval-delete" : "";
   if (approval.status === "rejected") {
     return (
-      <article className="approval" aria-label="Approval">
+      <article className={`approval${tone}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Rejected — nothing was saved.
         </p>
@@ -52,7 +64,7 @@ export default function ApprovalCard({
   }
   if (approval.status === "undone") {
     return (
-      <article className="approval" aria-label="Approval">
+      <article className={`approval${tone}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Undone — the action was stopped before it was final.
         </p>
@@ -61,7 +73,7 @@ export default function ApprovalCard({
   }
   if (approval.status === "expired") {
     return (
-      <article className="approval" aria-label="Approval">
+      <article className={`approval${tone}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Undo time is over — the action is final.
         </p>
@@ -71,9 +83,9 @@ export default function ApprovalCard({
   if (approval.status === "executed") {
     if (approval.undoable && (approval.remaining ?? 0) > 0) {
       return (
-        <article className="approval" aria-label="Approval">
+        <article className={`approval${tone}`} aria-label="Approval">
           <h4>Approved</h4>
-          <p>{approval.what}</p>
+          <p className="approval-action">{approval.what}</p>
           <div className="actions">
             <button type="button" className="btn" onClick={onUndo}>
               Undo
@@ -89,9 +101,9 @@ export default function ApprovalCard({
       );
     }
     return (
-      <article className="approval" aria-label="Approval">
+      <article className={`approval${tone}`} aria-label="Approval">
         <h4>Approved — done</h4>
-        <p>{approval.what}</p>
+        <p className="approval-action">{approval.what}</p>
         <p className="note">
           {approval.undoable
             ? "Undo time is over — the action is final."
@@ -102,11 +114,12 @@ export default function ApprovalCard({
   }
   if (approval.status === "awaiting_second") {
     return (
-      <article className="approval" aria-label="Approval">
-        <h4>Ek aur baar confirm karo — delete</h4>
-        <p>
-          <strong>Kya:</strong> {approval.what}
-        </p>
+      <article className={`approval${tone}`} aria-label="Approval">
+        <div className="approval-head">
+          <h4>Ek aur baar confirm karo — delete</h4>
+          <span className="tag undo-tag">Cannot be undone</span>
+        </div>
+        <p className="approval-action">{approval.what}</p>
         <p>
           <strong>Kyun:</strong> {approval.why}
         </p>
@@ -116,47 +129,76 @@ export default function ApprovalCard({
           hoga.
         </p>
         <div className="actions">
-          <button type="button" className="btn danger" onClick={() => onApprove(false)}>
+          <button
+            type="button"
+            className="btn danger"
+            onClick={() => onApprove(false)}
+          >
             Pakka delete kar do (2 of 2)
           </button>
           <button type="button" className="btn" onClick={onReject}>
-            Reject
+            Cancel
           </button>
         </div>
       </article>
     );
   }
   return (
-    <article className="approval" aria-label="Approval">
-      <h4>Dot ko approval chahiye</h4>
-      <p>
-        <strong>Kya:</strong> {approval.what}
-      </p>
+    <article className={`approval${tone}`} aria-label="Approval">
+      <div className="approval-head">
+        <h4>Dot ko approval chahiye</h4>
+        <span className="tag undo-tag">
+          {approval.kind === "delete"
+            ? "Cannot be undone"
+            : "60s Undo available"}
+        </span>
+      </div>
+      <p className="approval-action">{approval.what}</p>
       <p>
         <strong>Kyun:</strong> {approval.why}
       </p>
       <FileList approval={approval} />
-      {isBrowserTool && selector && (
-        <details style={{ fontSize: 13, margin: "6px 0" }}>
-          <summary>Details (technical)</summary>
-          <p style={{ margin: "4px 0" }}>
-            Selector: <code>{selector}</code>
-          </p>
+      {isBrowserTool && (
+        <details className="approval-details">
+          <summary>Details</summary>
+          <dl>
+            <div>
+              <dt>Tool</dt>
+              <dd>{approval.tool}</dd>
+            </div>
+            <div>
+              <dt>Source</dt>
+              <dd>{approval.source}</dd>
+            </div>
+            {selector && (
+              <div>
+                <dt>Selector</dt>
+                <dd>
+                  <code>{selector}</code>
+                </dd>
+              </div>
+            )}
+          </dl>
+          {selectorUnverified ? (
+            <p className="note">
+              Selector unverified — the browser did not observe this
+              element, so the selector above is the only identifier.
+            </p>
+          ) : (
+            <p className="note">
+              The action line names the element Dot observed (its visible
+              text, aria-label, or tag) and the page it is on. The raw
+              selector is only shown here, never as the headline.
+            </p>
+          )}
         </details>
       )}
       {approval.tool === "browser_fill" && (
-        <label
-          style={{
-            display: "block",
-            fontSize: 14,
-            margin: "8px 0",
-          }}
-        >
+        <label className="cred-check">
           <input
             type="checkbox"
             checked={allowCreds}
             onChange={(e) => setAllowCreds(e.target.checked)}
-            style={{ marginRight: 6 }}
           />
           Allow using my login for this step (password / one-time code).
           Unchecked: the fill runs without credentials and a login
@@ -164,13 +206,17 @@ export default function ApprovalCard({
         </label>
       )}
       <div className="actions">
-        <button type="button" className="btn primary" onClick={() => onApprove(allowCreds)}>
+        <button
+          type="button"
+          className="btn primary"
+          onClick={() => onApprove(allowCreds)}
+        >
           {approval.kind === "delete"
             ? "Confirm delete (1 of 2)"
             : "Approve"}
         </button>
         <button type="button" className="btn" onClick={onReject}>
-          Reject
+          Cancel
         </button>
       </div>
       <p className="note">

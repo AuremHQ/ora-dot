@@ -2,6 +2,10 @@ export interface ChatMessage {
   role: string;
   content: string;
   skill?: string;
+  // Client-side time the assistant reply arrived (for the answer
+  // meta strip). Set by App when the run finishes; never from the
+  // server.
+  received_at?: string;
   structured?: Record<string, unknown> | null;
   // The tool calls this answer actually made. A sourced answer is one
   // whose actions include a document read/search; an answer with no

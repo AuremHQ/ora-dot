@@ -1,0 +1,79 @@
+/* ORA Dot — Compact UI design tokens (approved design system, Nov 2026).
+ *
+ * 60:30:10 colour split. Dark is the default; light is opt-in via
+ * data-theme="light" on <html> (toggled from the top bar, remembered
+ * in localStorage). Fonts are system stacks under the Inter /
+ * JetBrains Mono names so the app works offline with no webfont
+ * download. Buttons come in 28 / 32 / 36px heights; radii 7 / 10 /
+ * 999px. Legacy names (--bg, --surface, --ink, --line, --accent ...)
+ * alias the compact tokens so existing panes keep working. */
+
+:root {
+  color-scheme: dark;
+  /* Canvas / surface / card (60 / 30 / 10 split). */
+  --canvas: #0b0d11;
+  --surface: #13161d;
+  --card: #181c25;
+  --side-bg: #0d1015;
+  --side-text: #c9d0da;
+  --side-active: #1f2632;
+  --user-bubble: #1c2536;
+  /* Ink / muted / lines. */
+  --ink: #e6e9ef;
+  --muted: #9aa3af;
+  --line: #262c38;
+  /* Accent (the 10). */
+  --accent: #4f8cff;
+  --accent-soft: #16233d;
+  /* Semantic. */
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --warn-soft: #2a2113;
+  --danger: #ef4444;
+  --danger-soft: #2a1518;
+  --running: #38bdf8;
+  /* Type. */
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  /* Layout. */
+  --topbar-h: 44px;
+  --sidebar-w: 224px;
+  --rail-w: 60px;
+  --drawer-w: 260px;
+  --inspector-w: 280px;
+  /* Buttons / radii. */
+  --btn-h-sm: 28px;
+  --btn-h: 32px;
+  --btn-h-lg: 36px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-pill: 999px;
+  --scrollbar: #2c3442;
+
+  /* Legacy aliases (pre-compact-UI names used across styles.css). */
+  --bg: var(--canvas);
+  --side: var(--side-bg);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #f8fafc;
+  --surface: #ffffff;
+  --card: #ffffff;
+  --side-bg: #ffffff;
+  --side-text: #475569;
+  --side-active: #eef2f7;
+  --user-bubble: #e8ecf2;
+  --ink: #111827;
+  --muted: #5b6472;
+  --line: #e3e7ed;
+  --accent: #2563eb;
+  --accent-soft: #e6f4f2;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --warn-soft: #fff7e6;
+  --danger: #ef4444;
+  --danger-soft: #fee2e2;
+  --running: #38bdf8;
+  --scrollbar: #cbd2dc;
+}
