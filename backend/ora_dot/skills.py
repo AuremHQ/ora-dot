@@ -49,8 +49,11 @@ KNOWN_TOOLS = {
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 FALLBACK_SKILL = "general-assistant"
 
-# The 16-skill starter pack, in order. Order is the tie-breaker when two
-# skills match the same number of keywords.
+# The 17-skill starter pack, in order. Order is the tie-breaker when two
+# skills match the same number of keywords. casual-chat is LAST on
+# purpose: its greeting keywords ("hello", "hey") are substrings of
+# ordinary words ("they"), so any other skill that scores at all wins
+# the tie; a pure greeting scores only for casual-chat.
 STARTER_SKILLS = [
     "general-assistant",
     "code-explain",
@@ -68,6 +71,7 @@ STARTER_SKILLS = [
     "spreadsheet-analyze",
     "schedule-task",
     "browser-agent",
+    "casual-chat",
 ]
 
 
@@ -126,8 +130,9 @@ def parse_skill(data: dict, where: str) -> Skill:
     description = _require_str(data, "description", where)
     keywords = _require_str_list(data, "keywords", where)
     tools = _require_str_list(data, "tools", where)
-    if not tools:
-        raise SkillError(f"{where}: 'tools' must not be empty")
+    # P0: casual-chat has NO tools (tools: []) — a greeting must not
+    # offer the model any tool. None / a non-list is still rejected
+    # by _require_str_list above; only an empty list is allowed here.
     unknown = sorted(set(tools) - KNOWN_TOOLS)
     if unknown:
         raise SkillError(f"{where}: unknown tool(s): {', '.join(unknown)}")

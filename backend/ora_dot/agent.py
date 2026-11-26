@@ -170,6 +170,13 @@ async def run_chat_async(
     skill = skills.match_skill(message, registry, explicit=skill_name)
     skill_tools = [s for s in tools.TOOL_SCHEMAS
                    if s["function"]["name"] in skill.tools]
+    # P0: document/RAG mode is ON only when a document skill is
+    # active, the user explicitly scoped documents in their words,
+    # or (decided after the loop, below) a document search returned
+    # passages. Every other turn is general mode: no citation
+    # instruction, no document list — just a one-line hint.
+    doc_scoped = "document" in (message or "").lower()
+    rag_mode = skill.name in citations.DOCUMENT_SKILLS or doc_scoped
     system_prompt = (
         SYSTEM_PROMPT
         + f"\n\nSkill: {skill.name} — {skill.description}\n"
@@ -177,15 +184,16 @@ async def run_chat_async(
         + "\n\n"
         + skills.structured_instruction(skill)
         + "\n\n"
-        + CITATION_INSTRUCTION
+        + (CITATION_INSTRUCTION if rag_mode else
+           "Use search_documents only if the user asks about their "
+           "saved documents.")
     )
     # Phase 3 context — what the app knows, from the local stores.
     # Only APPROVED memory is ever shown to the model; proposed items
     # are invisible until the user approves them.
-    # P2: the documents list goes to EVERY skill, not only the
-    # document ones — the routing gap behind the search-miss bug was
-    # that general-assistant never saw the exact titles, so it could
-    # not even know which documents to search.
+    # P0: the documents list goes ONLY to document/RAG mode. It used
+    # to go to EVERY skill, which made every casual greeting look like
+    # a document turn (and fed the "No sources" flag on plain chat).
     context_parts: list[str] = []
     mem = memory.approved_context(db)
     if mem:
@@ -193,15 +201,16 @@ async def run_chat_async(
             "What you know about the user (approved memory — the user "
             "asked you to remember these):\n" + mem
         )
-    docs = documents.list_documents(db)[:30]
-    if docs:
-        lines = "\n".join(
-            f"- [{d['id']}] {d['title']} ({d['path']})" for d in docs
-        )
-        context_parts.append(
-            "Documents in the store — use search_documents to find "
-            "one, read_file to read it:\n" + lines
-        )
+    if rag_mode:
+        docs = documents.list_documents(db)[:30]
+        if docs:
+            lines = "\n".join(
+                f"- [{d['id']}] {d['title']} ({d['path']})" for d in docs
+            )
+            context_parts.append(
+                "Documents in the store — use search_documents to find "
+                "one, read_file to read it:\n" + lines
+            )
     if skill.name in ("notes-organize", "workspace-plan"):
         note_rows = notes.list_notes(db)[:30]
         if note_rows:
@@ -313,8 +322,13 @@ async def run_chat_async(
     # can open the excerpt after a restart; invalid IDs are reported
     # in the result and never attached.
     checked = citations.verify_citations(db, reply, allowed_passages)
+    # P0: RAG mode can also start mid-turn — a document search that
+    # returned passages makes this a RAG turn even when the skill is
+    # general. The flag, not the skill name alone, decides the
+    # missing-evidence note.
+    rag_mode = rag_mode or bool(allowed_passages)
     missing_evidence = citations.is_missing_evidence(
-        reply, skill.name, allowed_passages)
+        reply, skill.name, allowed_passages, rag_mode=rag_mode)
     if run is not None and checked["citations"]:
         citations.save_citations(db, run.id, cid, checked["citations"])
     structured = skills.parse_structured(reply, skill)

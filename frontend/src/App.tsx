@@ -242,9 +242,9 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
-  async function handleApprove(id: number) {
+  async function handleApprove(id: number, credentialAuthorized = false) {
     try {
-      const res = await api.approvals.approve(id);
+      const res = await api.approvals.approve(id, credentialAuthorized);
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not approve.");
         return;
@@ -564,6 +564,11 @@ export default function App() {
             <span className="model">
               <span className="pill-local">Local</span>
               {health ? `model ${health.model}` : "model …"}
+            </span>
+            <span className="model">
+              {health
+                ? `Scheduler: ${health.scheduler_enabled === false ? "OFF" : "ON"}`
+                : "Scheduler: …"}
             </span>
             <button
               type="button"
