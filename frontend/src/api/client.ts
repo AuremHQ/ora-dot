@@ -259,6 +259,71 @@ export interface PairingCode {
   error?: string;
 }
 
+// Voice pane (Lane B): three SEPARATE settings — ASR language,
+// reply language, voice. The reply language drives read-aloud
+// (utterance language + voice filter); Dot's written replies stay
+// exactly as the model writes them.
+export interface VoiceSettings {
+  asr_language: string;
+  reply_language: string;
+  voice: string;
+}
+
+// Barge-in engine status (voice.py): the decision latency is measured
+// on synthetic audio; live_mic is false until a live mic path exists.
+export interface VoiceBargeIn {
+  available: boolean;
+  engine: string;
+  state: string;
+  live_mic: boolean;
+  live_conversation: boolean;
+  gate: {
+    margin_db: number;
+    consecutive_frames: number;
+    echo_gain: number;
+    min_mic_rms: number;
+  };
+  latency: {
+    decision_audio_ms: number;
+    stop_callback_wall_ms: number;
+    onset_to_stop_ms: number;
+    frames_to_trip: number;
+    reps: number;
+    median_wall_ms: number;
+    p95_wall_ms: number;
+    target_ms: number;
+    target_met_decision_only: boolean;
+    note: string;
+  };
+  note: string;
+}
+
+export interface VoiceLastReply {
+  reply: string | null;
+  conversation_id: string | null;
+}
+
+export const ASR_LANGUAGES = [
+  { value: "en-US", label: "English (US)" },
+  { value: "en-IN", label: "English (India)" },
+  { value: "hi-IN", label: "Hindi" },
+  { value: "pa-IN", label: "Punjabi" },
+];
+
+export const REPLY_LANGUAGES = [
+  { value: "en", label: "English" },
+  { value: "hi", label: "Hindi" },
+  { value: "hinglish", label: "Hinglish" },
+];
+
+// The speechSynthesis utterance language per reply language.
+// Hinglish is Hindi in Roman letters — spoken with a hi-IN voice.
+export const REPLY_UTTERANCE_LANG: Record<string, string> = {
+  en: "en-US",
+  hi: "hi-IN",
+  hinglish: "hi-IN",
+};
+
 // Dot v2 — one approval record (the exact action card). Field names
 // match gates._public on the server. `remaining` is client-side only:
 // seconds left in the 60-second Undo window, counted down in App.
@@ -806,5 +871,21 @@ export const api = {
       req<{ ok: boolean; error?: string }>(`/api/drop-inbox/items/${id}`, {
         method: "DELETE",
       }),
+  },
+  // Voice pane: three separate settings (ASR language / reply
+  // language / voice), the barge-in engine's measured status, and
+  // Dot's latest reply for Read aloud. Read-aloud and push-to-talk
+  // themselves run on the browser's speech services — there is no
+  // backend speak/transcribe endpoint because no TTS/ASR engine
+  // runs on the PC yet.
+  voice: {
+    settings: () => req<{ settings: VoiceSettings }>("/api/voice/settings"),
+    updateSettings: (patch: Partial<VoiceSettings>) =>
+      req<{ ok: boolean; settings?: VoiceSettings; error?: string }>(
+        "/api/voice/settings",
+        { method: "PUT", body: JSON.stringify(patch) },
+      ),
+    bargeIn: () => req<VoiceBargeIn>("/api/voice/barge-in"),
+    lastReply: () => req<VoiceLastReply>("/api/voice/last-reply"),
   },
 };
