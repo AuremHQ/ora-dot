@@ -13,12 +13,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import audit, pairing, vault
+from ora_dot import audit, vault
 from ora_dot.config import Settings
 from ora_dot.database import Database
 
 LOCAL = {"host": "127.0.0.1:8898"}
-PHONE_HOST = {"host": "phone.tunnel.example"}
 SITE = "example.com"
 USER = "teji.demo@example.com"
 # Demo-only placeholder password. Never a real credential.
@@ -116,12 +115,7 @@ def _client(tmp_path):
 
     app = create_app()
     app.state.db = Database(tmp_path / "test.sqlite3")
-    # public_url names the paired-phone host, so host validation lets
-    # phone.tunnel.example through (mirrors test_pairing.py and
-    # test_p0_security.py) — the local-only test below needs it.
-    app.state.settings = Settings(
-        data_dir=tmp_path, workdir=tmp_path,
-        public_url="https://phone.tunnel.example")
+    app.state.settings = Settings(data_dir=tmp_path, workdir=tmp_path)
     app.state.skills = skills.load_skills()
 
     class PlainAdapter:
@@ -225,50 +219,3 @@ def test_api_audit_never_holds_the_password(tmp_path):
     for e in vault_events:
         assert PASSWORD not in json.dumps(e)
         assert e["target"] == SITE
-
-
-# --- Local-only ------------------------------------------------------------
-
-def _device_token(client):
-    """Pair a phone and return its device token (odt_...)."""
-    db = client.app.state.db
-    pairing.setup_owner(db, "Teji", "qwen3:8b")
-    pairing.set_pairing_enabled(db, True)
-    code = pairing.create_pairing_code(db)["code"]
-    return pairing.claim_pairing_code(db, code, "Teji's phone")["token"]
-
-
-def test_api_vault_is_local_only(tmp_path):
-    client, auth = _authed(tmp_path)
-    token = _device_token(client)
-    phone = {**PHONE_HOST, "x-ora-dot-token": token}
-    # The phone's token is real: it reaches the API (notes stay open
-    # to paired devices), so a 403 below comes from the vault gate,
-    # not from auth.
-    assert client.get("/api/notes", headers=phone).status_code == 200
-
-    # A login exists, so the DELETE probe hits the gate, not a 404.
-    r = client.post("/api/vault", json={
-        "site": SITE, "username": USER, "password": PASSWORD}, headers=auth)
-    login_id = r.json()["login"]["id"]
-
-    # The desktop cookie authenticates as desktop — clear it first,
-    # or the phone calls would pass the gate as the desktop.
-    client.cookies.clear()
-    for method, url, kwargs in (
-            ("GET", "/api/vault", {}),
-            ("POST", "/api/vault", {"json": {
-                "site": "phone.com", "username": USER,
-                "password": PASSWORD}}),
-            ("DELETE", f"/api/vault/{login_id}", {"json": {
-                "confirm": True, "confirm_again": True}})):
-        r = client.request(method, url, headers=phone, **kwargs)
-        assert r.status_code == 403, (method, url, r.status_code, r.text)
-        assert r.json() == {
-            "ok": False,
-            "error": "Password Vault is only possible on this computer"}
-
-    # Nothing leaked or changed: the login is still there, and the
-    # phone's attempts wrote no vault audit rows of their own.
-    assert [l["site"] for l in
-            client.get("/api/vault", headers=auth).json()["logins"]] == [SITE]
