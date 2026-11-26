@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { formatBytes, type Approval } from "../api/client";
 
 /** The real approval card — Permission Model v2 (2026-11-24).
@@ -24,10 +25,22 @@ export default function ApprovalCard({
   onUndo,
 }: {
   approval: Approval;
-  onApprove: () => void;
+  // P0: the caller gets the credential checkbox value — true only
+  // when the user ticked "allow using my login for this step" on
+  // this card. The model never sets it.
+  onApprove: (credentialAuthorized: boolean) => void;
   onReject: () => void;
   onUndo: () => void;
 }) {
+  // P0: credential authorisation lives on the card, not in the
+  // model: unchecked by default, shown only for a browser_fill.
+  const [allowCreds, setAllowCreds] = useState(false);
+  const isBrowserTool =
+    approval.tool === "browser_click" ||
+    approval.tool === "browser_fill" ||
+    approval.tool === "browser_download";
+  const selector =
+    typeof approval.args?.selector === "string" ? approval.args.selector : "";
   if (approval.status === "rejected") {
     return (
       <article className="approval" aria-label="Approval">
@@ -103,7 +116,7 @@ export default function ApprovalCard({
           hoga.
         </p>
         <div className="actions">
-          <button type="button" className="btn danger" onClick={onApprove}>
+          <button type="button" className="btn danger" onClick={() => onApprove(false)}>
             Pakka delete kar do (2 of 2)
           </button>
           <button type="button" className="btn" onClick={onReject}>
@@ -123,8 +136,35 @@ export default function ApprovalCard({
         <strong>Kyun:</strong> {approval.why}
       </p>
       <FileList approval={approval} />
+      {isBrowserTool && selector && (
+        <details style={{ fontSize: 13, margin: "6px 0" }}>
+          <summary>Details (technical)</summary>
+          <p style={{ margin: "4px 0" }}>
+            Selector: <code>{selector}</code>
+          </p>
+        </details>
+      )}
+      {approval.tool === "browser_fill" && (
+        <label
+          style={{
+            display: "block",
+            fontSize: 14,
+            margin: "8px 0",
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={allowCreds}
+            onChange={(e) => setAllowCreds(e.target.checked)}
+            style={{ marginRight: 6 }}
+          />
+          Allow using my login for this step (password / one-time code).
+          Unchecked: the fill runs without credentials and a login
+          field will be refused.
+        </label>
+      )}
       <div className="actions">
-        <button type="button" className="btn primary" onClick={onApprove}>
+        <button type="button" className="btn primary" onClick={() => onApprove(allowCreds)}>
           {approval.kind === "delete"
             ? "Confirm delete (1 of 2)"
             : "Approve"}

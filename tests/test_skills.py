@@ -26,12 +26,18 @@ EXPECTED_SKILLS = skills.STARTER_SKILLS
 def test_loader_loads_all_starter_skills():
     registry = skills.load_skills()
     assert sorted(registry) == sorted(EXPECTED_SKILLS)
-    assert len(registry) == 16
+    # P0 behaviour change (was 16): casual-chat joined the starter
+    # pack as the 17th skill, with ZERO tools — a greeting must not
+    # offer the model any tool. Every other skill still has tools.
+    assert len(registry) == 17
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()
         assert skill.system_prompt.strip()
-        assert skill.tools, name
+        if name == "casual-chat":
+            assert skill.tools == [], name
+        else:
+            assert skill.tools, name
         assert set(skill.tools) <= skills.KNOWN_TOOLS
         assert skill.output_fields, name
         field_names = [f.name for f in skill.output_fields]
@@ -111,8 +117,11 @@ def test_matcher_routes_by_keywords():
 
 def test_matcher_fallback_and_explicit_override():
     registry = skills.load_skills()
-    # Nothing matches — general assistant.
-    assert skills.match_skill("hello there", registry).name == "general-assistant"
+    # P0 behaviour change: a plain greeting now routes to casual-chat
+    # (0 tools), not general-assistant. An empty message still falls
+    # back to general-assistant — there is nothing to match on.
+    assert skills.match_skill("hello there", registry).name == "casual-chat"
+    assert skills.match_skill("hi dot", registry).name == "casual-chat"
     assert skills.match_skill("", registry).name == "general-assistant"
     # Explicit skill wins over keywords.
     s = skills.match_skill("explain this code", registry, explicit="code-write")

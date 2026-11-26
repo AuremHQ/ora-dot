@@ -24,7 +24,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 8
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -139,6 +139,14 @@ CREATE INDEX IF NOT EXISTS idx_citations_run ON citations(run_id, id);
 -- undo_data_json is the snapshot taken before execution (previous file
 -- content, or "did not exist") — only file/document/note writes have
 -- one, and only inside the 60-second undo window.
+-- v8 (P0 reliability): an approval now records the ACTUAL outcome
+-- of its execution, so a failed execution is never replayed as a
+-- success. result_ok is 1 only when the executor returned ok; 
+-- result_json is the stored result dict (small, no secrets — a
+-- credential fill stores the selector only, never the value).
+-- credential_authorized is 1 only when the user explicitly ticked
+-- the credential checkbox on the approval card; the model setting
+-- allow_credentials=true never authorises a credential on its own.
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -154,6 +162,9 @@ CREATE TABLE IF NOT EXISTS approvals (
     run_id TEXT,
     conversation_id TEXT,
     undo_data_json TEXT,
+    result_ok INTEGER NOT NULL DEFAULT 0,
+    result_json TEXT,
+    credential_authorized INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     decided_at TEXT,
     executed_at TEXT,
@@ -224,16 +235,44 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        # P0: a writer that briefly holds the lock (e.g. the scheduler
+        # loop) must not fail a reader at once — wait up to 5 s.
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init(self) -> None:
         with _lock, self._connect() as conn:
             conn.executescript(_SCHEMA)
+            self._migrate_v8(conn)
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
                 (SCHEMA_VERSION,),
             )
             conn.commit()
+
+    @staticmethod
+    def _migrate_v8(conn: sqlite3.Connection) -> None:
+        """Idempotent v8 migration: add the approvals outcome columns
+        to EXISTING user databases. CREATE TABLE IF NOT EXISTS only
+        helps fresh databases — without this step a column-add would
+        silently never reach a database created by an older version.
+        There is no migration machinery in this codebase (no ALTER
+        TABLE anywhere before v8), so this step is explicit: check
+        each column with PRAGMA table_info, add only the missing one.
+        Safe to run on every open, on v6/v7/v8 databases alike.
+        v7 is skipped on purpose: PRs #17/#18/#22 each already use v7
+        for different tables, so P0 targets v8 to avoid colliding.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(approvals)")}
+        for column, ddl in (
+            ("result_ok", "INTEGER NOT NULL DEFAULT 0"),
+            ("result_json", "TEXT"),
+            ("credential_authorized", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in existing:
+                conn.execute(
+                    f"ALTER TABLE approvals ADD COLUMN {column} {ddl}")
 
     def execute(self, sql: str, params=()):
         with _lock, self._connect() as conn:

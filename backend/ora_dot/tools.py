@@ -888,16 +888,45 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                                "through tools"}
         elif (gate is not None and name in gates.MUTATING_TOOLS
               and gate.origin in ("chat", "extension")):
-            # Already approved+executed for this exact call in this run?
-            # Reuse the result instead of running twice.
+            # Already approved+executed SUCCESSFULLY for this exact
+            # call in this run? Reuse the stored result instead of
+            # running twice. A failed execution is NOT replayed
+            # (find_executed only returns result_ok rows) — the model
+            # re-calls it, the gate opens a fresh approval, and the
+            # user can retry.
             done = gates.find_executed(db, gate.run_id or "", name, args or {})
             if done is not None:
-                result = {"ok": True,
-                          "note": "already approved and executed in this run",
-                          "approval_id": done["id"]}
+                stored = done.get("result") if isinstance(done, dict) else None
+                if isinstance(stored, dict) and stored.get("ok"):
+                    result = dict(stored)
+                    result["note"] = ("already approved and executed "
+                                      "in this run")
+                    result["approval_id"] = done["id"]
+                else:
+                    result = {"ok": True,
+                              "note": "already approved and executed in this run",
+                              "approval_id": done["id"]}
             else:
+                # P0: enrich browser approvals with real DOM metadata
+                # (element text / aria-label / page origin) captured
+                # from the live page at approval time — never the raw
+                # selector alone, never the model's words.
+                dom = None
+                if name in ("browser_click", "browser_fill"):
+                    try:
+                        from . import browser as _browser
+                        dom = _browser.describe_element(
+                            settings, str((args or {}).get("selector", "")))
+                    except Exception:
+                        dom = None
+                elif name == "browser_download":
+                    try:
+                        from . import browser as _browser
+                        dom = _browser.current_page(settings)
+                    except Exception:
+                        dom = None
                 what, why, files, kind = gates.describe_tool_call(
-                    name, args or {})
+                    name, args or {}, dom=dom)
                 approval = gates.create_approval(
                     db, tool=name, args=args or {}, what=what, why=why,
                     files=files, kind=kind, source=gate.origin,

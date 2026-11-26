@@ -60,7 +60,9 @@ READ_TOOLS = {
 # (the user approves it later in the Memory view), so it is not here.
 MUTATING_TOOLS = {
     "write_file", "save_document", "save_note", "shell", "delete_file",
-    "browser_click", "browser_fill", "browser_download", "browser_close",
+    "browser_click", "browser_fill", "browser_download",
+    # P0: browser_close left MUTATING_TOOLS — closing the browser
+    # changes nothing the user owns, so it runs without a card.
     "gui_move", "gui_click", "gui_double_click", "gui_scroll",
     "gui_type", "gui_key",
     # Phase 2 (Media Studio): creating a banner / resized image / trimmed
@@ -116,8 +118,28 @@ def _iso(dt: datetime | None) -> str | None:
 
 # --- approval records ------------------------------------------------------
 
+def _col(row, name: str, default=None):
+    """One column, tolerating a database that has not run the v8
+    migration yet (a row read before _init adds the columns)."""
+    try:
+        keys = row.keys()
+    except AttributeError:
+        return default
+    if name not in keys:
+        return default
+    value = row[name]
+    return default if value is None else value
+
+
 def _public(row) -> dict:
     files = json.loads(row["files_json"] or "[]")
+    result = None
+    raw_result = _col(row, "result_json")
+    if raw_result:
+        try:
+            result = json.loads(raw_result)
+        except (TypeError, ValueError):
+            result = None
     return {
         "id": row["id"],
         "kind": row["kind"],
@@ -135,6 +157,14 @@ def _public(row) -> dict:
         "undo_until": row["undo_until"],
         "undoable": bool(row["undo_data_json"]),
         "created_at": row["created_at"],
+        # P0 (v8): the recorded outcome — find_executed replays only
+        # rows with result_ok true; a failed execution stays retryable.
+        "result_ok": bool(_col(row, "result_ok", 0)),
+        "result": result,
+        # P0 (v8): 1 only when the user explicitly authorised a
+        # credential on the approval card (checkbox). Never set by
+        # the model.
+        "credential_authorized": bool(_col(row, "credential_authorized", 0)),
     }
 
 
@@ -186,13 +216,21 @@ def pending_approvals(db: Database) -> list[dict]:
 
 
 def find_executed(db: Database, run_id: str, tool: str, args: dict) -> dict | None:
-    """An identical action already approved+executed in this run —
-    return it so the caller can reuse the result, not re-run it."""
+    """An identical action already approved+executed SUCCESSFULLY in
+    this run — return it so the caller can reuse the result, not
+    re-run it.
+
+    P0: only rows whose recorded outcome was ok (result_ok = 1) are
+    replayed. A FAILED execution is marked 'executed' by approve()
+    too (it ran), but it must stay retryable with a fresh approval —
+    replaying it used to return a synthetic {"ok": True}, so a click
+    on a missing selector came back as a success.
+    """
     if not run_id:
         return None
     rows = db.query(
         "SELECT * FROM approvals WHERE run_id = ? AND tool = ? "
-        "AND status = 'executed' ORDER BY id DESC",
+        "AND status = 'executed' AND result_ok = 1 ORDER BY id DESC",
         (run_id, tool))
     want = json.dumps(args, default=str, sort_keys=True)
     for row in rows:
@@ -219,12 +257,54 @@ def _file_entry(path: str) -> dict:
     return {"path": str(path), "size_bytes": 0, "exists": False}
 
 
-def describe_tool_call(tool: str, args: dict) -> tuple[str, str, list, str]:
+def _dom_label(dom: dict | None) -> str:
+    """The human-readable name of a browser element, from real
+    browser-observed DOM metadata — visible text first, then
+    aria-label, then the tag. Returns "" when nothing was observed."""
+    if not dom:
+        return ""
+    text = str(dom.get("text") or "").strip()
+    if text:
+        return text[:120]
+    aria = str(dom.get("aria_label") or "").strip()
+    if aria:
+        return aria[:120]
+    tag = str(dom.get("tag") or "").strip().lower()
+    return tag
+
+
+def _dom_origin(dom: dict | None) -> str:
+    """Where the element lives: the page origin (host) and title,
+    from the browser — never from the model's words."""
+    if not dom:
+        return ""
+    url = str(dom.get("url") or "")
+    origin = ""
+    if "://" in url:
+        origin = url.split("://", 1)[1].split("/", 1)[0]
+    title = str(dom.get("title") or "").strip()
+    if origin and title:
+        return f"{origin} — {title[:80]}"
+    return origin or title
+
+
+def describe_tool_call(tool: str, args: dict,
+                       dom: dict | None = None) -> tuple[str, str, list, str]:
     """Plain-English (what, why, files, kind) for one tool call.
 
     The card must name the EXACT action and the EXACT files — never a
     vague "Dot wants to make changes". Returns kind 'change' or
     'delete'.
+
+    Browser tools: ``dom`` is real browser-observed metadata
+    (tag, visible text, aria-label, page URL/title) captured at
+    approval time by the driver — the card names the element the user
+    can see, on the page they can see. The raw CSS selector is NOT
+    in the headline; it stays in the approval's args (the frontend
+    shows it under a collapsible "Details"). When the driver could
+    not observe the element at all (dom is None), the selector is
+    the only identifier there is, so it is shown and labelled as
+    unverified.
     """
     if tool == "write_file":
         path = str(args.get("path", ""))
@@ -253,15 +333,41 @@ def describe_tool_call(tool: str, args: dict) -> tuple[str, str, list, str]:
                 "You asked Dot to save this note.",
                 [], "change")
     if tool == "browser_click":
-        return (f"Click '{args.get('selector', '')}' in the browser",
+        label = _dom_label(dom)
+        origin = _dom_origin(dom)
+        if label:
+            what = f"Click '{label}' in the browser"
+            if origin:
+                what += f" ({origin})"
+            return (what,
+                    "You asked Dot to click this on the open page.",
+                    [], "change")
+        return (f"Click '{args.get('selector', '')}' in the browser "
+                "(element not observed — selector unverified)",
                 "You asked Dot to click this on the open page.",
                 [], "change")
     if tool == "browser_fill":
-        return (f"Type into '{args.get('selector', '')}' in the browser",
+        label = _dom_label(dom)
+        origin = _dom_origin(dom)
+        # The value being typed is NEVER shown — a credential fill
+        # must not leak its value onto the card.
+        if label:
+            what = f"Type into '{label}' in the browser"
+            if origin:
+                what += f" ({origin})"
+            return (what,
+                    "You asked Dot to fill this field on the open page.",
+                    [], "change")
+        return (f"Type into '{args.get('selector', '')}' in the browser "
+                "(element not observed — selector unverified)",
                 "You asked Dot to fill this field on the open page.",
                 [], "change")
     if tool == "browser_download":
-        return (f"Download {args.get('url', '')}",
+        origin = _dom_origin(dom)
+        what = f"Download {args.get('url', '')}"
+        if origin:
+            what += f" (from {origin})"
+        return (what,
                 "You asked Dot to download this file.",
                 [], "change")
     if tool == "browser_close":
@@ -320,7 +426,7 @@ def describe_tool_call(tool: str, args: dict) -> tuple[str, str, list, str]:
 # --- approve / reject / undo -----------------------------------------------
 
 def approve(db: Database, settings, approval_id: int, actor: str = "user",
-            executor=None) -> dict:
+            executor=None, credential_authorized: bool = False) -> dict:
     """Approve one pending approval.
 
     Change: executes at once, opens the 60-second Undo window when the
@@ -328,6 +434,19 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     confirmation 1 — the action runs only on the SECOND approval.
     ``executor`` runs the approved tool call; it takes (tool, args) and
     returns the tool result dict. Returns {"ok", "approval", "result"}.
+
+    P0: the ACTUAL outcome is recorded on the row (result_ok,
+    result_json) — a failed execution is still status 'executed'
+    (it ran) but find_executed() only replays result_ok rows, so a
+    failure stays retryable with a fresh approval instead of
+    replaying as a success.
+
+    ``credential_authorized`` is set ONLY by the user's explicit
+    checkbox on the approval card (the API body), never by the model.
+    A browser_fill runs with allow_credentials=True only when it is
+    set; otherwise the flag is forced off before execution, whatever
+    the model put in the stored args. The flag and the credential
+    value never reach the database or the audit log.
     """
     row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
     if row is None:
@@ -352,17 +471,35 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
                         "to delete."}
     # Execute now. Snapshot first, for Undo (file writes only).
     args = json.loads(row["args_json"] or "{}")
+    # P0: never trust the model's allow_credentials — the user's
+    # explicit checkbox IS the authorisation. For a browser_fill the
+    # flag passed to the executor is exactly the checkbox value:
+    # ticked = the fill may use a credential, unticked = it may not,
+    # whatever the model put in the stored args.
+    if row["tool"] == "browser_fill":
+        args = dict(args)
+        args["allow_credentials"] = bool(credential_authorized)
     undo_data = _snapshot_before(db, settings, row["tool"], args)
     result = executor(row["tool"], args) if executor else {"ok": True}
     undo_until = None
     if result.get("ok") and undo_data is not None:
         undo_until = _iso(_now() + timedelta(seconds=UNDO_WINDOW_SECONDS))
+    # P0 (v8): persist the outcome. result_json is the tool result
+    # with any credential value stripped — a fill result never
+    # carries the typed value, and the stored args already hold only
+    # the selector for credential fills (see browser_agent).
+    safe_result = dict(result) if isinstance(result, dict) else {"ok": False}
+    safe_result.pop("value", None)
     db.execute(
         "UPDATE approvals SET confirmations = ?, status = 'executed', "
         "decided_at = ?, executed_at = ?, undo_until = ?, "
-        "undo_data_json = ? WHERE id = ?",
+        "undo_data_json = ?, result_ok = ?, result_json = ?, "
+        "credential_authorized = ? WHERE id = ?",
         (confirmations, _iso(_now()), _iso(_now()), undo_until,
          json.dumps(undo_data, default=str) if undo_data is not None else None,
+         1 if safe_result.get("ok") else 0,
+         json.dumps(safe_result, default=str)[:4000],
+         1 if credential_authorized else 0,
          approval_id))
     audit.log_event(db, actor=actor, kind="approval", action="approve",
                     target=row["tool"], detail=f"kind={kind}",

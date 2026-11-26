@@ -42,6 +42,8 @@ def health(request: Request):
         "ollama_available": adapter.is_available(),
         "ollama_url": _settings(request).ollama_url,
         "audit_events": audit.count_events(_db(request)),
+        # P0: read-only scheduler status for the UI indicator.
+        "scheduler_enabled": bool(_settings(request).scheduler_enabled),
     }
 
 
@@ -699,14 +701,25 @@ def _approval_executor(db, settings, actor):
     return run
 
 
+class ApproveRequest(BaseModel):
+    """POST /api/approvals/{id}/approve body. credential_authorized
+    is the user's explicit checkbox on the approval card — True only
+    when the user ticked "allow using my login for this step". It is
+    never set by the model; a missing body means False."""
+    credential_authorized: bool = False
+
+
 @approvals_router.post("/api/approvals/{approval_id}/approve")
-def approve_approval_endpoint(approval_id: int, request: Request):
+def approve_approval_endpoint(approval_id: int, request: Request,
+                              body: ApproveRequest | None = None):
     db = _db(request)
     settings = _settings(request)
     actor = access.request_actor(request)
     return gates.approve(
         db, settings, approval_id, actor=actor,
-        executor=_approval_executor(db, settings, actor))
+        executor=_approval_executor(db, settings, actor),
+        credential_authorized=bool(
+            body.credential_authorized) if body else False)
 
 
 @approvals_router.post("/api/approvals/{approval_id}/reject")
