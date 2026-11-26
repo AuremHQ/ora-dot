@@ -59,10 +59,20 @@ def verify_citations(db: Database, reply: str, allowed_ids) -> dict:
     return {"citations": verified, "invalid": invalid}
 
 
-def is_missing_evidence(reply: str, skill_name: str, allowed_ids) -> bool:
+def is_missing_evidence(reply: str, skill_name: str, allowed_ids,
+                        rag_mode: bool = False) -> bool:
     """True when the answer says the evidence is missing, or when a
     document skill retrieved no passages at all — nothing could
-    support the answer, so no citation is attached to it."""
+    support the answer, so no citation is attached to it.
+
+    P0: gated on ``rag_mode``. A casual / general turn is never RAG,
+    so it never returns True — the "No sources" note is a document
+    answer's note only. Callers pass rag_mode=True when a document
+    skill is active, the user explicitly scoped documents, or a
+    document search returned passages in this run.
+    """
+    if not rag_mode:
+        return False
     if MISSING_EVIDENCE_TEXT in (reply or ""):
         return True
     if skill_name in DOCUMENT_SKILLS and not allowed_ids \

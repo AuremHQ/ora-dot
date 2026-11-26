@@ -13,8 +13,8 @@ export default function ActivityPanel({
 }) {
   const reads = audit.filter((e) => e.kind === "chat" || e.kind === "skill").length;
   return (
-    <aside className="activity" aria-label="Activity">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+    <div className="activity" aria-label="Activity">
+      <div className="activity-head">
         <h3>Activity</h3>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close activity panel">
           ✕
@@ -47,6 +47,6 @@ export default function ActivityPanel({
           {e.detail && <pre className="detail">{e.detail}</pre>}
         </div>
       ))}
-    </aside>
+    </div>
   );
 }

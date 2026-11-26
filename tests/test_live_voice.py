@@ -285,4 +285,3 @@ def test_latency_harness_single_frame_setting_is_faster():
     assert result.frames_to_trip == 1
     assert result.decision_audio_ms == 20.0
     assert result.onset_to_stop_ms < 200
-

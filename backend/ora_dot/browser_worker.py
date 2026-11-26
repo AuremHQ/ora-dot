@@ -6,7 +6,10 @@ profile under the app's data dir. It reads one JSON command per line on
 stdin and writes one JSON result per line on stdout; diagnostics go to
 stderr only, so stdout stays clean JSON.
 
-Commands: start, open, read, click, fill, download, status, close.
+Commands: start, open, read, describe, click, fill, download, status, close.
+``describe`` reads one element's tag / visible text / aria-label
+without acting on it — the approval gate uses it so the card names
+the real element instead of a raw CSS selector.
 
 Bounds (Phase 4 — the worker enforces them where the page is visible):
 - A field that looks like a login / one-time-code field is NOT filled
@@ -159,6 +162,33 @@ def main() -> int:
                 elif name == "read":
                     _reply({"ok": True, "title": page.title(),
                             "url": page.url, "text": _page_text(page)})
+                elif name == "describe":
+                    # P0: describe an element WITHOUT acting on it —
+                    # the gate uses this at approval time so the card
+                    # can name the real element (visible text /
+                    # aria-label / tag) on the real page, instead of
+                    # the raw CSS selector. Nothing is clicked/filled.
+                    selector = str(cmd.get("selector", ""))
+                    loc = page.locator(selector).first
+                    try:
+                        text = loc.inner_text(timeout=5000) or ""
+                    except Exception:  # noqa: BLE001 — no readable text
+                        text = ""
+                    try:
+                        tag = loc.evaluate("el => el.tagName") or ""
+                    except Exception:  # noqa: BLE001 — tag unreadable
+                        tag = ""
+                    _reply({"ok": True,
+                            "element": {
+                                "tag": str(tag),
+                                "text": str(text)[:200],
+                                "aria_label": loc.get_attribute("aria-label") or "",
+                                "href": loc.get_attribute("href") or "",
+                                "type": loc.get_attribute("type") or "",
+                                "name": loc.get_attribute("name") or "",
+                                "id": loc.get_attribute("id") or "",
+                            },
+                            "url": page.url, "title": page.title()})
                 elif name == "click":
                     selector = str(cmd.get("selector", ""))
                     loc = page.locator(selector).first
@@ -168,6 +198,10 @@ def main() -> int:
                         text = ""
                     aria = loc.get_attribute("aria-label") or ""
                     href = loc.get_attribute("href") or ""
+                    try:
+                        tag = loc.evaluate("el => el.tagName") or ""
+                    except Exception:  # noqa: BLE001 — tag unreadable
+                        tag = ""
                     if is_purchase_target(text, aria, href):
                         _reply({"ok": False,
                                 "error": "purchase actions are not allowed "
@@ -180,12 +214,25 @@ def main() -> int:
                     except Exception:  # noqa: BLE001 — page may not navigate
                         pass
                     _reply({"ok": True, "url": page.url,
-                            "title": page.title()})
+                            "title": page.title(),
+                            "element": {"tag": str(tag),
+                                        "text": str(text)[:200],
+                                        "aria_label": aria,
+                                        "href": href}})
                 elif name == "fill":
                     selector = str(cmd.get("selector", ""))
                     value = str(cmd.get("value", ""))
                     allow = bool(cmd.get("allow_credentials"))
                     loc = page.locator(selector).first
+                    try:
+                        _fill_text = loc.inner_text(timeout=5000) or ""
+                    except Exception:  # noqa: BLE001 — no readable text
+                        _fill_text = ""
+                    try:
+                        _fill_tag = loc.evaluate("el => el.tagName") or ""
+                    except Exception:  # noqa: BLE001 — tag unreadable
+                        _fill_tag = ""
+                    _fill_aria = loc.get_attribute("aria-label") or ""
                     if is_credential_field(
                         loc.get_attribute("type") or "",
                         loc.get_attribute("name") or "",
@@ -199,7 +246,10 @@ def main() -> int:
                                          "be entered"})
                         continue
                     loc.fill(value, timeout=10000)
-                    _reply({"ok": True, "url": page.url})
+                    _reply({"ok": True, "url": page.url,
+                            "element": {"tag": str(_fill_tag),
+                                        "text": str(_fill_text)[:200],
+                                        "aria_label": _fill_aria}})
                 elif name == "download":
                     url = str(cmd.get("url", ""))
                     downloads_dir = Path(str(cmd.get("downloads_dir", ".")))

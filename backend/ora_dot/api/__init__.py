@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, memory, notes, pairing, scheduler, skills, tools, voice_settings
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, scheduler, skills, tools, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -43,6 +43,8 @@ def health(request: Request):
         "ollama_available": adapter.is_available(),
         "ollama_url": _settings(request).ollama_url,
         "audit_events": audit.count_events(_db(request)),
+        # P0: read-only scheduler status for the UI indicator.
+        "scheduler_enabled": bool(_settings(request).scheduler_enabled),
     }
 
 
@@ -700,14 +702,25 @@ def _approval_executor(db, settings, actor):
     return run
 
 
+class ApproveRequest(BaseModel):
+    """POST /api/approvals/{id}/approve body. credential_authorized
+    is the user's explicit checkbox on the approval card — True only
+    when the user ticked "allow using my login for this step". It is
+    never set by the model; a missing body means False."""
+    credential_authorized: bool = False
+
+
 @approvals_router.post("/api/approvals/{approval_id}/approve")
-def approve_approval_endpoint(approval_id: int, request: Request):
+def approve_approval_endpoint(approval_id: int, request: Request,
+                              body: ApproveRequest | None = None):
     db = _db(request)
     settings = _settings(request)
     actor = access.request_actor(request)
     return gates.approve(
         db, settings, approval_id, actor=actor,
-        executor=_approval_executor(db, settings, actor))
+        executor=_approval_executor(db, settings, actor),
+        credential_authorized=bool(
+            body.credential_authorized) if body else False)
 
 
 @approvals_router.post("/api/approvals/{approval_id}/reject")
@@ -1050,6 +1063,207 @@ async def stop_browser_agent_run(run_id: int, request: Request):
             {"error": f"browser-agent run {run_id} not found"},
             status_code=404)
     return {"ok": True, "run": row}
+
+
+# --- Phase 2: Media Studio -------------------------------------------
+# Local creative jobs (banner / image / video / audio), ported from
+# draft PR #16 (branch dot-phase2-2026-11-25). Every job runs only
+# because the user asked for it (v2 rule 1) and is audited.
+# Mutating endpoints are local-only, like owner setup: the desktop on
+# this machine may run them; a paired phone gets 403. (Port note: PR
+# #16 used access.is_local_host, which main HEAD does not have — the
+# main-HEAD idiom is access.is_desktop, same meaning here: desktop
+# token, or the test client.)
+
+media_router = APIRouter()
+
+
+def _local_only(request: Request, what: str):
+    if not access.is_desktop(request):
+        return JSONResponse(
+            {"ok": False, "error": f"{what} is only possible on this computer"},
+            status_code=403,
+        )
+    return None
+
+
+def _media_audit(db, action: str, target: str, result: dict) -> None:
+    audit.log_event(db, actor="user", kind="media", action=action,
+                    target=target,
+                    detail=str(result)[:1000],
+                    status="ok" if result.get("ok") else "failed")
+
+
+class BannerRequest(BaseModel):
+    title: str
+    preset: str = "youtube"
+    subtitle: str = ""
+
+
+class ImageResizeRequest(BaseModel):
+    path: str
+    width: int
+    height: int
+
+
+class VideoTrimRequest(BaseModel):
+    path: str
+    start_seconds: float = 0
+    duration_seconds: float = 0
+
+
+class VideoPathRequest(BaseModel):
+    path: str
+
+
+class AudioTrimRequest(BaseModel):
+    path: str
+    start_seconds: float = 0
+    duration_seconds: float = 0
+    fade_out_seconds: float = 0
+
+
+@media_router.post("/api/media/banner")
+def media_banner(body: BannerRequest, request: Request):
+    denied = _local_only(request, "Media Studio")
+    if denied is not None:
+        return denied
+    result = media.create_banner(
+        _settings(request), body.title, preset=body.preset,
+        subtitle=body.subtitle)
+    _media_audit(_db(request), "banner", body.title, result)
+    return result
+
+
+@media_router.post("/api/media/image/resize")
+def media_image_resize(body: ImageResizeRequest, request: Request):
+    denied = _local_only(request, "Media Studio")
+    if denied is not None:
+        return denied
+    result = media.resize_image(
+        _settings(request), body.path, body.width, body.height)
+    _media_audit(_db(request), "image_resize", body.path, result)
+    return result
+
+
+@media_router.post("/api/media/video/trim")
+def media_video_trim(body: VideoTrimRequest, request: Request):
+    denied = _local_only(request, "Media Studio")
+    if denied is not None:
+        return denied
+    result = media.trim_video(
+        _settings(request), body.path,
+        body.start_seconds, body.duration_seconds)
+    _media_audit(_db(request), "video_trim", body.path, result)
+    return result
+
+
+@media_router.post("/api/media/video/vertical")
+def media_video_vertical(body: VideoPathRequest, request: Request):
+    denied = _local_only(request, "Media Studio")
+    if denied is not None:
+        return denied
+    result = media.vertical_video(_settings(request), body.path)
+    _media_audit(_db(request), "video_vertical", body.path, result)
+    return result
+
+
+@media_router.post("/api/media/audio/trim")
+def media_audio_trim(body: AudioTrimRequest, request: Request):
+    denied = _local_only(request, "Media Studio")
+    if denied is not None:
+        return denied
+    result = media.trim_audio(
+        _settings(request), body.path,
+        body.start_seconds, body.duration_seconds,
+        fade_out_seconds=body.fade_out_seconds)
+    _media_audit(_db(request), "audio_trim", body.path, result)
+    return result
+
+
+# --- Phase 2: Skills / Plugins loader --------------------------------
+# Install / enable / disable / uninstall live behind the SkillSpector
+# scan gate (plugin_loader). A blocked scan is refused visibly: the
+# API returns blocked=true with the findings, the refusal is recorded
+# in the registry, and an audit event with status "blocked" is written.
+# Installs and deletes are local-only; uninstall needs the v2
+# double-confirm (confirm + confirm_again).
+
+plugins_router = APIRouter()
+
+
+class PluginInstallRequest(BaseModel):
+    path: str
+    approved: bool = False
+
+
+class PluginUninstallRequest(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+@plugins_router.get("/api/plugins")
+def list_plugins_endpoint(request: Request):
+    return plugin_loader.list_plugins(_settings(request))
+
+
+@plugins_router.post("/api/plugins/install")
+def install_plugin_endpoint(body: PluginInstallRequest, request: Request):
+    denied = _local_only(request, "Plugin install")
+    if denied is not None:
+        return denied
+    db = _db(request)
+    result = plugin_loader.install_plugin(
+        _settings(request), body.path, approved=body.approved)
+    audit.log_event(
+        db, actor="user", kind="plugin",
+        action="install_blocked" if result.get("blocked") else "install",
+        target=body.path,
+        detail=str(result.get("reason") or result.get("error") or "")[:1000],
+        status="blocked" if result.get("blocked")
+               else ("ok" if result.get("ok") else "failed"),
+    )
+    return result
+
+
+@plugins_router.post("/api/plugins/{name}/enable")
+def enable_plugin_endpoint(name: str, request: Request):
+    denied = _local_only(request, "Plugin changes")
+    if denied is not None:
+        return denied
+    result = plugin_loader.set_plugin_enabled(_settings(request), name, True)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="plugin",
+                        action="enable", target=name, detail="", status="ok")
+    return result
+
+
+@plugins_router.post("/api/plugins/{name}/disable")
+def disable_plugin_endpoint(name: str, request: Request):
+    denied = _local_only(request, "Plugin changes")
+    if denied is not None:
+        return denied
+    result = plugin_loader.set_plugin_enabled(_settings(request), name, False)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="plugin",
+                        action="disable", target=name, detail="", status="ok")
+    return result
+
+
+@plugins_router.delete("/api/plugins/{name}")
+def uninstall_plugin_endpoint(name: str, body: PluginUninstallRequest,
+                              request: Request):
+    denied = _local_only(request, "Plugin uninstall")
+    if denied is not None:
+        return denied
+    result = plugin_loader.uninstall_plugin(
+        _settings(request), name,
+        confirm=body.confirm, confirm_again=body.confirm_again)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="plugin",
+                        action="uninstall", target=name, detail="",
+                        status="ok")
+    return result
 
 
 # --- Voice pane -------------------------------------------------------------

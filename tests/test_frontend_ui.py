@@ -123,7 +123,6 @@ def test_voice_is_honestly_live():
     assert 'title="Voice — see the Voice section"' in app
     assert "Voice — Coming Soon" not in app
 
-
 def test_chat_keeps_stop_and_export():
     """P1 behaviour must survive the rebuild: real stages, Stop, Export."""
     app = read_src("App.tsx")
@@ -168,12 +167,23 @@ def test_upload_and_links_present():
     assert "Upload a document (.txt / .md)" in app
 
 
-def test_light_theme_tokens():
-    """The mock's light theme tokens must be in the stylesheet."""
-    css = (SRC / "styles.css").read_text(encoding="utf-8")
-    assert "#f6f7f9" in css
-    assert "#0f766e" in css
-    assert "#14181f" in css
+def test_compact_design_tokens():
+    """Compact UI redesign (Nov 2026) replaced the mock's light theme
+    tokens (#f6f7f9 / #0f766e / #14181f) with the approved 60:30:10
+    system: dark default, light opt-in. The tokens live in the new
+    tokens.css, wired in through main.tsx."""
+    tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
+    assert "#0b0d11" in tokens  # dark canvas
+    assert "#13161d" in tokens  # dark surface
+    assert "#181c25" in tokens  # dark card
+    assert "#4f8cff" in tokens  # dark accent
+    assert "#f8fafc" in tokens  # light canvas
+    assert "#2563eb" in tokens  # light accent
+    assert "#22c55e" in tokens  # ok
+    assert "#f59e0b" in tokens  # warn
+    assert "#ef4444" in tokens  # danger
+    assert "#38bdf8" in tokens  # running
+    assert "tokens.css" in read_src("main.tsx")
 
 
 def test_package_json_untouched():
