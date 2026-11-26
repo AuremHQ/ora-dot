@@ -1,0 +1,343 @@
+"""P1 pre-step (2026-11-25): ordered idempotent MIGRATIONS list +
+router-registration guard.
+
+Migration tests:
+1. MIGRATIONS is ordered by version, versions are unique, and the
+   highest version equals SCHEMA_VERSION (8 — P0's v8, never
+   renumbered).
+2. _init is idempotent: opening the same database twice leaves the
+   schema (tables, columns, indexes) and schema_migrations identical.
+3. A v6 database (approvals table WITHOUT the three v8 columns, no
+   row in schema_migrations) gets the columns added and version 8
+   recorded on open; a v8 database is left untouched.
+
+Router guard (#16 incident: routers were silently missing from
+create_app(), so endpoints 404'd with no test failing):
+create_app() must register ALL 20 routers — the 18 defined in
+api/__init__.py plus autopilot_router and demo_invoices_router.
+Every route path each router owns is asserted present in app.routes,
+so dropping any router (or any of its routes) fails this test.
+"""
+
+import sqlite3
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+
+from ora_dot.database import MIGRATIONS, SCHEMA_VERSION, Database
+
+V8_COLUMNS = ("result_ok", "result_json", "credential_authorized")
+
+# Pre-v8 approvals table: every column _SCHEMA has EXCEPT the three
+# v8 outcome columns. This is what a v6 user database looks like.
+V6_APPROVALS_COLUMNS = (
+    "id INTEGER PRIMARY KEY AUTOINCREMENT",
+    "kind TEXT NOT NULL",
+    "tool TEXT NOT NULL",
+    "args_json TEXT NOT NULL DEFAULT '{}'",
+    "what TEXT NOT NULL DEFAULT ''",
+    "why TEXT NOT NULL DEFAULT ''",
+    "files_json TEXT NOT NULL DEFAULT '[]'",
+    "status TEXT NOT NULL DEFAULT 'pending'",
+    "confirmations INTEGER NOT NULL DEFAULT 0",
+    "confirmations_required INTEGER NOT NULL DEFAULT 1",
+    "source TEXT NOT NULL DEFAULT 'chat'",
+    "run_id TEXT",
+    "conversation_id TEXT",
+    "undo_data_json TEXT",
+    "created_at TEXT NOT NULL",
+    "decided_at TEXT",
+    "executed_at TEXT",
+    "undo_until TEXT",
+)
+
+
+def _schema_snapshot(path):
+    """(tables, columns, indexes) of a database, for before/after."""
+    conn = sqlite3.connect(str(path))
+    try:
+        tables = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        }
+        columns = {
+            t: tuple(
+                (c[1], c[2], c[3])
+                for c in conn.execute(f"PRAGMA table_info({t})")
+            )
+            for t in sorted(tables)
+        }
+        indexes = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'")
+        }
+        return tables, columns, indexes
+    finally:
+        conn.close()
+
+
+def _applied_versions(path):
+    conn = sqlite3.connect(str(path))
+    try:
+        return {
+            r[0]
+            for r in conn.execute("SELECT version FROM schema_migrations")
+        }
+    finally:
+        conn.close()
+
+
+def test_migrations_ordered_unique_and_capped_by_schema_version():
+    versions = [v for v, _ in MIGRATIONS]
+    assert versions, "MIGRATIONS must not be empty"
+    assert versions == sorted(versions), (
+        f"MIGRATIONS out of order: {versions}")
+    assert len(set(versions)) == len(versions), (
+        f"duplicate version in MIGRATIONS: {versions}")
+    assert versions[-1] == SCHEMA_VERSION, (
+        f"highest migration {versions[-1]} != SCHEMA_VERSION "
+        f"{SCHEMA_VERSION}")
+    assert SCHEMA_VERSION == 8, "P0's v8 must not be renumbered"
+    for version, fn in MIGRATIONS:
+        assert callable(fn), f"migration {version} is not callable"
+
+
+def test_init_idempotent_second_open_changes_nothing(tmp_path):
+    path = tmp_path / "test.sqlite3"
+    Database(path)
+    first = _schema_snapshot(path)
+    assert _applied_versions(path) == {8}
+    assert set(V8_COLUMNS) <= {
+        c[0] for c in first[1]["approvals"]}
+
+    Database(path)  # second open: must be a no-op
+    second = _schema_snapshot(path)
+    assert second == first, "second _init changed the schema"
+    assert _applied_versions(path) == {8}
+
+
+def test_v6_database_gets_v8_migration_on_open(tmp_path):
+    path = tmp_path / "v6.sqlite3"
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)")
+    conn.execute(
+        "CREATE TABLE approvals ("
+        + ", ".join(V6_APPROVALS_COLUMNS) + ")")
+    conn.commit()
+    conn.close()
+    # Precondition: no v8 columns, no recorded version.
+    assert _applied_versions(path) == set()
+    assert not set(V8_COLUMNS) & {
+        c[1] for c in sqlite3.connect(str(path)).execute(
+            "PRAGMA table_info(approvals)")}
+
+    Database(path)
+
+    assert _applied_versions(path) == {8}
+    cols = {
+        c[1] for c in sqlite3.connect(str(path)).execute(
+            "PRAGMA table_info(approvals)")}
+    assert set(V8_COLUMNS) <= cols
+
+
+def test_v8_database_skips_migration(tmp_path):
+    path = tmp_path / "v8.sqlite3"
+    Database(path)
+    before = _schema_snapshot(path)
+    Database(path)
+    assert _schema_snapshot(path) == before
+    assert _applied_versions(path) == {8}
+
+
+# ------------------------------------------------------------------
+# Router-registration guard (#16). Expected route paths per router,
+# read from backend/ora_dot/api/__init__.py (lines 32–1265),
+# backend/ora_dot/autopilot.py and backend/ora_dot/demo_invoices.py
+# on main 2c47ce5642. If a router gains a route, add it here; if a
+# router is dropped from create_app(), this test MUST fail.
+# ------------------------------------------------------------------
+
+EXPECTED_ROUTES = {
+    "health_router": ["/api/health", "/api/models"],
+    "chat_router": [
+        "/api/chat",
+        "/api/chat/runs/{run_id}",
+        "/api/chat/runs/{run_id}/stop",
+        "/api/conversations/{conversation_id}",
+    ],
+    "citations_router": [
+        "/api/chat/runs/{run_id}/citations",
+        "/api/citations/{passage_id}",
+    ],
+    "tools_router": ["/api/tools/run"],
+    "audit_router": ["/api/audit"],
+    "skills_router": ["/api/skills", "/api/skills/{skill_name}"],
+    "memory_router": [
+        "/api/memory",
+        "/api/memory/{item_id}",
+        "/api/memory/{item_id}/approve",
+    ],
+    "documents_router": [
+        "/api/documents",
+        "/api/documents/{doc_id}",
+    ],
+    "notes_router": [
+        "/api/notes",
+        "/api/notes/{note_id}",
+    ],
+    "browser_router": ["/api/browser/status", "/api/browser/close"],
+    "setup_router": [
+        "/api/setup/status",
+        "/api/setup/owner",
+    ],
+    "pairing_router": [
+        "/api/pairing/status",
+        "/api/pairing/enable",
+        "/api/pairing/code",
+        "/api/pairing/claim",
+        "/api/pairing/devices",
+        "/api/pairing/devices/{device_id}/revoke",
+    ],
+    "autopilot_router": [
+        "/api/autopilot/status",
+        "/api/autopilot/download",
+        "/api/autopilot/verify",
+    ],
+    "approvals_router": [
+        "/api/approvals",
+        "/api/approvals/{approval_id}",
+        "/api/approvals/{approval_id}/approve",
+        "/api/approvals/{approval_id}/reject",
+        "/api/approvals/{approval_id}/undo",
+    ],
+    "tasks_router": [
+        "/api/tasks",
+        "/api/tasks/{task_id}",
+        "/api/tasks/{task_id}/run",
+    ],
+    "extension_router": [
+        "/api/extension/status",
+        "/api/extension/action",
+    ],
+    "browser_agent_router": [
+        "/api/browser-agent/run",
+        "/api/browser-agent/runs",
+        "/api/browser-agent/runs/{run_id}",
+        "/api/browser-agent/runs/{run_id}/stop",
+        "/api/browser-agent/runs/{run_id}/resume",
+        "/api/browser-agent/runs/{run_id}/secret",
+    ],
+    "media_router": [
+        "/api/media/banner",
+        "/api/media/image/resize",
+        "/api/media/audio/trim",
+        "/api/media/video/trim",
+        "/api/media/video/vertical",
+    ],
+    "plugins_router": [
+        "/api/plugins",
+        "/api/plugins/install",
+        "/api/plugins/{name}",
+        "/api/plugins/{name}/enable",
+        "/api/plugins/{name}/disable",
+    ],
+    "demo_invoices_router": [
+        "/demo/invoices",
+        "/demo/invoices/login",
+        "/demo/invoices/list",
+        "/demo/invoices/{invoice_id}.pdf",
+        "/demo/invoices/move-date",
+    ],
+}
+
+
+def _registered_paths(app):
+    """All route paths on the app, unwrapping FastAPI's
+    _IncludedRouter wrappers (this FastAPI keeps an included
+    router's routes on original_router, not on app.routes)."""
+    paths = set()
+
+    def walk(routes):
+        for route in routes:
+            original = getattr(route, "original_router", None)
+            if original is not None:
+                walk(original.routes)
+            elif hasattr(route, "routes"):  # Mount (e.g. / frontend)
+                walk(route.routes)
+            elif hasattr(route, "path"):
+                paths.add(route.path)
+
+    walk(app.routes)
+    return paths
+
+
+def test_create_app_registers_all_routers():
+    # Identity check first: each of the 20 router objects must be
+    # among the routers create_app() included. This is the direct
+    # guard against the #16 incident (a router silently dropped
+    # from the include_router list in main.py).
+    from ora_dot.api import (
+        approvals_router, audit_router, autopilot_router,
+        browser_agent_router, browser_router, chat_router,
+        citations_router, documents_router, extension_router,
+        health_router, media_router, memory_router, notes_router,
+        pairing_router, plugins_router, setup_router, skills_router,
+        tasks_router, tools_router,
+    )
+    from ora_dot.demo_invoices import router as demo_invoices_router
+    from ora_dot.main import create_app
+
+    expected_routers = {
+        "health_router": health_router,
+        "chat_router": chat_router,
+        "citations_router": citations_router,
+        "tools_router": tools_router,
+        "audit_router": audit_router,
+        "skills_router": skills_router,
+        "memory_router": memory_router,
+        "documents_router": documents_router,
+        "notes_router": notes_router,
+        "browser_router": browser_router,
+        "setup_router": setup_router,
+        "pairing_router": pairing_router,
+        "autopilot_router": autopilot_router,
+        "approvals_router": approvals_router,
+        "tasks_router": tasks_router,
+        "extension_router": extension_router,
+        "browser_agent_router": browser_agent_router,
+        "media_router": media_router,
+        "plugins_router": plugins_router,
+        "demo_invoices_router": demo_invoices_router,
+    }
+    assert len(expected_routers) == 20
+    assert set(expected_routers) == set(EXPECTED_ROUTES), (
+        "router-name lists disagree — update both")
+
+    app = create_app()
+    included = [
+        getattr(route, "original_router", None) for route in app.routes
+    ]
+    missing_routers = [
+        name for name, router in expected_routers.items()
+        if not any(router is inc for inc in included)
+    ]
+    assert not missing_routers, (
+        "create_app() did not include these routers (#16): "
+        f"{missing_routers}")
+
+    # Path check second: every route each router owns must be
+    # reachable, so dropping a single route fails too.
+    registered = _registered_paths(app)
+    missing = {
+        router: [p for p in paths if p not in registered]
+        for router, paths in EXPECTED_ROUTES.items()
+    }
+    missing = {k: v for k, v in missing.items() if v}
+    assert not missing, (
+        "create_app() is missing routes (router dropped?): "
+        f"{missing}")
