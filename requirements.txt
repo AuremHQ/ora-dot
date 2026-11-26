@@ -1,6 +1,8 @@
 fastapi>=0.115
 uvicorn[standard]>=0.30
 httpx>=0.27
+# Password Vault: Fernet encryption at rest for saved logins.
+cryptography>=42
 playwright>=1.49
 pytest>=8.0
 # Browser agent: the browser-use driver (local Chrome over CDP).

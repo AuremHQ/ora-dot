@@ -27,7 +27,7 @@ SECTIONS = [
     ("Scheduled Tasks", "LIVE"),
     ("Documents & Links", "LIVE"),
     ("Drop Inbox", "LIVE"),
-    ("Vault", "PLANNED"),
+    ("Vault", "LIVE"),
     ("Memory", "LIVE"),
     ("Notes", "LIVE"),
     ("Devices", "LIVE"),
@@ -77,17 +77,18 @@ def test_all_components_exist():
 
 def test_planned_sections_labelled_honestly():
     """A planned feature must say PLANNED on the screen, not look live.
-    Media Studio + Skills & Plugins went LIVE in Lane C (Nov 25), so
-    the honest labels now live on the still-planned slots only (Vault).
-    The two live panes must call their real APIs instead, and the
-    Skills pane must show the SkillSpector score for each plugin."""
+    Media Studio + Skills & Plugins went LIVE in Lane C (Nov 25),
+    Drop Inbox in PR #17, Voice in PR #18, Vault in PR #22 — so no
+    live pane may carry a PLANNED label. The live panes must call
+    their real APIs instead, and the Skills pane must show the
+    SkillSpector score for each plugin."""
     assert "PLANNED — design preview." not in read_src(
         "components/StudioPane.tsx"
     )
     assert "PLANNED — design preview." not in read_src(
         "components/SkillsPane.tsx"
     )
-    assert "PLANNED — design preview." in read_src("components/VaultPane.tsx")
+    assert "PLANNED — design preview." not in read_src("components/VaultPane.tsx")
     # Drop Inbox went LIVE in PR #17, so it no longer carries the
     # "DESIGN APPROVED — not built yet." label — the live pane replaced it.
     # The live pane talks to the Drop Inbox API (status/items/draft/export).
@@ -107,6 +108,23 @@ def test_planned_sections_labelled_honestly():
     assert "/api/media/banner" in client
     assert "/api/plugins/install" in client
 
+
+def test_vault_pane_is_live_and_masked_only():
+    """Vault went LIVE with the Lane A build: real add/list/delete
+    against /api/vault, passwords masked only — no reveal, no copy of
+    a password, no PLANNED label left on the pane."""
+    vault = read_src("components/VaultPane.tsx")
+    assert "PLANNED — design preview." not in vault
+    assert "password_masked" in vault
+    assert "••••••••" in vault
+    assert "Pakka delete kar dun?" in vault
+    assert "Reveal" not in vault
+    assert "Copy password" not in vault
+    assert "session-only" not in vault
+    client = (SRC / "api" / "client.ts").read_text(encoding="utf-8")
+    assert "vault:" in client
+    assert "/api/vault" in client
+    assert "confirm_again" in client
 
 def test_voice_is_honestly_live():
     """Voice went LIVE (Lane B, Nov 25): read-aloud + push-to-talk are

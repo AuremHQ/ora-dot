@@ -25,6 +25,9 @@
   content hash, noticed time, state). No file contents, no draft text.
 - voice_settings (v10): the Voice pane's three separate settings
   (ASR language / reply language / voice) — one row, id = 1.
+- vault_logins (v11): Password Vault saved logins. password_enc holds
+  the Fernet ciphertext of the password, never the password itself —
+  the key lives in <data_dir>/vault.key (0600), never in the DB.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -34,7 +37,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -374,6 +377,30 @@ CREATE TABLE IF NOT EXISTS voice_settings (
 );
 """)
 
+    @staticmethod
+    def _migrate_v11(conn: sqlite3.Connection) -> None:
+        """Idempotent v11 migration: Password Vault logins table (PR #22).
+
+        Renumbered from the branch's v7 — P0 already took v8, #17 took
+        v9 and #18 took v10. password_enc holds the Fernet ciphertext
+        of the password, never the password itself; the key lives in
+        <data_dir>/vault.key (0600), never in the DB. CREATE TABLE /
+        CREATE INDEX IF NOT EXISTS, so running it twice (or on a fresh
+        database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS vault_logins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site TEXT NOT NULL,
+    username TEXT NOT NULL,
+    password_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
+""")
+
 
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
@@ -395,6 +422,7 @@ MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
+    (11, Database._migrate_v11),
 ]
 
 
