@@ -243,7 +243,19 @@ class Database:
     def _init(self) -> None:
         with _lock, self._connect() as conn:
             conn.executescript(_SCHEMA)
-            self._migrate_v8(conn)
+            applied = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT version FROM schema_migrations")
+            }
+            for version, migrate in MIGRATIONS:
+                if version not in applied:
+                    migrate(conn)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO schema_migrations "
+                        "(version) VALUES (?)",
+                        (version,),
+                    )
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
                 (SCHEMA_VERSION,),
@@ -256,10 +268,10 @@ class Database:
         to EXISTING user databases. CREATE TABLE IF NOT EXISTS only
         helps fresh databases — without this step a column-add would
         silently never reach a database created by an older version.
-        There is no migration machinery in this codebase (no ALTER
-        TABLE anywhere before v8), so this step is explicit: check
-        each column with PRAGMA table_info, add only the missing one.
-        Safe to run on every open, on v6/v7/v8 databases alike.
+        This is the first entry of the ordered MIGRATIONS list below:
+        check each column with PRAGMA table_info, add only the
+        missing one. Safe to run on every open, on v6/v7/v8 databases
+        alike.
         v7 is skipped on purpose: PRs #17/#18/#22 each already use v7
         for different tables, so P0 targets v8 to avoid colliding.
         """
@@ -287,6 +299,27 @@ class Database:
     def query_one(self, sql: str, params=()):
         rows = self.query(sql, params)
         return rows[0] if rows else None
+
+
+# Ordered, idempotent schema migrations. Each entry is
+# (version, function) where function(conn) upgrades a database to
+# that version and is safe to run more than once — it checks before
+# it alters (see _migrate_v8). Database._init() applies every
+# migration whose version is not yet recorded in schema_migrations,
+# in version order, and records each one it applies.
+#
+# Rules for adding one (P1 pre-step, 2026-11-25):
+# - Append at the end with the NEXT version number — never renumber
+#   an existing entry, and never reuse a version. v7 was claimed by
+#   three PRs at once (#17/#18/#22), so P0 skipped to v8; the next
+#   migrations take v9, v10, v11 in merge order (#17→v9, #18→v10,
+#   #22→v11). SCHEMA_VERSION must stay equal to the highest version
+#   in this list.
+# - A table that CREATE TABLE IF NOT EXISTS already creates on every
+#   init (like #21's version-neutral `preferences`) needs no entry.
+MIGRATIONS = [
+    (8, Database._migrate_v8),
+]
 
 
 def row_to_dict(row: sqlite3.Row) -> dict:
