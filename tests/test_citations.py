@@ -435,9 +435,12 @@ def test_citations_survive_restart(tmp_path):
 
 # --- routing gap: docs list for every skill -------------------------------
 
-def test_docs_list_injected_for_all_skills(tmp_path):
-    """The search-miss routing gap: general-assistant never saw the
-    exact document titles. Now every skill gets the list."""
+def test_docs_list_injected_only_in_document_mode(tmp_path):
+    """P0 behaviour change (reverses the old test of the same name):
+    the document list goes ONLY to document/RAG mode now — a
+    general turn must not see the store's titles, or every casual
+    greeting looks like a document turn and can raise the
+    "No sources" flag. A document skill still gets the list."""
     db = Database(tmp_path / "test.sqlite3")
     settings = Settings(data_dir=tmp_path, workdir=tmp_path)
     _seed_proposals(db, settings)
@@ -446,10 +449,19 @@ def test_docs_list_injected_for_all_skills(tmp_path):
         db, settings, adapter, "hi there",
         skill_name="general-assistant")
     assert result["skill"] == "general-assistant"
-    assert "Documents in the store" in adapter.system_prompt
-    assert "Northline proposal" in adapter.system_prompt
-    assert "Bluepeak proposal" in adapter.system_prompt
-    assert "use search_documents" in adapter.system_prompt
+    assert "Documents in the store" not in adapter.system_prompt
+    assert "Northline proposal" not in adapter.system_prompt
+    # The one-line general hint replaces the citation instruction.
+    assert "Use search_documents only if the user asks about their " \
+           "saved documents." in adapter.system_prompt
+    adapter2 = CapturingAdapter()
+    result2 = agent.run_chat(
+        db, settings, adapter2, "summarize this document",
+        skill_name="document-summarize")
+    assert result2["skill"] == "document-summarize"
+    assert "Documents in the store" in adapter2.system_prompt
+    assert "Northline proposal" in adapter2.system_prompt
+    assert "Bluepeak proposal" in adapter2.system_prompt
 
 
 def test_read_file_yields_passage_ids(tmp_path):

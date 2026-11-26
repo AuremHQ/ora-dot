@@ -8,8 +8,10 @@ ONLY the five browser tools. Reads run at once; a sensitive action
 opens an approval card and the run PAUSES (status
 ``awaiting_approval``) until the user approves or rejects it. On
 approve, the run resumes and the model re-calls the same tool — the
-gate's ``find_executed`` returns the executed result instead of
-running twice. On reject, the run stops cleanly with a plain message.
+gate's ``find_executed`` replays the STORED successful result instead
+of running twice (a failed execution is never replayed: it stays
+retryable with a fresh approval). On reject, the run stops cleanly
+with a plain message.
 
 Secrets (a password the user types at run time) live ONLY in the
 module-level ``_RUN_SECRETS`` dict, keyed by run id — never in the
@@ -145,18 +147,24 @@ def run_secrets(run_id: int) -> dict:
 
 
 def _step_what(action: dict, result: dict) -> str:
-    """One plain line for the step list — what happened, in words."""
+    """One plain line for the step list — what happened, in words.
+    P0: prefer the real element the driver observed (visible text /
+    aria-label) over the raw CSS selector."""
     tool = action.get("tool", "")
     args = action.get("args") or {}
+    element = (result or {}).get("element") or {}
+    label = (str(element.get("text") or "").strip()
+             or str(element.get("aria_label") or "").strip()
+             or str(element.get("tag") or "").strip())
     if tool == "browser_open":
         return f"Opened {args.get('url', '')}"
     if tool == "browser_read":
         return "Read the open page"
     if tool == "browser_click":
-        return f"Clicked {args.get('selector', '')}"
+        return f"Clicked {label or args.get('selector', '')}"
     if tool == "browser_fill":
         cred = " (login field)" if args.get("allow_credentials") else ""
-        return f"Typed into {args.get('selector', '')}{cred}"
+        return f"Typed into {label or args.get('selector', '')}{cred}"
     if tool == "browser_download":
         return f"Downloaded {result.get('filename') or args.get('url', '')}"
     if tool == "browser_close":
@@ -173,9 +181,10 @@ def _sanitise_action(action: dict, turn: int) -> dict:
         args = {"selector": args.get("selector", ""),
                 "credential": bool(args.get("allow_credentials"))}
     result = action.get("result") or {}
-    # A gated download runs at approval time, outside any turn — the
-    # re-call after approval only gets the dedupe note, with no
-    # filename. The file name is the URL's own name in that case.
+    # P0: a gated download's re-call after approval replays the
+    # STORED result (find_executed returns result_ok rows with
+    # result_json), so the filename comes back with it. The URL-name
+    # fallback below only covers a result that never carried one.
     filename = str(result.get("filename", ""))[:200]
     if not filename and action.get("tool") == "browser_download" \
             and result.get("ok"):

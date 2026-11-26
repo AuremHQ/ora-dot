@@ -264,3 +264,34 @@ async def scheduler_loop(app, poll_seconds: int = 60) -> None:
             # via run_task. Nothing here may raise.
             pass
         await asyncio.sleep(poll_seconds)
+
+
+# P0: one scheduler loop per process. The lifespan starts the loop,
+# and a second create_app() / a double lifespan entry in the same
+# process must not start a second loop sweeping the same tasks.
+_LOOP_TASK = None
+
+
+def start_scheduler_loop(app, poll_seconds: int = 60):
+    """Start the loop once; return the running task when one already
+    exists in this process (a second caller shares it, it does not
+    start another). Returns None only when the caller should not
+    start anything — never: the task is always created or shared."""
+    global _LOOP_TASK
+    if _LOOP_TASK is not None and not _LOOP_TASK.done():
+        return _LOOP_TASK
+    _LOOP_TASK = asyncio.create_task(
+        scheduler_loop(app, poll_seconds=poll_seconds))
+    return _LOOP_TASK
+
+
+def stop_scheduler_loop(task) -> None:
+    """Cancel the loop task the lifespan started, and clear the
+    process guard — but only when the task being stopped IS the
+    recorded one (a shared task outlives a second lifespan entry;
+    its owner stops it)."""
+    global _LOOP_TASK
+    if task is not None:
+        task.cancel()
+    if _LOOP_TASK is task:
+        _LOOP_TASK = None
