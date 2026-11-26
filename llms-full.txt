@@ -1,0 +1,149 @@
+# ORA Dot — full documentation for LLMs
+
+> This file is the full companion to `llms.txt`. Everything below is drawn from the repo's own README.md and SPEC.md (main, 24 Nov 2026). Where the README states an honest limit, it is repeated here — do not present those items as finished.
+
+## 1. What ORA Dot is
+
+ORA Dot is a local-first AI workspace by Aurem™ (trademark application pending, CIPO application 2492318) that lives on the user's own computer. You talk to it in plain words and it does the work — chat, documents, coding, research, files, notes, tasks, memory, and actions — on open-source models (Ollama first). It is a standalone product, not a feature of another app: its own repo, database, installer, and release cycle. Related product: Ora by Aurem (https://auremcto.com/).
+
+Dot is not a cloud service and not a website. It has no public website, so there is no sitemap.xml, robots.txt, or canonical URL for Dot itself. The frontend is served by the backend on loopback only (http://127.0.0.1:8898).
+
+## 2. Stack
+
+| Layer | Choice |
+|---|---|
+| Backend | Python 3.12 / 3.13, FastAPI + Uvicorn |
+| Frontend | React + TypeScript + Vite 8.3.8 |
+| Database | SQLite, WAL mode, migrations |
+| Model runtime | Ollama first (default model `qwen3:8b`) |
+| Alternative runtime | OpenAI-compatible local endpoint (e.g. llama.cpp server) |
+| Live updates | SSE + snapshot recovery |
+| Packaging | Windows installer first (NSIS 3, `installer/ORADotSetup.exe`), Linux next |
+
+## 3. Run it
+
+```bash
+ollama serve
+ollama pull qwen3:8b
+cd ora-dot
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+ORA_DOT_MODEL=qwen3:8b PYTHONPATH=backend .venv/bin/python -m ora_dot.main
+cd frontend && npm install && npm run build
+```
+
+Then open http://127.0.0.1:8898 — chat on the left, audit log on the right.
+
+Settings (environment): `ORA_DOT_MODEL` (default `qwen3:8b`), `ORA_DOT_OLLAMA_URL` (default `http://localhost:11434`), `ORA_DOT_DATA_DIR` (default `<repo>/data`), `ORA_DOT_WORKDIR` (default `$HOME`), `ORA_DOT_PORT` (default `8898`, loopback only), `ORA_DOT_BROWSER_TIMEOUT` (default `60`), `ORA_DOT_PUBLIC_URL` (empty by default; the address the phone reaches the app at — a tunnel URL or LAN address).
+
+## 4. Permission model v2 (Teji's decision, 24 Nov 2026)
+
+Full PC control WITH user approval gates. This replaces the Nov 15 full-access call.
+
+1. No autonomous action — Dot never acts on its own.
+2. User asks for data → Dot fetches it from anywhere on the PC.
+3. User asks to change or arrange something → Dot does it, after the user approves (Approve click).
+4. Delete → the user confirms TWICE.
+5. A scheduled task is a standing approval — it runs later with no prompts.
+6. Chrome extension + full GUI control (cursor, click, typing), under the same gates.
+
+What stays from P0: per-install token, host validation, Origin allowlist. The audit log records every action. The self-improvement loop stays gated (Loop C style).
+
+## 5. API
+
+- `GET /api/health` — status, model, Ollama reachable, audit count
+- `GET /api/models` — local Ollama models
+- `POST /api/chat` — `{message, conversation_id?}` → `{reply, conversation_id, actions}` (also accepts an optional `skill`, returns `{reply, conversation_id, actions, skill, structured}`)
+- `POST /api/tools/run` — `{tool, args}` → run one tool directly (audited)
+- `GET /api/audit?limit=` — audit log, newest first
+- `GET /api/conversations/{id}` — one conversation with messages
+- `GET /api/browser/status` — is the browser worker running, what page is open
+- `POST /api/browser/close` — stop the browser worker
+- `GET /api/skills` — the skill list (name, description, tools)
+- `GET /api/skills/{name}` — one skill, with its output fields
+- `GET /api/memory?status=` — list memory (all, approved, or proposed)
+- `POST /api/memory` — add memory (`{key, kind, content, approved}`)
+- `POST /api/memory/{id}/approve` — approve a proposed item
+- `DELETE /api/memory/{id}` — delete a memory item
+- `GET /api/documents?q=` — list or search documents; `POST /api/documents`; `GET/PUT/DELETE /api/documents/{id}`
+- `GET /api/notes?q=` — list or search notes; `POST /api/notes`; `GET/PUT/DELETE /api/notes/{id}`
+- `GET /api/setup/status`, `POST /api/setup/owner`, `PUT /api/setup/owner`
+- `GET /api/pairing/status`, `POST /api/pairing/enable`, `POST /api/pairing/code`, `POST /api/pairing/claim`, `GET /api/pairing/devices`, `POST /api/pairing/devices/{id}/revoke`, `GET /pair`
+- Media Studio: `POST /api/media/banner`, `/api/media/image/resize`, `/api/media/video/trim`, `/api/media/video/vertical`, `/api/media/audio/trim`
+- Plugins: `GET /api/plugins`, `GET /api/plugins/builtin`, `POST /api/plugins/install`, `POST /api/plugins/{name}/enable|disable`, `DELETE /api/plugins/{name}`
+
+## 6. Tools (15)
+
+`shell`, `read_file`, `write_file`, `list_dir`, `remember`, `search_documents`, `save_document`, `search_notes`, `save_note`, `browser_open`, `browser_read`, `browser_click`, `browser_fill`, `browser_download`, `browser_close`. Every call is written to the audit log.
+
+## 7. Skills (15, Phase 2)
+
+One skill per request. The app picks the skill from the user's words (or the user picks one in the chat box — "Auto" lets it choose). Each skill is a small JSON file in `backend/ora_dot/skills/` — a description, the words that route to it, the tools it may use, and the structured result it returns. The model is asked to answer as one JSON object with exactly those fields; when it cannot, the plain-text answer still stands. Every chat turn writes a `skill` event to the audit log.
+
+The starter pack: general-assistant, code-explain, code-write, code-fix, code-review, test-author, document-summarize, document-draft, document-compare, research-public-web, workspace-plan, notes-organize, files-organize, spreadsheet-analyze, schedule-task.
+
+## 8. Citations
+
+P0 security + P1 + P2 citations + Model Autopilot + UI rebuild are merged on main (24 Nov 2026). The `research-public-web` skill uses the browser tools, so web research actually fetches pages and answers with sources (page URLs) instead of answering from the model's memory. `general-assistant` also has `browser_open` / `browser_read` (read-only web).
+
+## 9. Browser worker (Phase 4)
+
+The app does not drive a browser directly. It talks to an isolated worker — a separate process running Playwright/Chromium with its own profile in `<data_dir>/browser-profile`. The worker starts on the first browser tool call and stops when the app shuts down (or on `POST /api/browser/close`). Every page opened and every action taken is its own `browser` audit event, on top of the `tool` event; page text and filled-in values are never written to the audit log.
+
+Bounds: public http(s) URLs only — no `file://`, no `javascript:`, no localhost / private-network addresses. A login or one-time-code field is NOT filled unless `allow_credentials` is true — only when the user explicitly asked for a login to be entered. Purchase and checkout controls are NOT clicked — no purchases through the browser in Phase 4. Downloads land only in `<data_dir>/downloads`, under a sanitised file name.
+
+## 10. Memory, documents, notes (Phase 3)
+
+Memory — user-approved, local only. The user adds a memory item directly (approved) or approves what the model proposes. The model can only propose, through the `remember` tool — proposed items are invisible to the model until the user approves them. The user can see and delete every item in the Memory tab. Kinds: preference, fact, instruction, project. Approved memory is added to every chat turn's system prompt. Nothing leaves the machine.
+
+Documents — the document store. Managed documents are created in the app and live in `<data_dir>/documents/<id>.md` (deleted with the row). Registered documents point at an existing file anywhere on the machine — the app reads them but never deletes them. `search_documents` searches title, path, and content.
+
+Notes — title, body, tags. `search_notes` / `save_note`; the user edits them in the Notes tab.
+
+## 11. Owner setup + device pairing (Phase 5)
+
+First launch: the app asks who the owner is (name + default model) before anything else. The owner row lives in the local SQLite database and is never sent anywhere. Owner setup is refused over the tunnel or the local network — only the desktop on this machine may claim ownership.
+
+Pairing your phone: pairing is OFF by default. Turn it on in the Devices tab, make a pairing code, and show the QR to your phone. The phone scans it, opens the pairing page, claims the code with a device name, and gets the same app — chat, tools, memory, documents. The phone needs only a browser; the model never runs on the phone. A code works once and expires in 10 minutes. Revoking a device cuts its access off at once. Every action the phone takes is audited as `device:<name>`.
+
+For the phone to reach the app, set `ORA_DOT_PUBLIC_URL` to the tunnel URL. Without it, the QR shows the loopback URL, which is only good for testing on the machine itself.
+
+Honest limit: the gate tells the desktop from the phone by the Host header (the desktop opens `127.0.0.1`, the phone comes in on the tunnel hostname). The Host header is not a secret — a client that already has the tunnel URL can forge it and walk past the gate. Full token auth for every request, desktop included, is a later step.
+
+## 12. Windows installer (Phase 6)
+
+A real Windows installer: `installer/ORADotSetup.exe` (NSIS 3, built on the VM with `makensis` — see `installer/BUILD.md`). Double-click it on a Windows PC. It installs per-user, no admin, into `%LOCALAPPDATA%\ORA dot`. It checks for Python 3.12+ and Ollama and installs whichever is missing, creates a Python venv, installs the dependencies, installs Chromium for the browser worker, and puts shortcuts on the Desktop and Start Menu. First launch starts Ollama, pulls the default model `qwen3:8b` (~5 GB, once only), starts the server on `http://127.0.0.1:8898`, and opens the browser. Uninstall from Settings → Apps — it asks before deleting your data.
+
+Honest limit: the `.exe` was verified on the VM past compiling (PE32 / Nullsoft Installer; 7z lists and extracts all 38 payload files, manifest hashes 38/38 clean) — but it has not been run on a Windows PC yet. That install run is still owed.
+
+## 13. Media Studio + Plugins (Phase 2, Lane C, 25 Nov 2026)
+
+Media Studio engine (banner SVG, FFmpeg image resize, video trim + 9:16 crop, audio trim) and Skills/Plugins loader with the SkillSpector scan gate (critical/high findings block install, nothing copied; install needs explicit approval; uninstall needs two confirmations). Media tools are mutating under the v2 gate, so a chat/extension call opens an approval card naming the exact job.
+
+## 14. Tests
+
+```bash
+.venv/bin/python -m pytest tests/test_audit.py tests/test_tools.py tests/test_agent.py tests/test_skills.py tests/test_memory_docs.py tests/test_browser.py tests/test_pairing.py tests/test_installer.py -q
+```
+
+Suite on main: 134 passed / 8 skipped / 0 failed (24 Nov 2026); the v2 branch adds 11 tests (145/8/0), zero regressions.
+
+## 15. What is NOT here yet
+
+- No repo / push / deploy (needs Teji's go) — note: this line in the README predates the repo's existence; Dot now has this private repo.
+- No OpenDots code — license still undecided; everything is from scratch.
+- No real-phone QR test yet — the pairing flow was verified with curl simulating the phone, not by scanning the QR on a real phone.
+- No full token auth for every request.
+- No real install run of `ORADotSetup.exe` on a Windows PC yet.
+- Drop Inbox design approved (23 Nov) — build not started.
+- Live voice: interrupt V1 stopped on Teji's order (23 Nov); TTS unblocked (Kokoro bench 14/14, Magpie v2602 ready); the TTS bake-off restart is Teji's call.
+- No cloud account system. One owner, one local install. No user data leaves the machine except when the user asks for web research or a cloud model (BYO key), and then the app says so first.
+- No multi-user / enterprise tenancy.
+- No guaranteed factual accuracy. The model can be wrong. The app says what it checked and what it did not check.
+
+## 16. Source files
+
+- `README.md` — how to run it
+- `SPEC.md` — product specification, phases 0–6 (note: SPEC.md §2 records the Nov 15 full-access decision, which the Nov 24 permission-model v2 decision in the README supersedes — the README is current)
+- `docs/dot-browser-agent-design.md` — browser agent design
+- `docs/schema.jsonld` — machine-readable brand and product facts (schema.org JSON-LD)

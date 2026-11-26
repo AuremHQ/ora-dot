@@ -1,0 +1,28 @@
+# ORA Dot
+
+> ORA Dot is a local-first AI workspace by Aurem™ that lives on the user's own computer. You talk to it in plain words and it does the work — chat, documents, coding, research, files, notes, tasks, memory, and actions — on open-source models (Ollama first, default model qwen3:8b). It runs on the user's own PC (FastAPI backend on loopback port 8898, React + TypeScript frontend, SQLite database). Answers to research questions cite their sources. Full PC control works only with user approval gates — Dot never acts on its own. No data leaves the machine except when the user asks for web research or a cloud model with their own key.
+
+## About ORA Dot
+
+- [README — what ORA Dot is, how to run it, API, skills, browser worker, pairing, installer](README.md)
+- [SPEC — product specification, phases 0–6](SPEC.md)
+- [Browser agent design](docs/dot-browser-agent-design.md)
+- [Machine-readable brand and product facts (schema.org JSON-LD)](docs/schema.jsonld)
+
+## Key facts
+
+- **Maker:** Aurem™ (trademark application pending, CIPO application 2492318). Related product: Ora by Aurem (https://auremcto.com).
+- **What it is:** a local-first desktop AI assistant / AI workspace. Standalone product, not a feature of another app: its own repo, database, installer, and release cycle.
+- **What it is not:** not a cloud service, not a website, not a chatbot that answers from memory alone. Dot has no public website, so there is no sitemap.xml, robots.txt, or canonical URL for Dot itself.
+- **Stack:** Python FastAPI backend + Uvicorn, React + TypeScript + Vite frontend, SQLite (WAL mode), Ollama (default model qwen3:8b). Windows installer first (NSIS, `installer/ORADotSetup.exe`); Linux next.
+- **Permission model v2 (24 Nov 2026):** full PC control WITH user approval gates. No autonomous action. The user asks for data and Dot fetches it; the user asks for a change and Dot does it after approval; delete needs two confirmations; a scheduled task is a standing approval. Per-install token, host validation, Origin allowlist. Every action is written to an audit log.
+- **Citations:** research answers cite their sources (page URLs). P1 + P2 citations work is merged on main.
+- **Skills:** 15-skill starter pack (general-assistant, code-explain, code-write, code-fix, code-review, test-author, document-summarize, document-draft, document-compare, research-public-web, workspace-plan, notes-organize, files-organize, spreadsheet-analyze, schedule-task). One skill per request; the model answers as one JSON object with the skill's fields.
+- **Tools:** 15 tools the model can call (shell, read_file, write_file, list_dir, remember, search_documents, save_document, search_notes, save_note, browser_open, browser_read, browser_click, browser_fill, browser_download, browser_close). Every call is audited.
+- **Memory, documents, notes:** user-approved memory only (proposed items are invisible to the model until approved); managed and registered documents; notes with tags. All local only.
+- **Phone pairing:** pairing is OFF by default; one-time code, 10-minute expiry, QR code; the phone gets the same app in a browser. The model never runs on the phone.
+- **Browser worker:** isolated Playwright/Chromium process; public http(s) URLs only; no login fields unless the user explicitly asked; no purchases through the browser.
+
+## Optional
+
+- [Full documentation (llms-full.txt)](llms-full.txt)
