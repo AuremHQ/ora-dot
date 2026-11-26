@@ -298,6 +298,58 @@ export interface ExtensionStatus {
   pending_approvals: number;
 }
 
+// Dot v2 — Media Studio (Phase 2): one local creative job. Every
+// result is {ok, path?, ...} or {ok: false, error} — a failure is
+// data, shown as-is, never a fake success.
+export interface MediaResult {
+  ok: boolean;
+  path?: string;
+  preset?: string;
+  width?: number;
+  height?: number;
+  format?: string;
+  start_seconds?: number;
+  duration_seconds?: number;
+  error?: string;
+}
+
+// Dot v2 — Skills / Plugins (Phase 2): one installed plugin, one
+// refused install, one SkillSpector finding. The score is shown for
+// every plugin; a blocked install shows its findings, not silence.
+export interface PluginEntry {
+  name: string;
+  source: string;
+  path: string;
+  enabled: boolean;
+  score: number | null;
+  severity: string | null;
+  installed_at: string;
+}
+
+export interface PluginFinding {
+  severity: string | null;
+  category: string | null;
+  pattern: string | null;
+  file: string | null;
+  line: number | null;
+}
+
+export interface PluginRefusal {
+  name: string;
+  source: string;
+  score: number | null;
+  severity: string | null;
+  reason: string;
+  findings: PluginFinding[];
+  at: string;
+}
+
+export interface BuiltinPlugin {
+  name: string;
+  path: string;
+  description: string;
+}
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -561,6 +613,85 @@ export const api = {
       req<{ ok: boolean; result?: unknown; error?: string }>(
         "/api/extension/action",
         { method: "POST", body: JSON.stringify({ tool, args }) },
+      ),
+  },
+  // Phase 2 Media Studio: banner / image resize / video trim /
+  // vertical 9:16 crop / audio trim. All local, all audited; the
+  // banner needs no FFmpeg, the rest do (the backend says so when
+  // FFmpeg is missing — the pane shows that error as-is).
+  media: {
+    banner: (title: string, preset: string, subtitle: string) =>
+      req<MediaResult>("/api/media/banner", {
+        method: "POST",
+        body: JSON.stringify({ title, preset, subtitle }),
+      }),
+    imageResize: (path: string, width: number, height: number) =>
+      req<MediaResult>("/api/media/image/resize", {
+        method: "POST",
+        body: JSON.stringify({ path, width, height }),
+      }),
+    videoTrim: (path: string, start_seconds: number, duration_seconds: number) =>
+      req<MediaResult>("/api/media/video/trim", {
+        method: "POST",
+        body: JSON.stringify({ path, start_seconds, duration_seconds }),
+      }),
+    videoVertical: (path: string) =>
+      req<MediaResult>("/api/media/video/vertical", {
+        method: "POST",
+        body: JSON.stringify({ path }),
+      }),
+    audioTrim: (
+      path: string,
+      start_seconds: number,
+      duration_seconds: number,
+      fade_out_seconds = 0,
+    ) =>
+      req<MediaResult>("/api/media/audio/trim", {
+        method: "POST",
+        body: JSON.stringify({ path, start_seconds, duration_seconds, fade_out_seconds }),
+      }),
+  },
+  // Phase 2 Skills / Plugins: list installed + refused, install from
+  // a local folder (approved=true IS the explicit user approval —
+  // the pane shows the scan result and asks first), enable/disable,
+  // and uninstall with two confirmations (v2 delete rule).
+  plugins: {
+    list: () =>
+      req<{ plugins: PluginEntry[]; refused: PluginRefusal[] }>(
+        "/api/plugins",
+      ),
+    builtin: () => req<{ builtin: BuiltinPlugin[] }>("/api/plugins/builtin"),
+    install: (path: string, approved: boolean) =>
+      req<{
+        ok: boolean;
+        blocked?: boolean;
+        plugin?: PluginEntry;
+        score?: number | null;
+        severity?: string | null;
+        reason?: string;
+        findings?: PluginFinding[];
+        error?: string;
+      }>("/api/plugins/install", {
+        method: "POST",
+        body: JSON.stringify({ path, approved }),
+      }),
+    enable: (name: string) =>
+      req<{ ok: boolean; plugin?: PluginEntry; error?: string }>(
+        `/api/plugins/${encodeURIComponent(name)}/enable`,
+        { method: "POST" },
+      ),
+    disable: (name: string) =>
+      req<{ ok: boolean; plugin?: PluginEntry; error?: string }>(
+        `/api/plugins/${encodeURIComponent(name)}/disable`,
+        { method: "POST" },
+      ),
+    uninstall: (name: string, confirm: boolean, confirm_again: boolean) =>
+      req<{ ok: boolean; removed?: string; error?: string }>(
+        `/api/plugins/${encodeURIComponent(name)}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again }),
+        },
       ),
   },
 };

@@ -1289,6 +1289,32 @@ def list_plugins_endpoint(request: Request):
     return plugin_loader.list_plugins(_settings(request))
 
 
+@plugins_router.get("/api/plugins/builtin")
+def list_builtin_plugins_endpoint(request: Request):
+    """Skills that ship with Dot, ready to install with one click.
+
+    Lane C addition (not in PR #16): the Skills pane needs the
+    server-side path of the built-in pack — the browser cannot know
+    it. Only the name, path and description leave the machine, and
+    only to the desktop (local-only, like install).
+    """
+    denied = _local_only(request, "Plugin install")
+    if denied is not None:
+        return denied
+    from pathlib import Path
+
+    builtin = (Path(__file__).resolve().parent.parent
+               / "plugins_builtin" / "cinematic")
+    return {"builtin": [{
+        "name": "cinematic",
+        "path": str(builtin),
+        "description": "Built-in Cinematic Skill — banners, photo "
+                       "resize, video trim, Reels 9:16 crop, audio "
+                       "trim. Ships with Dot; installs behind the "
+                       "SkillSpector scan gate like any other skill.",
+    }]}
+
+
 @plugins_router.post("/api/plugins/install")
 def install_plugin_endpoint(body: PluginInstallRequest, request: Request):
     denied = _local_only(request, "Plugin install")
