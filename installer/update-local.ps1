@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Safe local update for ORA Dot on Windows (P0 reliability patch).
   Run ON THE PC, from the ora-dot git clone, with Teji's go.
