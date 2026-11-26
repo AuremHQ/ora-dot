@@ -9,10 +9,14 @@ import { useCallback, useEffect, useState } from "react";
  *   auto-collapses below 1180px and expands above it. The stored
  *   choice always wins over the auto rule once the user has toggled.
  * - Mobile (<768px) is separate: the sidebar becomes a slide-over
- *   drawer owned by App's sideOpen state, not this hook. */
+ *   drawer owned by App's sideOpen state, not this hook. The rail
+ *   never applies below 768px: the drawer always renders expanded,
+ *   even with a persisted collapsed choice, and its collapse toggle
+ *   is hidden (see styles.css). */
 
 const STORAGE_KEY = "ora-dot-sidebar-collapsed";
 const AUTO_COLLAPSE_WIDTH = 1180;
+const MOBILE_WIDTH = 768;
 
 function readPref(): boolean | null {
   try {
@@ -29,15 +33,20 @@ export function useCompactSidebar() {
   const [narrow, setNarrow] = useState<boolean>(
     () => window.innerWidth < AUTO_COLLAPSE_WIDTH,
   );
+  const [mobile, setMobile] = useState<boolean>(
+    () => window.innerWidth < MOBILE_WIDTH,
+  );
 
   useEffect(() => {
-    const onResize = () =>
+    const onResize = () => {
       setNarrow(window.innerWidth < AUTO_COLLAPSE_WIDTH);
+      setMobile(window.innerWidth < MOBILE_WIDTH);
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const collapsed = pref ?? narrow;
+  const collapsed = mobile ? false : (pref ?? narrow);
 
   const toggle = useCallback(() => {
     setPref((prev) => {
