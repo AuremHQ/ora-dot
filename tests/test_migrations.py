@@ -3,19 +3,21 @@ router-registration guard.
 
 Migration tests:
 1. MIGRATIONS is ordered by version, versions are unique, and the
-   highest version equals SCHEMA_VERSION (8 — P0's v8, never
-   renumbered).
+   highest version equals SCHEMA_VERSION (9 — PR #17's v9 on top of
+   P0's v8, never renumbered).
 2. _init is idempotent: opening the same database twice leaves the
    schema (tables, columns, indexes) and schema_migrations identical.
 3. A v6 database (approvals table WITHOUT the three v8 columns, no
-   row in schema_migrations) gets the columns added and version 8
-   recorded on open; a v8 database is left untouched.
+   row in schema_migrations) gets the columns added and versions 8
+   and 9 recorded on open; a v9 database is left untouched. A v8
+   database (drop_inbox tables + version 9 removed) gets the v9
+   migration on open.
 
 Router guard (#16 incident: routers were silently missing from
 create_app(), so endpoints 404'd with no test failing):
-create_app() must register ALL 21 routers — the 18 defined in
+create_app() must register ALL 22 routers — the 18 defined in
 api/__init__.py plus autopilot_router and demo_invoices_router,
-plus profile_router (PR #21).
+plus profile_router (PR #21) and drop_inbox_router (PR #17).
 Every route path each router owns is asserted present in app.routes,
 so dropping any router (or any of its routes) fails this test.
 """
@@ -102,7 +104,7 @@ def test_migrations_ordered_unique_and_capped_by_schema_version():
     assert versions[-1] == SCHEMA_VERSION, (
         f"highest migration {versions[-1]} != SCHEMA_VERSION "
         f"{SCHEMA_VERSION}")
-    assert SCHEMA_VERSION == 8, "P0's v8 must not be renumbered"
+    assert SCHEMA_VERSION == 9, "P1: v9 (PR #17) is the highest version"
     for version, fn in MIGRATIONS:
         assert callable(fn), f"migration {version} is not callable"
 
@@ -111,14 +113,14 @@ def test_init_idempotent_second_open_changes_nothing(tmp_path):
     path = tmp_path / "test.sqlite3"
     Database(path)
     first = _schema_snapshot(path)
-    assert _applied_versions(path) == {8}
+    assert _applied_versions(path) == {8, 9}
     assert set(V8_COLUMNS) <= {
         c[0] for c in first[1]["approvals"]}
 
     Database(path)  # second open: must be a no-op
     second = _schema_snapshot(path)
     assert second == first, "second _init changed the schema"
-    assert _applied_versions(path) == {8}
+    assert _applied_versions(path) == {8, 9}
 
 
 def test_v6_database_gets_v8_migration_on_open(tmp_path):
@@ -139,27 +141,58 @@ def test_v6_database_gets_v8_migration_on_open(tmp_path):
 
     Database(path)
 
-    assert _applied_versions(path) == {8}
+    assert _applied_versions(path) == {8, 9}
     cols = {
         c[1] for c in sqlite3.connect(str(path)).execute(
             "PRAGMA table_info(approvals)")}
     assert set(V8_COLUMNS) <= cols
+    # The v9 migration ran on the same open: Drop Inbox tables exist.
+    tables = {
+        r[0] for r in sqlite3.connect(str(path)).execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"drop_inbox_config", "drop_inbox_items"} <= tables
 
 
-def test_v8_database_skips_migration(tmp_path):
-    path = tmp_path / "v8.sqlite3"
+def test_v9_database_skips_migration(tmp_path):
+    # Renamed from test_v8_database_skips_migration: a fresh database
+    # is v9 now, and a second open must still be a no-op.
+    path = tmp_path / "v9.sqlite3"
     Database(path)
     before = _schema_snapshot(path)
     Database(path)
     assert _schema_snapshot(path) == before
+    assert _applied_versions(path) == {8, 9}
+
+
+def test_v8_database_gets_v9_migration_on_open(tmp_path):
+    """A database that stopped at v8 (Drop Inbox tables + version 9
+    removed, simulating a user DB from before PR #17) gains the v9
+    tables and indexes on open, and version 9 is recorded."""
+    path = tmp_path / "v8only.sqlite3"
+    Database(path)
+    assert _applied_versions(path) == {8, 9}
+    conn = sqlite3.connect(str(path))
+    conn.execute("DROP TABLE IF EXISTS drop_inbox_items")
+    conn.execute("DROP TABLE IF EXISTS drop_inbox_config")
+    conn.execute("DELETE FROM schema_migrations WHERE version = 9")
+    conn.commit()
+    conn.close()
     assert _applied_versions(path) == {8}
+
+    Database(path)
+
+    assert _applied_versions(path) == {8, 9}
+    tables, _, indexes = _schema_snapshot(path)
+    assert {"drop_inbox_config", "drop_inbox_items"} <= tables
+    assert {"idx_drop_inbox_state", "idx_drop_inbox_version"} <= indexes
 
 
 # ------------------------------------------------------------------
 # Router-registration guard (#16). Expected route paths per router,
 # read from backend/ora_dot/api/__init__.py (lines 32–1265),
 # backend/ora_dot/autopilot.py and backend/ora_dot/demo_invoices.py
-# on main 2c47ce5642, PLUS the P1 addition: profile_router (PR #21).
+# on main 2c47ce5642, PLUS the P1 additions: /api/plugins/builtin
+# (PR #19), profile_router (PR #21), drop_inbox_router (PR #17).
 # If a router gains a route, add it here; if a router is dropped
 # from create_app(), this test MUST fail.
 # ------------------------------------------------------------------
@@ -243,6 +276,7 @@ EXPECTED_ROUTES = {
     ],
     "plugins_router": [
         "/api/plugins",
+        "/api/plugins/builtin",
         "/api/plugins/install",
         "/api/plugins/{name}",
         "/api/plugins/{name}/enable",
@@ -251,6 +285,20 @@ EXPECTED_ROUTES = {
     "profile_router": [
         "/api/profile",
         "/api/profile/rotate-token",
+    ],
+    "drop_inbox_router": [
+        "/api/drop-inbox/status",
+        "/api/drop-inbox/configure",
+        "/api/drop-inbox/intake",
+        "/api/drop-inbox/scan",
+        "/api/drop-inbox/items",
+        "/api/drop-inbox/items/{item_id}",
+        "/api/drop-inbox/items/{item_id}/read",
+        "/api/drop-inbox/items/{item_id}/draft",
+        "/api/drop-inbox/items/{item_id}/approve",
+        "/api/drop-inbox/export",
+        "/api/drop-inbox/export/{export_id}/commit",
+        "/api/drop-inbox/export/{export_id}/cancel",
     ],
     "demo_invoices_router": [
         "/demo/invoices",
@@ -283,7 +331,7 @@ def _registered_paths(app):
 
 
 def test_create_app_registers_all_routers():
-    # Identity check first: each of the 21 router objects must be
+    # Identity check first: each of the 22 router objects must be
     # among the routers create_app() included. This is the direct
     # guard against the #16 incident (a router silently dropped
     # from the include_router list in main.py).
@@ -295,6 +343,7 @@ def test_create_app_registers_all_routers():
         pairing_router, plugins_router, profile_router, setup_router,
         skills_router, tasks_router, tools_router,
     )
+    from ora_dot.api.drop_inbox import drop_inbox_router
     from ora_dot.demo_invoices import router as demo_invoices_router
     from ora_dot.main import create_app
 
@@ -319,9 +368,10 @@ def test_create_app_registers_all_routers():
         "media_router": media_router,
         "plugins_router": plugins_router,
         "profile_router": profile_router,
+        "drop_inbox_router": drop_inbox_router,
         "demo_invoices_router": demo_invoices_router,
     }
-    assert len(expected_routers) == 21
+    assert len(expected_routers) == 22
     assert set(expected_routers) == set(EXPECTED_ROUTES), (
         "router-name lists disagree — update both")
 

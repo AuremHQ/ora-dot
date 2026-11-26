@@ -194,6 +194,8 @@ export default function App() {
   const [approvalsLoading, setApprovalsLoading] = useState(true);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
+  // Drop Inbox: new-arrival badge count, polled with the audit log.
+  const [inboxNew, setInboxNew] = useState(0);
 
   const loadAudit = useCallback(() => {
     api.audit(50).then((r) => setAudit(r.events)).catch(() => {});
@@ -232,6 +234,13 @@ export default function App() {
       .catch(() => setApprovalsLoading(false));
   }, []);
 
+  const loadInboxNew = useCallback(() => {
+    api.dropInbox
+      .status()
+      .then((r) => setInboxNew(r.new_count))
+      .catch(() => {});
+  }, []);
+
   const loadTasks = useCallback(() => {
     api.tasks
       .list()
@@ -255,13 +264,15 @@ export default function App() {
     loadAudit();
     loadApprovals();
     loadTasks();
+    loadInboxNew();
     const t = setInterval(() => {
       loadAudit();
       loadApprovals();
       loadTasks();
+      loadInboxNew();
     }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit, loadApprovals, loadTasks]);
+  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew]);
 
   // Poll a running chat run for its real stage; append the reply only
   // when the run reaches a terminal state.
@@ -638,6 +649,7 @@ export default function App() {
         section={section}
         onSelect={handleSelect}
         approvalsPending={approvalsPending}
+        inboxNew={inboxNew}
         ownerName={ownerName}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}

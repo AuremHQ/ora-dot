@@ -60,6 +60,10 @@ class Settings:
     # off via tests/conftest.py (ORA_DOT_SCHEDULER=0).
     scheduler_enabled: bool = True
     scheduler_poll_seconds: int = 60
+    # Drop Inbox pilot: the one user-chosen local folder (read-only).
+    # Empty = NOT SET — a placeholder Teji fills in; Dot never invents
+    # a path on his PC. Env: ORA_DOT_DROP_INBOX_FOLDER.
+    drop_inbox_folder: str = ""
 
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
@@ -133,6 +137,8 @@ class Settings:
             s.scheduler_enabled = True
         elif _pick("ORA_DOT_SCHEDULER") == "0":
             s.scheduler_enabled = False
+        if v := _pick("ORA_DOT_DROP_INBOX_FOLDER"):
+            s.drop_inbox_folder = v
         return s
 
     @property
