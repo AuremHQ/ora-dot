@@ -696,6 +696,8 @@ header.top h1 { font-size: 15px; font-weight: 700; white-space: nowrap; }
     box-shadow: -4px 0 16px rgba(0, 0, 0, 0.3);
   }
   .menu-btn { display: inline-block; }
+  /* The desktop rail never applies in the drawer: hide its toggle. */
+  .collapse-btn { display: none; }
   header.top { padding: 0 10px; }
   .header-actions .skill-select { max-width: 120px; }
   .col, .composer { padding-left: 14px; padding-right: 14px; }

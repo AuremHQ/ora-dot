@@ -151,7 +151,12 @@ export default function App() {
   const [error, setError] = useState("");
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
-  const [activityOpen, setActivityOpen] = useState(true);
+  // Inspector: open by default on desktop, closed by default on
+  // small screens — below 768px it is a fixed overlay that would
+  // otherwise cover the chat on first load (see styles.css).
+  const [activityOpen, setActivityOpen] = useState<boolean>(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 768,
+  );
   const [sideOpen, setSideOpen] = useState(false);
   // Compact UI: sidebar rail state (localStorage pref + auto-collapse
   // below 1180px + Ctrl+B) and the dark/light theme (dark default,
