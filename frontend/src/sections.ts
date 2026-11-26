@@ -71,7 +71,7 @@ export const SECTIONS: Section[] = [
   },
   // STUDIO
   { id: "studio", label: "Media Studio", status: "live", group: "STUDIO" },
-  { id: "voice", label: "Voice", status: "planned", group: "STUDIO" },
+  { id: "voice", label: "Voice", status: "live", group: "STUDIO" },
   {
     id: "skills",
     label: "Skills & Plugins",

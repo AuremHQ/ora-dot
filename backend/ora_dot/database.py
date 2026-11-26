@@ -23,6 +23,8 @@
 - drop_inbox_config / drop_inbox_items (v9): Drop Inbox pilot — the one
   user-chosen read-only folder and its queue bookkeeping (filename, size,
   content hash, noticed time, state). No file contents, no draft text.
+- voice_settings (v10): the Voice pane's three separate settings
+  (ASR language / reply language / voice) — one row, id = 1.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -32,7 +34,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -352,6 +354,27 @@ CREATE INDEX IF NOT EXISTS idx_drop_inbox_version ON drop_inbox_items(filename, 
         return rows[0] if rows else None
 
 
+    @staticmethod
+    def _migrate_v10(conn: sqlite3.Connection) -> None:
+        """Idempotent v10 migration: Voice pane settings table (PR #18).
+
+        Renumbered from the branch's v7 — P0 already took v8 and #17
+        took v9. One row (id = 1) holding the three separate settings:
+        asr_language (DEFAULT 'en-IN'), reply_language (DEFAULT 'en'),
+        voice (DEFAULT ''). CREATE TABLE IF NOT EXISTS, so running it
+        twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS voice_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    asr_language TEXT NOT NULL DEFAULT 'en-IN',
+    reply_language TEXT NOT NULL DEFAULT 'en',
+    voice TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+""")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -371,6 +394,7 @@ CREATE INDEX IF NOT EXISTS idx_drop_inbox_version ON drop_inbox_items(filename, 
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
+    (10, Database._migrate_v10),
 ]
 
 

@@ -9,7 +9,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, voice_settings
+from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
 from ..database import Database
@@ -1372,3 +1373,96 @@ def uninstall_plugin_endpoint(name: str, body: PluginUninstallRequest,
                         action="uninstall", target=name, detail="",
                         status="ok")
     return result
+
+
+# --- Voice pane -------------------------------------------------------------
+# Read-aloud FIRST, push-to-talk SECOND, live conversation LAST (Nov 23
+# recommendation). What is real today:
+# - Read-aloud + push-to-talk run on the BROWSER's own speech services
+#   (speechSynthesis / SpeechRecognition) — no local TTS/ASR engine
+#   runs on the PC yet (Nov 23 spike: 0 of 3 TTS engines work), so
+#   there is no backend speak/transcribe endpoint to fake.
+# - Live conversation is NOT wired: the pane's control stays disabled
+#   with "Coming Soon". The barge-in engine (voice.py, draft PR #15)
+#   IS real — this router reports its measured decision latency on
+#   synthetic audio — but no live mic path exists, and the status says
+#   so plainly.
+# The three settings (ASR language / reply language / voice) are
+# separate fields, stored locally, validated independently.
+# Every route is token-gated by the middleware like all /api/ routes.
+
+voice_router = APIRouter()
+
+
+class VoiceSettingsUpdate(BaseModel):
+    asr_language: str | None = None
+    reply_language: str | None = None
+    voice: str | None = None
+
+
+@voice_router.get("/api/voice/settings")
+def get_voice_settings_endpoint(request: Request):
+    return {"settings": voice_settings.get_voice_settings(_db(request))}
+
+
+@voice_router.put("/api/voice/settings")
+def update_voice_settings_endpoint(body: VoiceSettingsUpdate,
+                                   request: Request):
+    db = _db(request)
+    result = voice_settings.update_voice_settings(
+        db, asr_language=body.asr_language,
+        reply_language=body.reply_language, voice=body.voice)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor=access.request_actor(request), kind="voice",
+                    action="settings", target=",".join(result["changed"]),
+                    detail=",".join(
+                        f"{k}={result['settings'][k]}"
+                        for k in result["changed"]),
+                    status="ok")
+    return result
+
+
+@voice_router.get("/api/voice/barge-in")
+def get_voice_barge_in(request: Request):
+    """The real barge-in engine's status — measured, not claimed.
+
+    ``latency`` is the onset -> stop-issued decision latency measured
+    on synthetic PCM (see voice.measure_barge_in_latency): decision
+    audio + stop-callback wall time. Physical silence on a live mic
+    is NOT measured here and is NOT claimed — that needs the live-mic
+    demo with Teji at the mic, which is still owed.
+    """
+    controller = BargeInController()
+    latency = measure_barge_in_latency(reps=10)
+    gate = controller.gate
+    return {
+        "available": True,
+        "engine": "two-stage energy-gated barge-in (voice.py, draft PR #15)",
+        "state": controller.state,
+        "live_mic": False,
+        "live_conversation": False,
+        "gate": {
+            "margin_db": gate.margin_db,
+            "consecutive_frames": gate.consecutive,
+            "echo_gain": gate.echo_gain,
+            "min_mic_rms": gate.min_mic_rms,
+        },
+        "latency": latency.as_dict(),
+        "note": ("Engine measured on synthetic audio only. Live "
+                 "conversation needs a working ASR + TTS engine on the "
+                 "PC and a live-mic test — not wired yet."),
+    }
+
+
+@voice_router.get("/api/voice/last-reply")
+def get_voice_last_reply(request: Request):
+    """Dot's latest assistant reply, for the pane's Read aloud button.
+    Null when Dot has never replied yet — the pane disables the
+    button and says so instead of speaking nothing."""
+    row = _db(request).query_one(
+        "SELECT conversation_id, content FROM messages "
+        "WHERE role = 'assistant' ORDER BY id DESC LIMIT 1")
+    if row is None:
+        return {"reply": None, "conversation_id": None}
+    return {"reply": row["content"], "conversation_id": row["conversation_id"]}

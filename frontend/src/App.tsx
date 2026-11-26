@@ -40,8 +40,9 @@ import { useCompactSidebar } from "./hooks/useCompactSidebar";
  * POST /api/chat returns at once, the reply arrives by polling, Stop
  * stops only that run. Answers show source cards built from what the
  * run actually read; an answer that read nothing is shown uncited.
- * Voice is honestly Coming Soon — the mic is disabled, nothing
- * pretends to listen. Approvals are real (Dot v2): a change shows an
+ * Voice is live for read-aloud + push-to-talk (browser speech);
+ * live conversation is honestly Coming Soon — no ASR/TTS engine on
+ * the PC yet. Approvals are real (Dot v2): a change shows an
  * exact action card and runs only on Approve; deletes need two
  * confirmations; approved changes get a 60-second Undo. */
 
@@ -959,7 +960,7 @@ export default function App() {
                     type="button"
                     className="mic"
                     disabled
-                    title="Voice — Coming Soon"
+                    title="Voice — see the Voice section"
                   >
                     Mic
                   </button>
@@ -974,7 +975,7 @@ export default function App() {
                 </div>
                 <p className="hint">
                   Files upload as Documents (.txt/.md) — Dot can cite them.
-                  Voice is Coming Soon.
+                  Read-aloud and push-to-talk live in the Voice section.
                 </p>
                 <div className="actions">
                   <button
