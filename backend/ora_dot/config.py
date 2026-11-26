@@ -54,42 +54,90 @@ class Settings:
     # several tools, up to max_tool_rounds each).
     browser_agent_max_turns: int = 12
     # Dot v2: the scheduler loop (scheduled tasks run on their own).
-    # Off by default; run.sh turns it on (ORA_DOT_SCHEDULER=1).
-    scheduler_enabled: bool = False
+    # P0: ON by default for desktop/Windows launches — the
+    # scheduler-breaks-pytest claim was refuted (215/0/8 with the
+    # scheduler on, zero "database is locked"), and tests force it
+    # off via tests/conftest.py (ORA_DOT_SCHEDULER=0).
+    scheduler_enabled: bool = True
     scheduler_poll_seconds: int = 60
     # Drop Inbox pilot: the one user-chosen local folder (read-only).
     # Empty = NOT SET — a placeholder Teji fills in; Dot never invents
     # a path on his PC. Env: ORA_DOT_DROP_INBOX_FOLDER.
     drop_inbox_folder: str = ""
 
+    @staticmethod
+    def _load_local_env(data_dir: Path) -> dict[str, str]:
+        """A gitignored local.env that survives updates: values set
+        here (ORA_DOT_HOST, ORA_DOT_PUBLIC_URL, ...) outlive a
+        ``git pull`` that would overwrite run.sh / defaults. Loaded
+        from <repo>/local.env first, then <data_dir>/local.env
+        (data wins). Only KEY=VALUE lines, # comments, no exports,
+        no quoting tricks. A real environment variable always wins
+        over local.env. Returns {} when neither file exists.
+        """
+        found: dict[str, str] = {}
+        repo_root = Path(__file__).resolve().parents[2]
+        for path in (repo_root / "local.env", data_dir / "local.env"):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key[len("export "):].strip()
+                value = value.strip().strip("\"'")
+                if key:
+                    found[key] = value
+        return found
+
     @classmethod
     def from_env(cls) -> "Settings":
         s = cls()
+        # local.env first (lowest priority after defaults), then the
+        # real environment on top. _load_local_env needs the data dir
+        # — which the env itself may override — so resolve the data
+        # dir first, then load local.env for that dir.
         if v := os.environ.get("ORA_DOT_DATA_DIR"):
             s.data_dir = Path(v)
-        if v := os.environ.get("ORA_DOT_OLLAMA_URL"):
+        local = cls._load_local_env(s.data_dir)
+
+        def _pick(key: str) -> str | None:
+            if key in os.environ:
+                return os.environ[key]
+            return local.get(key)
+
+        if v := _pick("ORA_DOT_DATA_DIR"):
+            s.data_dir = Path(v)
+        if v := _pick("ORA_DOT_OLLAMA_URL"):
             s.ollama_url = v.rstrip("/")
-        if v := os.environ.get("ORA_DOT_MODEL"):
+        if v := _pick("ORA_DOT_MODEL"):
             s.model = v
-        if v := os.environ.get("ORA_DOT_HOST"):
+        if v := _pick("ORA_DOT_HOST"):
             s.host = v
-        if v := os.environ.get("ORA_DOT_PORT"):
+        if v := _pick("ORA_DOT_PORT"):
             s.port = int(v)
-        if v := os.environ.get("ORA_DOT_WORKDIR"):
+        if v := _pick("ORA_DOT_WORKDIR"):
             s.workdir = Path(v)
-        if v := os.environ.get("ORA_DOT_BROWSER_TIMEOUT"):
+        if v := _pick("ORA_DOT_BROWSER_TIMEOUT"):
             s.browser_timeout_seconds = int(v)
-        if v := os.environ.get("ORA_DOT_PUBLIC_URL"):
+        if v := _pick("ORA_DOT_PUBLIC_URL"):
             s.public_url = v.rstrip("/")
-        if v := os.environ.get("ORA_DOT_BROWSER_DRIVER"):
+        if v := _pick("ORA_DOT_BROWSER_DRIVER"):
             s.browser_driver = v.strip().lower()
-        if v := os.environ.get("ORA_DOT_BROWSER_EXECUTABLE"):
+        if v := _pick("ORA_DOT_BROWSER_EXECUTABLE"):
             s.browser_executable = v.strip()
-        if v := os.environ.get("ORA_DOT_BROWSER_AGENT_MAX_TURNS"):
+        if v := _pick("ORA_DOT_BROWSER_AGENT_MAX_TURNS"):
             s.browser_agent_max_turns = int(v)
-        if os.environ.get("ORA_DOT_SCHEDULER") == "1":
+        if _pick("ORA_DOT_SCHEDULER") == "1":
             s.scheduler_enabled = True
-        if v := os.environ.get("ORA_DOT_DROP_INBOX_FOLDER"):
+        elif _pick("ORA_DOT_SCHEDULER") == "0":
+            s.scheduler_enabled = False
+        if v := _pick("ORA_DOT_DROP_INBOX_FOLDER"):
             s.drop_inbox_folder = v
         return s
 

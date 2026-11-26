@@ -26,7 +26,7 @@ SECTIONS = [
     ("Approvals", "LIVE"),
     ("Scheduled Tasks", "LIVE"),
     ("Documents & Links", "LIVE"),
-    ("Drop Inbox", "APPROVED"),
+    ("Drop Inbox", "LIVE"),
     ("Vault", "PLANNED"),
     ("Memory", "LIVE"),
     ("Notes", "LIVE"),
@@ -88,6 +88,8 @@ def test_planned_sections_labelled_honestly():
     assert "PLANNED — design preview." in read_src("components/VaultPane.tsx")
     # Drop Inbox went LIVE in PR #17, so it no longer carries the
     # "DESIGN APPROVED — not built yet." label — the live pane replaced it.
+    # The live pane talks to the Drop Inbox API (status/items/draft/export).
+    assert "api.dropInbox" in read_src("components/DropInboxPane.tsx")
     assert "TARGET — P2, not built yet." in read_src(
         "components/CitedSourcesPane.tsx"
     )
@@ -150,12 +152,23 @@ def test_upload_and_links_present():
     assert "Upload a document (.txt / .md)" in app
 
 
-def test_light_theme_tokens():
-    """The mock's light theme tokens must be in the stylesheet."""
-    css = (SRC / "styles.css").read_text(encoding="utf-8")
-    assert "#f6f7f9" in css
-    assert "#0f766e" in css
-    assert "#14181f" in css
+def test_compact_design_tokens():
+    """Compact UI redesign (Nov 2026) replaced the mock's light theme
+    tokens (#f6f7f9 / #0f766e / #14181f) with the approved 60:30:10
+    system: dark default, light opt-in. The tokens live in the new
+    tokens.css, wired in through main.tsx."""
+    tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
+    assert "#0b0d11" in tokens  # dark canvas
+    assert "#13161d" in tokens  # dark surface
+    assert "#181c25" in tokens  # dark card
+    assert "#4f8cff" in tokens  # dark accent
+    assert "#f8fafc" in tokens  # light canvas
+    assert "#2563eb" in tokens  # light accent
+    assert "#22c55e" in tokens  # ok
+    assert "#f59e0b" in tokens  # warn
+    assert "#ef4444" in tokens  # danger
+    assert "#38bdf8" in tokens  # running
+    assert "tokens.css" in read_src("main.tsx")
 
 
 def test_package_json_untouched():

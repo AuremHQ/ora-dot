@@ -2,6 +2,10 @@ export interface ChatMessage {
   role: string;
   content: string;
   skill?: string;
+  // Client-side time the assistant reply arrived (for the answer
+  // meta strip). Set by App when the run finishes; never from the
+  // server.
+  received_at?: string;
   structured?: Record<string, unknown> | null;
   // The tool calls this answer actually made. A sourced answer is one
   // whose actions include a document read/search; an answer with no
@@ -90,6 +94,15 @@ export interface AuditEvent {
   duration_ms: number;
 }
 
+export interface Health {
+  status: string;
+  model: string;
+  ollama_available: boolean;
+  ollama_url: string;
+  audit_events: number;
+  // P0: read-only scheduler status for the UI indicator.
+  scheduler_enabled?: boolean;
+}
 
 export interface DropInboxItem {
   id: number;
@@ -146,14 +159,6 @@ export interface DropInboxDraft {
   conflicts: string[];
   status: string;
   created_at: string;
-}
-
-export interface Health {
-  status: string;
-  model: string;
-  ollama_available: boolean;
-  ollama_url: string;
-  audit_events: number;
 }
 
 export interface MemoryItem {
@@ -511,9 +516,15 @@ export const api = {
       ),
     get: (id: number) =>
       req<{ approval: Approval }>(`/api/approvals/${id}`),
-    approve: (id: number) =>
+    approve: (id: number, credentialAuthorized = false) =>
       req<ApprovalResult>(`/api/approvals/${id}/approve`, {
         method: "POST",
+        // P0: the user's explicit credential checkbox. Only ever
+        // true when the user ticked it on the card — never from the
+        // model. Defaults to false (no body field sent as true).
+        body: JSON.stringify({
+          credential_authorized: credentialAuthorized,
+        }),
       }),
     reject: (id: number) =>
       req<ApprovalResult>(`/api/approvals/${id}/reject`, {
@@ -565,6 +576,14 @@ export const api = {
   // The extension reads the od_desktop cookie and sends it as the
   // x-ora-dot-token header; actions without approval open a pending
   // approval instead of running.
+  extension: {
+    status: () => req<ExtensionStatus>("/api/extension/status"),
+    action: (tool: string, args: Record<string, unknown> = {}) =>
+      req<{ ok: boolean; result?: unknown; error?: string }>(
+        "/api/extension/action",
+        { method: "POST", body: JSON.stringify({ tool, args }) },
+      ),
+  },
   dropInbox: {
     status: () => req<DropInboxStatus>("/api/drop-inbox/status"),
     configure: (folder: string) =>
@@ -620,13 +639,5 @@ export const api = {
       req<{ ok: boolean; error?: string }>(`/api/drop-inbox/items/${id}`, {
         method: "DELETE",
       }),
-  },
-  extension: {
-    status: () => req<ExtensionStatus>("/api/extension/status"),
-    action: (tool: string, args: Record<string, unknown> = {}) =>
-      req<{ ok: boolean; result?: unknown; error?: string }>(
-        "/api/extension/action",
-        { method: "POST", body: JSON.stringify({ tool, args }) },
-      ),
   },
 };

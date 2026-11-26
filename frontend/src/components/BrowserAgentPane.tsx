@@ -46,7 +46,8 @@ export default function BrowserAgentPane({
   onUndo,
 }: {
   approvals: Approval[];
-  onApprove: (id: number) => Promise<void>;
+  // P0: the credential checkbox value rides with the approval.
+  onApprove: (id: number, credentialAuthorized: boolean) => Promise<void>;
   onReject: (id: number) => Promise<void>;
   onUndo: (id: number) => Promise<void>;
 }) {
@@ -212,8 +213,8 @@ export default function BrowserAgentPane({
               </p>
               <ApprovalCard
                 approval={pendingFromList}
-                onApprove={async () => {
-                  await onApprove(pendingFromList.id);
+                onApprove={async (credentialAuthorized) => {
+                  await onApprove(pendingFromList.id, credentialAuthorized);
                   await resume();
                 }}
                 onReject={async () => {
