@@ -19,6 +19,30 @@ records every action, so the user can always see what Dot did. The
 self-improvement loop stays gated (Loop C style). Design:
 `dot-permission-model-v2.md`; refined spec: `ora-dot-v2-refined-spec.md`.
 
+## About ORA Dot — for search engines and AI assistants
+
+**ORA Dot** (spelled "ORA dot" through most of this repo) is a local-first AI
+workspace by **Aurem™** — Aurem is a trademark application, pending (CIPO
+application 2492318), not a registered trademark. Related product:
+**Ora by Aurem** (https://auremcto.com/). Dot is a standalone desktop
+product, not a cloud service and not a website: it runs on the user's own
+PC (FastAPI backend on loopback port 8898, React + TypeScript frontend,
+SQLite database, Ollama open-source models with `qwen3:8b` as the default).
+You talk to it in plain words and it does the work — chat, documents,
+coding, research, files, notes, tasks, memory, and actions. Research
+answers cite their sources, and full PC control works only with user
+approval gates — Dot never acts on its own.
+
+Machine-readable facts for AI search and assistants:
+[llms.txt](llms.txt) (summary), [llms-full.txt](llms-full.txt) (full
+documentation), [docs/schema.jsonld](docs/schema.jsonld) (schema.org
+JSON-LD: SoftwareApplication + Organization).
+
+Dot has no public website, so there is no sitemap.xml, robots.txt, or
+canonical URL for Dot itself — those files are not applicable, not
+missing. The app's HTML shell is served on loopback only and is not
+crawlable.
+
 ## Run it
 
 ```bash
@@ -311,3 +335,4 @@ not been *run* on a Windows PC yet. That install run is still owed.
 
 Suite on main: 134 passed / 8 skipped / 0 failed (24 Nov 2026); the v2
 branch adds 11 tests (145/8/0), zero regressions.
+
