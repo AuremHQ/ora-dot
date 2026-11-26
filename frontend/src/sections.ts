@@ -80,7 +80,7 @@ export const SECTIONS: Section[] = [
   },
   // SYSTEM
   { id: "memory", label: "Memory", status: "live", group: "SYSTEM" },
-  { id: "vault", label: "Vault", status: "planned", group: "SYSTEM" },
+  { id: "vault", label: "Vault", status: "live", group: "SYSTEM" },
   { id: "devices", label: "Devices", status: "live", group: "SYSTEM" },
   { id: "profile", label: "Profile", status: "planned", group: "SYSTEM" },
 ];

@@ -197,6 +197,17 @@ export interface NoteRow {
   updated_at: string;
 }
 
+
+// A saved login as the API returns it: masked only. There is no
+// password field on purpose — the server never sends one.
+export interface VaultLogin {
+  id: number;
+  site: string;
+  username: string;
+  password_masked: string;
+  created_at: string;
+}
+
 export interface NoteMatch {
   id: number;
   title: string;
@@ -887,5 +898,20 @@ export const api = {
       ),
     bargeIn: () => req<VoiceBargeIn>("/api/voice/barge-in"),
     lastReply: () => req<VoiceLastReply>("/api/voice/last-reply"),
+  },
+  // Password Vault: saved logins, local only, masked only. Delete is
+  // a live delete (v2 rule 4), so it carries both confirmations.
+  vault: {
+    list: () => req<{ logins: VaultLogin[] }>("/api/vault"),
+    create: (site: string, username: string, password: string) =>
+      req<{ ok: boolean; login?: VaultLogin; error?: string }>("/api/vault", {
+        method: "POST",
+        body: JSON.stringify({ site, username, password }),
+      }),
+    remove: (id: number, confirm: boolean, confirm_again: boolean) =>
+      req<{ ok: boolean; error?: string }>(`/api/vault/${id}`, {
+        method: "DELETE",
+        body: JSON.stringify({ confirm, confirm_again }),
+      }),
   },
 };

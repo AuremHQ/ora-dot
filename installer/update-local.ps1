@@ -12,9 +12,11 @@
       this script. If this script finds no .git it stops and says so.
 
   What it does, in order:
-    1. Backs up ora.sqlite3 (+WAL/SHM) + desktop-token from the real
-       data dir (ORA_DOT_DATA_DIR, else %LOCALAPPDATA%\ORA dot\data,
-       else the repo's data\) to backups\<timestamp>\.
+    1. Backs up ora.sqlite3 (+WAL/SHM) + desktop-token + vault.key
+       from the real data dir (ORA_DOT_DATA_DIR, else
+       %LOCALAPPDATA%\ORA dot\data, else the repo's data\) to
+       backups\<timestamp>\. (vault.key is the Vault encryption key:
+       without it a restore brings back undecryptable ciphertext.)
     2. git pull --ff-only (refuses to overwrite local changes).
     3. pip install -r requirements.txt (repo .venv).
     4. Rebuilds the frontend (npm ci + npm run build).
@@ -71,11 +73,11 @@ foreach ($envFile in @(".\local.env", "$dataDir\local.env")) {
   }
 }
 
-# --- 1. Back up the database + desktop token (idempotent, timestamped).
+# --- 1. Back up the database + desktop token + vault key (idempotent, timestamped).
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $backupDir = "backups\$stamp"
 New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-foreach ($name in @("ora.sqlite3", "ora.sqlite3-wal", "ora.sqlite3-shm", "desktop-token")) {
+foreach ($name in @("ora.sqlite3", "ora.sqlite3-wal", "ora.sqlite3-shm", "desktop-token", "vault.key")) {
   $src = Join-Path $dataDir $name
   if (Test-Path $src) { Copy-Item $src (Join-Path $backupDir $name) }
 }
