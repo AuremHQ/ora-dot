@@ -12,6 +12,11 @@
 - owner / pairing_codes / devices (v3): first-run owner setup and
   device pairing — one owner row, one live pairing code at a time,
   paired devices with a hashed token each (revocable).
+- preferences (Profile pane): owner preferences — language and the
+  like, one row per key. Plain values only; never a secret (the
+  desktop token lives in its own file, never in the database). The
+  table is created idempotently on every init, like the rest of the
+  schema, so no version bump was needed for it.
 - citations (v4): verified claim-level citations saved per run, so the
   UI can open the excerpt after a restart (the run registry is
   in-memory and does not survive one).
@@ -213,6 +218,14 @@ CREATE TABLE IF NOT EXISTS browser_agent_runs (
 
 CREATE INDEX IF NOT EXISTS idx_browser_runs_status ON browser_agent_runs(status, id);
 
+-- Profile pane: owner preferences, one row per key. Plain
+-- values only — never a secret. The desktop token lives in its own
+-- file (access.py) and is never stored here.
+CREATE TABLE IF NOT EXISTS preferences (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);

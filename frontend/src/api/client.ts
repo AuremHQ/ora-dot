@@ -161,6 +161,24 @@ export interface SetupStatus {
   owner: Owner | null;
 }
 
+export interface ProfileLanguage {
+  value: string;
+  label: string;
+}
+
+export interface Profile {
+  setup_done: boolean;
+  owner: Owner | null;
+  language: string;
+  languages: ProfileLanguage[];
+  security: {
+    desktop_token_set: boolean;
+  };
+  local_address: string;
+  data_dir: string;
+  app: string;
+}
+
 export interface PairingStatus {
   setup_done: boolean;
   pairing_enabled: boolean;
@@ -417,6 +435,24 @@ export const api = {
         `/api/pairing/devices/${id}/revoke`,
         { method: "POST" },
       ),
+  },
+  // Profile pane: the owner's own settings, stored on this PC.
+  // The token value is never returned — rotate only reports ok.
+  profile: {
+    get: () => req<Profile>("/api/profile"),
+    update: (body: {
+      name?: string;
+      default_model?: string;
+      language?: string;
+    }) =>
+      req<{ ok: boolean; profile?: Profile; error?: string }>(
+        "/api/profile",
+        { method: "PUT", body: JSON.stringify(body) },
+      ),
+    rotateToken: () =>
+      req<{ ok: boolean; error?: string }>("/api/profile/rotate-token", {
+        method: "POST",
+      }),
   },
   // Browser agent: start a run, poll it, give a secret for one
   // run, resume after approval, stop it.

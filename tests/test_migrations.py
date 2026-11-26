@@ -13,8 +13,9 @@ Migration tests:
 
 Router guard (#16 incident: routers were silently missing from
 create_app(), so endpoints 404'd with no test failing):
-create_app() must register ALL 20 routers — the 18 defined in
-api/__init__.py plus autopilot_router and demo_invoices_router.
+create_app() must register ALL 21 routers — the 18 defined in
+api/__init__.py plus autopilot_router and demo_invoices_router,
+plus profile_router (PR #21).
 Every route path each router owns is asserted present in app.routes,
 so dropping any router (or any of its routes) fails this test.
 """
@@ -158,8 +159,9 @@ def test_v8_database_skips_migration(tmp_path):
 # Router-registration guard (#16). Expected route paths per router,
 # read from backend/ora_dot/api/__init__.py (lines 32–1265),
 # backend/ora_dot/autopilot.py and backend/ora_dot/demo_invoices.py
-# on main 2c47ce5642. If a router gains a route, add it here; if a
-# router is dropped from create_app(), this test MUST fail.
+# on main 2c47ce5642, PLUS the P1 addition: profile_router (PR #21).
+# If a router gains a route, add it here; if a router is dropped
+# from create_app(), this test MUST fail.
 # ------------------------------------------------------------------
 
 EXPECTED_ROUTES = {
@@ -246,6 +248,10 @@ EXPECTED_ROUTES = {
         "/api/plugins/{name}/enable",
         "/api/plugins/{name}/disable",
     ],
+    "profile_router": [
+        "/api/profile",
+        "/api/profile/rotate-token",
+    ],
     "demo_invoices_router": [
         "/demo/invoices",
         "/demo/invoices/login",
@@ -277,7 +283,7 @@ def _registered_paths(app):
 
 
 def test_create_app_registers_all_routers():
-    # Identity check first: each of the 20 router objects must be
+    # Identity check first: each of the 21 router objects must be
     # among the routers create_app() included. This is the direct
     # guard against the #16 incident (a router silently dropped
     # from the include_router list in main.py).
@@ -286,8 +292,8 @@ def test_create_app_registers_all_routers():
         browser_agent_router, browser_router, chat_router,
         citations_router, documents_router, extension_router,
         health_router, media_router, memory_router, notes_router,
-        pairing_router, plugins_router, setup_router, skills_router,
-        tasks_router, tools_router,
+        pairing_router, plugins_router, profile_router, setup_router,
+        skills_router, tasks_router, tools_router,
     )
     from ora_dot.demo_invoices import router as demo_invoices_router
     from ora_dot.main import create_app
@@ -312,9 +318,10 @@ def test_create_app_registers_all_routers():
         "browser_agent_router": browser_agent_router,
         "media_router": media_router,
         "plugins_router": plugins_router,
+        "profile_router": profile_router,
         "demo_invoices_router": demo_invoices_router,
     }
-    assert len(expected_routers) == 20
+    assert len(expected_routers) == 21
     assert set(expected_routers) == set(EXPECTED_ROUTES), (
         "router-name lists disagree — update both")
 
