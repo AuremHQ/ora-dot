@@ -20,6 +20,9 @@
 - citations (v4): verified claim-level citations saved per run, so the
   UI can open the excerpt after a restart (the run registry is
   in-memory and does not survive one).
+- drop_inbox_config / drop_inbox_items (v9): Drop Inbox pilot — the one
+  user-chosen read-only folder and its queue bookkeeping (filename, size,
+  content hash, noticed time, state). No file contents, no draft text.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -29,7 +32,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -299,6 +302,41 @@ class Database:
                 conn.execute(
                     f"ALTER TABLE approvals ADD COLUMN {column} {ddl}")
 
+    @staticmethod
+    def _migrate_v9(conn: sqlite3.Connection) -> None:
+        """Idempotent v9 migration: Drop Inbox pilot tables (PR #17).
+
+        Renumbered from the branch's v7 — P0 already took v8, and v7
+        was claimed three ways (#17/#18/#22). Queue bookkeeping ONLY:
+        filename, size, content hash (the item's version), noticed
+        time, state. No file contents, no draft text, no instruction
+        text ever lands here. Drafts live in memory only; exports go
+        to <data_dir>/exports/. CREATE TABLE / CREATE INDEX IF NOT
+        EXISTS, so running it twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS drop_inbox_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    folder TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drop_inbox_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new',
+    noticed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drop_inbox_state ON drop_inbox_items(state, id);
+CREATE INDEX IF NOT EXISTS idx_drop_inbox_version ON drop_inbox_items(filename, sha256);
+""")
+
     def execute(self, sql: str, params=()):
         with _lock, self._connect() as conn:
             cur = conn.execute(sql, params)
@@ -332,6 +370,7 @@ class Database:
 #   init (like #21's version-neutral `preferences`) needs no entry.
 MIGRATIONS = [
     (8, Database._migrate_v8),
+    (9, Database._migrate_v9),
 ]
 
 

@@ -8,13 +8,15 @@ import {
 /** Left navigation — the 14 sections in the brief's order, in 4
  * groups. Expanded it is a 224px sidebar; collapsed it is a 60px
  * icon rail (initial tile + hover tooltip, approvals count kept as
- * an amber badge on the rail so a waiting approval is never missed).
+ * an amber badge on the rail so a waiting approval is never missed;
+ * Drop Inbox carries a new-arrival badge the same way).
  * Below 768px the same element becomes a 260px slide-over drawer
  * (App owns the open state + backdrop). */
 export default function Sidebar({
   section,
   onSelect,
   approvalsPending,
+  inboxNew,
   ownerName,
   collapsed,
   onToggleCollapse,
@@ -22,6 +24,7 @@ export default function Sidebar({
   section: SectionId;
   onSelect: (id: SectionId) => void;
   approvalsPending: number;
+  inboxNew: number;
   ownerName: string;
   collapsed: boolean;
   onToggleCollapse: () => void;
@@ -56,6 +59,9 @@ export default function Sidebar({
                       {s.id === "approvals" && approvalsPending > 0 && (
                         <span className="tag count">{approvalsPending}</span>
                       )}
+                      {s.id === "inbox" && inboxNew > 0 && (
+                        <span className="tag count">{inboxNew}</span>
+                      )}
                       <span
                         className={`tag ${s.status === "live" ? "live" : s.status === "planned" ? "plan" : "build"}`}
                       >
@@ -71,6 +77,9 @@ export default function Sidebar({
                       {approvalsPending}
                     </span>
                   )}
+                {collapsed && s.id === "inbox" && inboxNew > 0 && (
+                  <span className="tag count rail-count">{inboxNew}</span>
+                )}
               </button>
             ))}
           </div>

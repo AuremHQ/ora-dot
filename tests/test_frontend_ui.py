@@ -26,7 +26,7 @@ SECTIONS = [
     ("Approvals", "LIVE"),
     ("Scheduled Tasks", "LIVE"),
     ("Documents & Links", "LIVE"),
-    ("Drop Inbox", "APPROVED"),
+    ("Drop Inbox", "LIVE"),
     ("Vault", "PLANNED"),
     ("Memory", "LIVE"),
     ("Notes", "LIVE"),
@@ -88,9 +88,10 @@ def test_planned_sections_labelled_honestly():
         "components/SkillsPane.tsx"
     )
     assert "PLANNED — design preview." in read_src("components/VaultPane.tsx")
-    assert "DESIGN APPROVED — not built yet." in read_src(
-        "components/DropInboxPane.tsx"
-    )
+    # Drop Inbox went LIVE in PR #17, so it no longer carries the
+    # "DESIGN APPROVED — not built yet." label — the live pane replaced it.
+    # The live pane talks to the Drop Inbox API (status/items/draft/export).
+    assert "api.dropInbox" in read_src("components/DropInboxPane.tsx")
     assert "TARGET — P2, not built yet." in read_src(
         "components/CitedSourcesPane.tsx"
     )

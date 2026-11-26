@@ -47,7 +47,7 @@ export const SECTION_GROUPS: SectionGroup[] = [
 export const SECTIONS: Section[] = [
   // CORE
   { id: "chat", label: "Chat", status: "live", group: "CORE" },
-  { id: "inbox", label: "Drop Inbox", status: "approved", group: "CORE" },
+  { id: "inbox", label: "Drop Inbox", status: "live", group: "CORE" },
   {
     id: "documents",
     label: "Documents & Links",
