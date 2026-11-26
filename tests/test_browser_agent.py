@@ -123,22 +123,30 @@ def _install_fake(monkeypatch):
     return fake
 
 
-def _approve(db, settings, approval_id):
+def _approve(db, settings, approval_id, credential_authorized=False):
     """Approve exactly like the /api/approvals endpoint does: the
-    executor runs the approved tool call with the gate satisfied."""
+    executor runs the approved tool call with the gate satisfied.
+    P0: credential_authorized is the user's checkbox on the card —
+    the test passes True when the user approves the login step
+    (that approval IS the credential authorisation), False otherwise.
+    """
     def executor(tool, args):
         from ora_dot import tools
         return tools.run_tool(db, settings, tool, args, actor="user",
                               gate=gates.Gate(origin="approved"))
-    return gates.approve(db, settings, approval_id, executor=executor)
+    return gates.approve(db, settings, approval_id, executor=executor,
+                         credential_authorized=credential_authorized)
 
 
 # --- Schema ----------------------------------------------------------------
 
-def test_schema_version_6_has_browser_agent_runs(tmp_path):
+def test_schema_version_8_has_browser_agent_runs(tmp_path):
+    # P0 behaviour change (was version 6): the schema is v8 — v7 is
+    # taken three ways by PRs #17/#18/#22, and v8 adds the approvals
+    # outcome columns (result_ok / result_json / credential_authorized).
     db, settings = _setup(tmp_path)
     assert db.query_one(
-        "SELECT version FROM schema_migrations")["version"] == 6
+        "SELECT version FROM schema_migrations")["version"] == 8
     cols = [r["name"] for r in db.query(
         "PRAGMA table_info(browser_agent_runs)")]
     for col in ("task", "status", "driver", "pending_approval_id",
@@ -216,7 +224,11 @@ def test_sensitive_step_pauses_for_approval_then_resumes(
     # The user types the password at the approval card (in memory only).
     browser_agent.set_run_secret(run["id"], "password", SECRET)
     fake.secrets["password"] = SECRET
-    approved = _approve(db, settings, approval_id)
+    # P0: approving this login step IS the credential authorisation —
+    # the user ticked the checkbox on the card, so credential_authorized
+    # is True. The model's own allow_credentials=true no longer
+    # authorises anything on its own.
+    approved = _approve(db, settings, approval_id, credential_authorized=True)
     assert approved["ok"] is True
     assert approved["result"]["ok"] is True
     fills = [c for c in fake.calls if c[0] == "fill"]

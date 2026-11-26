@@ -14,7 +14,8 @@ export default function ApprovalsPane({
 }: {
   approvals: Approval[];
   loading: boolean;
-  onApprove: (id: number) => void;
+  // P0: the credential checkbox value rides with the approval.
+  onApprove: (id: number, credentialAuthorized: boolean) => void;
   onReject: (id: number) => void;
   onUndo: (id: number) => void;
 }) {
@@ -39,7 +40,9 @@ export default function ApprovalsPane({
         <ApprovalCard
           key={a.id}
           approval={a}
-          onApprove={() => onApprove(a.id)}
+          onApprove={(credentialAuthorized) =>
+            onApprove(a.id, credentialAuthorized)
+          }
           onReject={() => onReject(a.id)}
           onUndo={() => onUndo(a.id)}
         />

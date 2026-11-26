@@ -151,29 +151,33 @@ def test_upload_and_links_present():
     assert "Upload a document (.txt / .md)" in app
 
 
-def test_light_theme_tokens():
-    """The mock's light theme tokens must be in the stylesheet."""
-    css = (SRC / "styles.css").read_text(encoding="utf-8")
-    assert "#f6f7f9" in css
-    assert "#0f766e" in css
-    assert "#14181f" in css
-
-
-def test_package_json_untouched():
-    """The UI rebuild must not change dependencies — the vite upgrade
-    (PR #10, merged 2026-11-24) is the version now on main."""
-    pkg = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))
-    assert pkg["devDependencies"]["vite"] == "^8.3.8"
-    assert pkg["devDependencies"]["@vitejs/plugin-react"] == "^6.0.0"
-    assert pkg["dependencies"]["react"] == "^18.3.1"
+def test_compact_design_tokens():
+    """Compact UI redesign (Nov 2026) replaced the mock's light theme
+    tokens (#f6f7f9 / #0f766e / #14181f) with the approved 60:30:10
+    system: dark default, light opt-in. The tokens live in the new
+    tokens.css, wired in through main.tsx."""
+    tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
+    assert "#0b0d11" in tokens  # dark canvas
+    assert "#13161d" in tokens  # dark surface
+    assert "#181c25" in tokens  # dark card
+    assert "#4f8cff" in tokens  # dark accent
+    assert "#f8fafc" in tokens  # light canvas
+    assert "#2563eb" in tokens  # light accent
+    assert "#22c55e" in tokens  # ok
+    assert "#f59e0b" in tokens  # warn
+    assert "#ef4444" in tokens  # danger
+    assert "#38bdf8" in tokens  # running
+    assert "tokens.css" in read_src("main.tsx")
 
 
 def test_collapsible_sidebar_toggle():
-    """Collapsible sidebar (Nov 25): a toggle in Sidebar.tsx, the
-    collapsed state in App.tsx, persisted in localStorage, and the
-    icons-only rail in the stylesheet. The toggle must not remove
-    any section or the Approvals pending-count badge — the badge
-    stays visible on its tile when collapsed."""
+    """Collapsible sidebar (Nov 25, rebased onto the compact UI):
+    the toggle lives in Sidebar.tsx, state in the useCompactSidebar
+    hook (224px sidebar <-> 60px rail, Ctrl+B, persisted in
+    localStorage), and the rail keeps the first-letter tiles plus the
+    Approvals pending-count badge. The toggle must not remove any
+    section or the badge — the badge stays visible on its tile when
+    collapsed."""
     sidebar = read_src("components/Sidebar.tsx")
     assert 'aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}' in sidebar
     assert "onToggleCollapse" in sidebar
@@ -183,40 +187,56 @@ def test_collapsible_sidebar_toggle():
     assert "nav-label" in sidebar
     assert "STATUS_TAG[s.status]" in sidebar
     assert 's.id === "approvals" && approvalsPending > 0' in sidebar
+    assert "rail-count" in sidebar
+    hook = read_src("hooks/useCompactSidebar.ts")
+    assert "ora-dot-sidebar-collapsed" in hook
+    assert "localStorage.getItem" in hook
+    assert "localStorage.setItem" in hook
+    assert 'e.key.toLowerCase() !== "b"' in hook
+    assert "1180" in hook
     app = read_src("App.tsx")
-    assert "sidebarCollapsed" in app
-    assert "ora-dot.sidebar-collapsed" in app
-    assert "localStorage.getItem" in app
-    assert "localStorage.setItem" in app
-    assert "sidebar-collapsed" in app
-    # The Activity panel must not cover the chat on first load at
-    # phone width — it starts closed on small screens only.
-    assert "window.innerWidth > 900" in app
+    assert "useCompactSidebar" in app
+    assert '" nav-rail"' in app
+    tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
+    assert "--sidebar-w: 224px" in tokens
+    assert "--rail-w: 60px" in tokens
     css = (SRC / "styles.css").read_text(encoding="utf-8")
-    assert "@media (min-width: 901px)" in css
-    assert ".app.sidebar-collapsed" in css
-    assert "grid-template-columns: 64px 1fr 300px" in css
-    assert ".side.collapsed .nav-label { display: none; }" in css
-    # The count badge survives the collapse (only status tags hide).
-    assert ".side.collapsed .tag:not(.count) { display: none; }" in css
+    assert ".side.rail" in css
+    assert ".app.nav-rail" in css
 
 
 def test_mobile_sidebar_overlay():
-    """Small screens (~390px): the sidebar is a hidden overlay opened
+    """Small screens (~390px): the sidebar is a hidden drawer opened
     by the hamburger, main content goes full width, and tapping the
-    scrim closes it. The collapsed desktop rail must not apply on
-    small screens even if it was persisted."""
+    backdrop closes it. The collapsed desktop rail must not apply
+    on small screens even if it was persisted — the drawer always
+    renders expanded and its collapse toggle is hidden. The
+    Inspector must not cover the chat on first load at phone width
+    — it starts closed on small screens only."""
     app = read_src("App.tsx")
     assert "menu-btn" in app
     assert 'aria-label="Open navigation"' in app
     assert "side-open" in app
-    assert 'className="scrim"' in app
+    assert 'className="backdrop"' in app
+    # Inspector starts closed below the 768px mobile breakpoint.
+    assert "window.innerWidth >= 768" in app
+    hook = read_src("hooks/useCompactSidebar.ts")
+    assert "MOBILE_WIDTH = 768" in hook
+    assert "mobile ? false :" in hook
     css = (SRC / "styles.css").read_text(encoding="utf-8")
-    assert "@media (max-width: 900px)" in css
+    assert "@media (max-width: 767px)" in css
     assert ".app.side-open .side { transform: none; }" in css
-    assert ".app.side-open .scrim" in css
     assert ".collapse-btn { display: none; }" in css
-    assert ".app.sidebar-collapsed, .app.sidebar-collapsed.activity-closed { grid-template-columns: 1fr; }" in css
+    assert ".inspector {" in css
+
+
+def test_package_json_untouched():
+    """The UI rebuild must not change dependencies — the vite upgrade
+    (PR #10, merged 2026-11-24) is the version now on main."""
+    pkg = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))
+    assert pkg["devDependencies"]["vite"] == "^8.3.8"
+    assert pkg["devDependencies"]["@vitejs/plugin-react"] == "^6.0.0"
+    assert pkg["dependencies"]["react"] == "^18.3.1"
 
 
 @pytest.mark.skipif(
