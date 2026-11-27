@@ -213,12 +213,17 @@ export default function SkillsPane() {
             From: {p.source}
           </small>
           <div className="row">
-            <button
-              disabled={busy !== ""}
-              onClick={() => toggle(p.name, !p.enabled)}
-            >
-              {busy === p.name ? "Working…" : p.enabled ? "Disable" : "Enable"}
-            </button>
+            <label className="sys-switch" title={p.enabled ? "Disable" : "Enable"}>
+              <input
+                type="checkbox"
+                checked={p.enabled}
+                disabled={busy !== ""}
+                onChange={() => toggle(p.name, !p.enabled)}
+                aria-label={`${p.enabled ? "Disable" : "Enable"} ${p.name}`}
+              />
+              <span className="sys-switch-track" />
+            </label>
+            {busy === p.name && <small>Working…</small>}
             {pendingUninstall === p.name ? (
               <>
                 <button
