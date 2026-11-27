@@ -47,13 +47,35 @@ KNOWN_TOOLS = {
     "media_audio_trim",
 }
 FIELD_TYPES = {"string", "array", "number", "boolean"}
+# Browser-task signals (truthfulness fix, Nov 2026): phrases that
+# mean "do it on a website for me", in English and Hinglish/Roman
+# Urdu. Used by match_skill (browser-agent keywords live in the skill
+# JSON; these drive the chat-loop Browser Agent offer and the
+# research-public-web tie-break below).
+BROWSER_TASK_SIGNALS = (
+    "do it for me", "you do it", "can you do it", "do it in the browser",
+    "log in", "login", "sign in", "github", "create a repository",
+    "new repository", "create a repo", "show me", "card",
+    "kar do", "bana do", "bnana hai", "mere liye", "open it for me",
+    "browse for me", "browser agent",
+)
+# Action verbs: when the message also has one of these, a web task
+# beats web research (D-5). "buy" is deliberately absent — the
+# browser-agent prompt refuses purchases, so a buy never routes
+# there as an action.
+BROWSER_ACTION_VERBS = (
+    "create", "log in", "sign in", "download", "fill", "submit",
+    "open", "change", "move",
+)
+
 FALLBACK_SKILL = "general-assistant"
 
-# The 17-skill starter pack, in order. Order is the tie-breaker when two
+# The 18-skill starter pack, in order. Order is the tie-breaker when two
 # skills match the same number of keywords. casual-chat is LAST on
 # purpose: its greeting keywords ("hello", "hey") are substrings of
 # ordinary words ("they"), so any other skill that scores at all wins
-# the tie; a pure greeting scores only for casual-chat.
+# the tie; a pure greeting scores only for casual-chat. human-talk
+# sits just before it for the same reason.
 STARTER_SKILLS = [
     "general-assistant",
     "code-explain",
@@ -71,6 +93,11 @@ STARTER_SKILLS = [
     "spreadsheet-analyze",
     "schedule-task",
     "browser-agent",
+    # House rule (human talk): a 0-tool skill for open-ended human
+    # conversation — feelings, jokes, "how are you". It sits just
+    # before casual-chat so a greeting still wins its own tie, and
+    # any skill that scores at all wins over both.
+    "human-talk",
     "casual-chat",
 ]
 
@@ -108,6 +135,12 @@ class Skill:
         }
 
 
+# Chat-only skills: greetings and open-ended human conversation.
+# P0: these have NO tools (tools: []) — a greeting or a chat must
+# not offer the model any tool. Enforced in parse_skill below.
+CHAT_ONLY_SKILLS = ("casual-chat", "human-talk")
+
+
 def _require_str(data: dict, key: str, where: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -130,9 +163,14 @@ def parse_skill(data: dict, where: str) -> Skill:
     description = _require_str(data, "description", where)
     keywords = _require_str_list(data, "keywords", where)
     tools = _require_str_list(data, "tools", where)
-    # P0: casual-chat has NO tools (tools: []) — a greeting must not
-    # offer the model any tool. None / a non-list is still rejected
-    # by _require_str_list above; only an empty list is allowed here.
+    # P0: casual-chat / human-talk have NO tools (tools: []) — a
+    # greeting or a chat must not offer the model any tool. None / a
+    # non-list is still rejected by _require_str_list above; only an
+    # empty list is allowed here.
+    if name in CHAT_ONLY_SKILLS and tools:
+        raise SkillError(
+            f"{where}: '{name}' is a chat-only skill and must have "
+            f"no tools (tools: []), got {tools}")
     unknown = sorted(set(tools) - KNOWN_TOOLS)
     if unknown:
         raise SkillError(f"{where}: unknown tool(s): {', '.join(unknown)}")
@@ -214,13 +252,24 @@ def match_skill(
     text = (message or "").lower()
     best: Skill | None = None
     best_score = 0
+    scores: dict[str, int] = {}
     for name in STARTER_SKILLS:
         skill = skills.get(name)
         if skill is None:
             continue
         score = sum(1 for kw in skill.keywords if kw.lower() in text)
+        scores[name] = score
         if score > best_score:
             best, best_score = skill, score
+    # D-5 tie-break: a "do it on the web" request that also matches
+    # research-public-web ("look up", "find out") is a browser task,
+    # not research — prefer browser-agent when an action verb is
+    # present and browser-agent scored at all. "buy" never routes
+    # here: the browser-agent prompt refuses purchases.
+    if (best is not None and best.name == "research-public-web"
+            and scores.get("browser-agent", 0) > 0
+            and any(v in text for v in BROWSER_ACTION_VERBS)):
+        best = skills["browser-agent"]
     if best is not None:
         return best
     if fallback is not None:

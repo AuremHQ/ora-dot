@@ -58,6 +58,7 @@ def _public(row) -> dict:
         "steps": steps,
         "summary": summary.get("summary", ""),
         "confirmation": summary.get("confirmation", ""),
+        "model_said": summary.get("model_said", {}),
         "downloads": summary.get("downloads", []),
         "outstanding": summary.get("outstanding", []),
         "approvals_granted": summary.get("approvals_granted", 0),
@@ -255,10 +256,32 @@ def build_summary(db: Database, run_id: int, structured: dict | None,
         "approvals_granted": granted,
         "approvals_denied": denied,
         "downloads": downloads,
-        "confirmation": (structured or {}).get("confirmation", "") or "",
+        "confirmation": "",
         "summary": (structured or {}).get("summary", "") or reply or "",
         "outstanding": (structured or {}).get("outstanding", []) or [],
     }
+    # A-11 (truthfulness fix, Nov 2026): the model-supplied
+    # confirmation is only believed when it matches a value observed
+    # in the run's own records (a step's title, URL, filename, or
+    # plain-words line). Otherwise it is left empty and the model's
+    # text is kept under "model said" — never presented as the site's
+    # confirmation. Downloads stay derived from steps only, never
+    # from the model's list.
+    model_confirmation = str((structured or {}).get("confirmation", "") or "")
+    observed = " ".join(
+        str(s.get("what", "")) + " " + str(s.get("title", "")) + " "
+        + str(s.get("url", "")) + " " + str(s.get("filename", ""))
+        for s in steps)
+    if model_confirmation:
+        if model_confirmation in observed:
+            summary["confirmation"] = model_confirmation
+        else:
+            summary["model_said"] = {"confirmation": model_confirmation}
+    elif isinstance((structured or {}).get("model_said"), dict):
+        # The chat guardrail already moved an unverified confirmation
+        # here (verify_structured) — carry it through, still labelled
+        # as the model's words, never as the site's confirmation.
+        summary["model_said"] = dict((structured or {})["model_said"])
     return summary
 
 

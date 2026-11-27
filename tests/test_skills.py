@@ -28,13 +28,16 @@ def test_loader_loads_all_starter_skills():
     assert sorted(registry) == sorted(EXPECTED_SKILLS)
     # P0 behaviour change (was 16): casual-chat joined the starter
     # pack as the 17th skill, with ZERO tools — a greeting must not
-    # offer the model any tool. Every other skill still has tools.
-    assert len(registry) == 17
+    # offer the model any tool. Nov 2026 truthfulness fix: human-talk
+    # joined as the 18th, also ZERO tools — open-ended human
+    # conversation must not offer the model any tool either. Every
+    # other skill still has tools.
+    assert len(registry) == 18
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()
         assert skill.system_prompt.strip()
-        if name == "casual-chat":
+        if name in ("casual-chat", "human-talk"):
             assert skill.tools == [], name
         else:
             assert skill.tools, name
@@ -198,8 +201,13 @@ def test_agent_uses_skill_restricts_tools_returns_structured(tmp_path):
     result = agent.run_chat(
         db, settings, adapter, "explain this code", skill_registry=registry)
     assert result["skill"] == "code-explain"
+    # Nov 2026 truthfulness fix: the claim guardrail verifies
+    # structured file fields against this turn's tool results. The
+    # fake model claimed files_read ["x.py"] but called no tool, so
+    # the unverified entry is dropped — the summary and key_points
+    # (prose, not action claims) still parse through unchanged.
     assert result["structured"] == {
-        "summary": "It prints hello.", "key_points": [], "files_read": ["x.py"]}
+        "summary": "It prints hello.", "key_points": [], "files_read": []}
     assert adapter.seen_tools == {"read_file", "list_dir"}
     kinds = [(e["kind"], e["action"]) for e in audit.list_events(db, limit=10)]
     assert ("skill", "code-explain") in kinds

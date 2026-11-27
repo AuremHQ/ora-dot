@@ -254,7 +254,13 @@ def test_sensitive_step_pauses_for_approval_then_resumes(
         db, settings, adapter, run["id"],
         "The user approved the download. Continue the task."))
     assert out["status"] == "done"
-    assert out["confirmation"] == "PD-58213"
+    # Nov 2026 truthfulness fix (A-11): the demo's "PD-58213" comes
+    # only from the model's summary JSON — no step record shows it —
+    # so the Done card no longer presents it as the site's
+    # confirmation. The model's text is kept in the run's summary
+    # record under "model said".
+    assert out["confirmation"] == ""
+    assert out["model_said"] == {"confirmation": "PD-58213"}
     assert out["downloads"] == ["INV-2047.pdf"]
     assert out["approvals_granted"] == 2
     assert out["approvals_denied"] == 0
@@ -364,7 +370,12 @@ def test_build_summary_counts_from_records(tmp_path):
         "done", run["created_at"])
     assert summary["steps"] == 2
     assert summary["downloads"] == ["INV-2047.pdf"]
-    assert summary["confirmation"] == "PD-58213"
+    # Nov 2026 truthfulness fix (A-11): the model-supplied
+    # confirmation "PD-58213" appears nowhere in the run's own
+    # records (no step shows it), so it is NOT presented as the
+    # site's confirmation — it is kept under "model said" instead.
+    assert summary["confirmation"] == ""
+    assert summary["model_said"] == {"confirmation": "PD-58213"}
     assert summary["seconds"] >= 0
 
 
