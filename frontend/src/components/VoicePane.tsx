@@ -89,7 +89,22 @@ function voicesFor(
   });
 }
 
-export default function VoicePane() {
+/** Voice pane props: `autoListen` starts push-to-talk once when the
+ * pane opens from the PTT hotkey (?voice=1) or Alt+V. It uses the
+ * EXISTING browser speech path (startListening below) — no new
+ * recording is built here (voice lane owns recording). Browsers may
+ * refuse to start the mic without a user gesture on the page; when
+ * that happens the error below says so and the Hold-to-talk button
+ * is the fallback — the pane never claims it is listening when it
+ * is not. `onAutoListenDone` tells App the attempt was consumed so
+ * coming back to Voice later does not restart the mic. */
+export default function VoicePane({
+  autoListen = false,
+  onAutoListenDone,
+}: {
+  autoListen?: boolean;
+  onAutoListenDone?: () => void;
+}) {
   const [settings, setSettings] = useState<VoiceSettings | null>(null);
   const [asrLanguage, setAsrLanguage] = useState("en-IN");
   const [replyLanguage, setReplyLanguage] = useState("en");
@@ -270,6 +285,24 @@ export default function VoicePane() {
   const stopListening = () => {
     recognitionRef.current?.stop();
   };
+
+  // PTT hotkey (?voice=1 / Alt+V): one attempt, once settings have
+  // loaded, then the attempt is consumed. startListening is a plain
+  // const, so this effect sits after its definition on purpose.
+  const autoListenTried = useRef(false);
+  useEffect(() => {
+    if (!autoListen || autoListenTried.current || settings === null) return;
+    autoListenTried.current = true;
+    onAutoListenDone?.();
+    if (!pttSupported) {
+      setPttError(
+        "This browser has no speech recognition, so the push-to-talk hotkey cannot listen here — use the Hold-to-talk button in a browser that supports it.",
+      );
+      return;
+    }
+    startListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoListen, settings, pttSupported]);
 
   const offeredVoices = voicesFor(replyLanguage, voices);
   const lastReplyText = lastReply?.reply ?? null;

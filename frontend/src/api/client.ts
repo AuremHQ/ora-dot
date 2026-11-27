@@ -472,6 +472,21 @@ export interface VoiceSettings {
   voice: string;
 }
 
+// Desktop shell (v2 lane D): global-hotkey + PTT-hotkey settings,
+// the always-on-top pin, and whether the Windows tray companion has
+// checked in recently. The companion's own registered hotkeys are
+// reported separately — they are what it actually registered, which
+// can differ from the settings when a hotkey is taken by another app.
+export interface DesktopStatus {
+  ok: boolean;
+  hotkey: string;
+  ptt_hotkey: string;
+  pinned: boolean;
+  companion_alive: boolean;
+  companion_hotkey: string;
+  companion_ptt_hotkey: string;
+}
+
 // Barge-in engine status (voice.py): the decision latency is measured
 // on synthetic audio; live_mic is false until a live mic path exists.
 export interface VoiceBargeIn {
@@ -1388,6 +1403,29 @@ export const api = {
       req<{ ok: boolean; error?: string }>(`/api/vault/${id}`, {
         method: "DELETE",
         body: JSON.stringify({ confirm, confirm_again }),
+      }),
+  },
+  // Desktop shell (v2 lane D): the Windows tray companion's hotkeys
+  // + always-on-top pin, stored server-side in desktop-state.json.
+  // `companion_alive` is false when the companion has not checked in
+  // for 20 s — the UI then says the tray is not running instead of
+  // pretending the pin works.
+  desktop: {
+    status: () => req<DesktopStatus>("/api/desktop/status"),
+    settings: () => req<DesktopStatus>("/api/desktop/settings"),
+    updateSettings: (patch: {
+      hotkey?: string;
+      ptt_hotkey?: string;
+    }) =>
+      req<DesktopStatus & { ok: boolean; changed?: string[]; error?: string }>(
+        "/api/desktop/settings",
+        { method: "PUT", body: JSON.stringify(patch) },
+      ),
+    pin: () => req<DesktopStatus>("/api/desktop/pin"),
+    setPin: (pinned: boolean) =>
+      req<DesktopStatus>("/api/desktop/pin", {
+        method: "POST",
+        body: JSON.stringify({ pinned }),
       }),
   },
 };

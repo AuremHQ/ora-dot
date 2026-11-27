@@ -24,6 +24,7 @@ from .api import (
     setup_router, skills_router,
     tasks_router, tools_router, vault_router, voice_router,
 )
+from .api.desktop import desktop_router
 from .demo_invoices import router as demo_invoices_router
 from .api.drop_inbox import drop_inbox_router
 from .api.files import files_router
@@ -119,6 +120,7 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(voice_router)
     app.include_router(vault_router)
+    app.include_router(desktop_router)
     # Demo invoice portal — a practice site for the browser agent.
     # Loopback only, demo data only; the browser-use driver allow-lists
     # this exact base URL, and the Playwright worker never opens it.

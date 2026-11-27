@@ -28,6 +28,10 @@ DEFAULT_STAGING = INSTALLER_DIR / "staging" / "ora-dot"
 # What goes into the installer, relative to the repo root.
 PAYLOAD = [
     ("backend", "backend"),
+    # Desktop shell (v2 lane D): the Windows tray companion
+    # (dot_companion.py) + the Ask Dot handler (ask_dot.py). Both are
+    # standard-library only — no new dependencies.
+    ("desktop", "desktop"),
     ("frontend/dist", "frontend/dist"),
     ("requirements.txt", "requirements.txt"),
     ("README.md", "README.md"),

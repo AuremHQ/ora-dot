@@ -173,6 +173,20 @@ Section "ORA dot" SecMain
     CreateShortCut "$SMPROGRAMS\ORA dot\ORA dot.lnk" "$INSTDIR\launch-ora-dot.bat"
     CreateShortCut "$DESKTOP\ORA dot.lnk" "$INSTDIR\launch-ora-dot.bat"
 
+    ; Desktop shell (v2 lane D): dot:// deep links + right-click
+    ; "Ask Dot". Per-user (HKCU), no admin. The handler is
+    ; desktop\ask_dot.py, run with the venv's pythonw so no console
+    ; window appears. Ask Dot only PREFILLS the composer — nothing
+    ; is sent until the user presses Send.
+    WriteRegStr HKCU "Software\Classes\dot" "" "URL:ORA Dot link"
+    WriteRegStr HKCU "Software\Classes\dot" "URL Protocol" ""
+    WriteRegStr HKCU "Software\Classes\dot\DefaultIcon" "" "$INSTDIR\venv\Scripts\pythonw.exe"
+    WriteRegStr HKCU "Software\Classes\dot\shell\open\command" "" '"$INSTDIR\venv\Scripts\pythonw.exe" "$INSTDIR\desktop\ask_dot.py" "%1"'
+    WriteRegStr HKCU "Software\Classes\*\shell\AskDot" "" "Ask Dot"
+    WriteRegStr HKCU "Software\Classes\*\shell\AskDot\command" "" '"$INSTDIR\venv\Scripts\pythonw.exe" "$INSTDIR\desktop\ask_dot.py" "%1"'
+    WriteRegStr HKCU "Software\Classes\Directory\shell\AskDot" "" "Ask Dot"
+    WriteRegStr HKCU "Software\Classes\Directory\shell\AskDot\command" "" '"$INSTDIR\venv\Scripts\pythonw.exe" "$INSTDIR\desktop\ask_dot.py" "%1"'
+
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ORA dot" "DisplayName" "${APP_NAME} ${VERSION}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ORA dot" "DisplayVersion" "${VERSION}"
@@ -190,9 +204,15 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\ORA dot\ORA dot.lnk"
     RMDir "$SMPROGRAMS\ORA dot"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ORA dot"
+    ; Desktop shell (v2 lane D): remove the dot:// protocol and the
+    ; Ask Dot context menus registered at install time.
+    DeleteRegKey HKCU "Software\Classes\dot"
+    DeleteRegKey HKCU "Software\Classes\*\shell\AskDot"
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\AskDot"
 
     ; App files and the venv go; user data is asked about, never silently deleted.
     RMDir /r "$INSTDIR\backend"
+    RMDir /r "$INSTDIR\desktop"
     RMDir /r "$INSTDIR\frontend"
     RMDir /r "$INSTDIR\venv"
     Delete "$INSTDIR\requirements.txt"
