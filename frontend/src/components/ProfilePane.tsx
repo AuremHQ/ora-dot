@@ -22,6 +22,11 @@ export default function ProfilePane({
   const [name, setName] = useState("");
   const [model, setModel] = useState("");
   const [language, setLanguage] = useState("en");
+  // Dot v2 chat table-stakes: the user's own instructions for how
+  // Dot should answer, and the name Dot goes by. Both are stored
+  // locally and read by the agent loop on every turn.
+  const [customInstructions, setCustomInstructions] = useState("");
+  const [personaName, setPersonaName] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [rotateArmed, setRotateArmed] = useState(false);
@@ -35,6 +40,8 @@ export default function ProfilePane({
         setName(p.owner?.name ?? "");
         setModel(p.owner?.default_model ?? "");
         setLanguage(p.language);
+        setCustomInstructions(p.custom_instructions ?? "");
+        setPersonaName(p.persona_name ?? "");
         setLoading(false);
       })
       .catch((e) => {
@@ -53,6 +60,8 @@ export default function ProfilePane({
         name: name.trim(),
         default_model: model.trim(),
         language,
+        custom_instructions: customInstructions,
+        persona_name: personaName,
       });
       if (!r.ok || !r.profile) {
         setError(r.error || "Could not save the profile.");
@@ -167,6 +176,29 @@ export default function ProfilePane({
         <p className="hint" style={{ marginBottom: 0 }}>
           Saved here. The app&apos;s own buttons and labels stay in
           English for now — translating them is a separate job.
+        </p>
+        <label>
+          What Dot calls itself (persona name)
+          <input
+            value={personaName}
+            onChange={(e) => setPersonaName(e.target.value)}
+            placeholder="e.g. Dotty — leave blank to stay ORA Dot"
+            maxLength={40}
+          />
+        </label>
+        <label>
+          Custom instructions — how Dot should answer you
+          <textarea
+            value={customInstructions}
+            onChange={(e) => setCustomInstructions(e.target.value)}
+            placeholder="e.g. Keep answers short. Always give steps, not paragraphs."
+            rows={3}
+            maxLength={2000}
+          />
+        </label>
+        <p className="hint" style={{ marginBottom: 0 }}>
+          These go into every chat&apos;s prompt, so Dot answers your
+          way. They stay on this PC and are never sent anywhere.
         </p>
         <div className="row">
           <button

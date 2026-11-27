@@ -1,4 +1,5 @@
 import type { ChatMessage, RunAction } from "../api/client";
+import Markdown from "./Markdown";
 
 /** One source the run actually used — taken from the run's own tool
  * calls, never invented. A search match carries its snippet; a file
@@ -90,7 +91,7 @@ function renderField(key: string, value: unknown, i: number) {
   if (typeof value === "string") {
     if (!value.trim()) return null;
     if (key === "answer" || key === "summary") {
-      return <p key={i}>{value}</p>;
+      return <Markdown key={i} text={value} />;
     }
     return (
       <p key={i}>
@@ -120,11 +121,12 @@ function renderField(key: string, value: unknown, i: number) {
   return null;
 }
 
-/** An assistant answer: structured fields rendered as plain text,
- * plus the source cards for what the run actually read. When the run
- * made no reading-tool calls, the answer is uncited — the parent
- * renders it with the dashed .uncited style and the "No sources"
- * flag, so a guess never looks sourced. */
+/** An assistant answer: structured fields rendered as Markdown
+ * (tables, code, LaTeX included), plus the source cards for what
+ * the run actually read. When the run made no reading-tool calls,
+ * the answer is uncited — the parent renders it with the dashed
+ * .uncited style and the "No sources" flag, so a guess never looks
+ * sourced. */
 export default function StructuredAnswer({
   message,
   onOpenDocument,
@@ -142,9 +144,7 @@ export default function StructuredAnswer({
           renderField(key, value, i),
         )
       ) : (
-        <p style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-          {message.content}
-        </p>
+        <Markdown text={message.content} />
       )}
       {sources.length > 0 && (
         <div className="sources" aria-label="Sources">
