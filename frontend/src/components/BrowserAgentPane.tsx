@@ -5,6 +5,7 @@ import {
   type BrowserAgentRun,
 } from "../api/client";
 import ApprovalCard from "./ApprovalCard";
+import FileCard from "./FileCard";
 
 /** Browser agent pane — the agent that does a web task in the real
  * browser on the user's PC. One task at a time: type it, start it, and
@@ -50,8 +51,12 @@ export default function BrowserAgentPane({
 }: {
   approvals: Approval[];
   // P0: the credential checkbox value rides with the approval.
-  onApprove: (id: number, credentialAuthorized: boolean) => Promise<void>;
-  onReject: (id: number) => Promise<void>;
+  onApprove: (
+    id: number,
+    credentialAuthorized: boolean,
+    dontAskAgain?: boolean,
+  ) => Promise<void>;
+  onReject: (id: number, reason?: string) => Promise<void>;
   onUndo: (id: number) => Promise<void>;
   // Chat handoff (D-4): a task prefilled from a chat offer (the user
   // still taps Start — never auto-started), or a run to open from a
@@ -237,12 +242,16 @@ export default function BrowserAgentPane({
               </p>
               <ApprovalCard
                 approval={pendingFromList}
-                onApprove={async (credentialAuthorized) => {
-                  await onApprove(pendingFromList.id, credentialAuthorized);
+                onApprove={async (credentialAuthorized, dontAskAgain) => {
+                  await onApprove(
+                    pendingFromList.id,
+                    credentialAuthorized,
+                    dontAskAgain,
+                  );
                   await resume();
                 }}
-                onReject={async () => {
-                  await onReject(pendingFromList.id);
+                onReject={async (reason) => {
+                  await onReject(pendingFromList.id, reason);
                   await resume();
                 }}
                 onUndo={async () => {
@@ -324,7 +333,14 @@ export default function BrowserAgentPane({
                 )}
                 {run.downloads.length > 0 && (
                   <li>
-                    Downloads: <strong>{run.downloads.join(", ")}</strong>
+                    Downloads:
+                    {run.downloads.map((d) => (
+                      <FileCard
+                        key={d}
+                        name={d.split(/[\\/]/).pop() || d}
+                        path={d}
+                      />
+                    ))}
                   </li>
                 )}
               </ul>
