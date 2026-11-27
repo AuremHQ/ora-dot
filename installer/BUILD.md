@@ -20,6 +20,69 @@ for one user, no admin needed, into `%LOCALAPPDATA%\ORA dot`.
 The model download happens on first launch, not during install, so
 the installer itself stays small.
 
+## Desktop shell — global hotkey, tray, Ask Dot (v2 lane D)
+
+Dot is a web app served on loopback, not a native shell — there is
+no Electron/Tauri to rebuild. The desktop habits therefore live in a
+small standard-library-only companion (`desktop/dot_companion.py`,
+started by `launch-ora-dot.bat` once the server answers) plus in-app
+pieces (Ctrl/Cmd+K command palette, Alt+N / Alt+V / Ctrl+K shortcuts,
+`?ask=` / `?voice=1` / `?new=1` deep links):
+
+- **Global hotkey**: Alt+Space summons Dot from anywhere on the PC
+  (G36, Part E Week 4 — native Win32 RegisterHotKey, the same chord
+  PowerToys Run uses; a web shortcut is not a global hotkey).
+  Ctrl+Alt+V opens Dot on the Voice pane and starts push-to-talk
+  through the existing browser speech path (no new recording).
+  Both are changeable in `GET/PUT /api/desktop/settings` and stored
+  in `<data_dir>/desktop-state.json`. A hotkey another app already
+  owns is reported once via tray balloon instead of failing
+  silently. Trade-off to know: Alt+Space takes over the system-menu
+  chord while the companion runs; change the hotkey in settings if
+  that bothers you.
+- **Tray icon**: right-click menu — Open Dot, New chat, Voice,
+  Pin window on top, Quit tray. Double-click opens Dot. The
+  companion stops itself when the server goes away.
+- **Always-on-top pin**: the Pin button in the header (or the tray
+  menu) stores the state server-side; the companion applies TOPMOST
+  to the browser window titled "ORA Dot". Without the companion the
+  button says so plainly instead of pretending it works.
+- **Right-click "Ask Dot"**: the installer registers, per-user,
+  a `dot://ask?text=...` protocol and Explorer context menus for
+  files and folders. The handler (`desktop/ask_dot.py`) starts the
+  server if needed and opens `/?ask=...` — the composer is only
+  PREFILLED, nothing is sent until the user presses Send.
+- **What this is NOT**: the companion never sends a message,
+  approves anything, or acts on its own. Taskbar *progress* is not
+  implemented — a browser tab has no taskbar progress to drive;
+  that needs a real desktop shell, which is a decision for Teji
+  (see `hotkey-tray/REPORT.md`), not a quiet guess.
+
+## Test the desktop shell on Windows
+
+1. Install from `ORADotSetup.exe` and launch Dot once (owner setup).
+2. Check the tray: the ORA Dot icon is there; right-click shows the
+   menu. Run `pythonw desktop\dot_companion.py --check` in the
+   install folder — it must print `companion check ok`.
+3. Press Alt+Space from another app (e.g. Notepad) — the browser
+   comes forward on Dot. If PowerToys Run (or another app) already
+   owns Alt+Space, the companion says so in a tray balloon — change
+   the hotkey in `PUT /api/desktop/settings` and it re-registers.
+   Press Ctrl+Alt+V — Dot opens on Voice and starts listening
+   (allow the mic when the browser asks; if the browser refuses
+   without a click, the pane says so and the Hold-to-talk button is
+   the fallback).
+4. Click Pin in Dot's header — the browser window stays on top of
+   other windows. Click again to unpin.
+5. In Explorer, right-click a `.txt` file → "Ask Dot" — Dot opens
+   with "Ask Dot about this file: …" prefilled in the composer
+   (not sent). Same for a folder. Run `dot://ask?text=hello` from
+   Win+R — Dot opens with "hello" prefilled.
+6. Quit Dot (close the server window) — the tray icon disappears
+   within ~30 seconds.
+7. Uninstall from Settings → Apps — the tray icon, the `dot://`
+   protocol, and the Ask Dot menus are all gone.
+
 ## Build on this VM (Linux)
 
 ```bash

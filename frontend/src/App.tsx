@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type ChatRun,
   type ContextUsage,
+  type DesktopStatus,
   type GpuStatus,
   type Health,
   type ModelInfo,
@@ -24,6 +25,9 @@ import BrowserAgentPane from "./components/BrowserAgentPane";
 import ChatExportMenu from "./components/ChatExportMenu";
 import ChatHistoryPanel from "./components/ChatHistoryPanel";
 import CitedSourcesPane from "./components/CitedSourcesPane";
+import CommandPalette, {
+  type PaletteCommand,
+} from "./components/CommandPalette";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
@@ -204,6 +208,18 @@ export default function App() {
   const [tasksLoading, setTasksLoading] = useState(true);
   // Drop Inbox: new-arrival badge count, polled with the audit log.
   const [inboxNew, setInboxNew] = useState(0);
+  // Desktop shell (v2 lane D): command palette, deep links
+  // (?ask= / ?voice=1 / ?new=1), and the always-on-top pin. The pin
+  // and the hotkeys live on the server (desktop-state.json); the
+  // Windows tray companion polls them. `desktop` is null until the
+  // first status answer — the pin button then says the companion is
+  // not running instead of pretending it works.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
+  const [autoListen, setAutoListen] = useState(false);
+  // (composerRef already exists on main — lane B/C; D's duplicate
+  // declaration was dropped in the rebase, the deep-link focus below
+  // uses main's ref.)
 
   // House rule 3: restore the last conversation on load — the chat
   // window must never start blank while older chats exist in the
@@ -294,6 +310,13 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const loadDesktop = useCallback(() => {
+    api.desktop
+      .status()
+      .then(setDesktop)
+      .catch(() => {});
+  }, []);
+
   const loadTasks = useCallback(() => {
     api.tasks
       .list()
@@ -318,14 +341,44 @@ export default function App() {
     loadApprovals();
     loadTasks();
     loadInboxNew();
+    loadDesktop();
     const t = setInterval(() => {
       loadAudit();
       loadApprovals();
       loadTasks();
       loadInboxNew();
+      loadDesktop();
     }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew]);
+  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew, loadDesktop]);
+
+  // Deep links (tray companion, shell extension, dot://): consumed
+  // once on load, then stripped from the URL so a reload does not
+  // re-trigger them. ?ask= only PREFILLS the composer — nothing is
+  // sent until the user presses Send. ?voice=1 opens the Voice pane
+  // and starts push-to-talk through the existing browser speech
+  // path; ?new=1 starts a fresh chat.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ask = params.get("ask");
+    const voice = params.get("voice");
+    const fresh = params.get("new");
+    if (!ask && !voice && !fresh) return;
+    if (fresh) {
+      setChat([]);
+      setConversationId(null);
+    }
+    if (voice) {
+      setSection("voice");
+      setAutoListen(true);
+    }
+    if (ask) {
+      setSection("chat");
+      setInput(ask);
+      window.setTimeout(() => composerRef.current?.focus(), 0);
+    }
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
 
   // First-run guided onboarding (lane B): once setup is done, show
   // the tour unless it was already finished or skipped. The flag is
@@ -1290,6 +1343,33 @@ export default function App() {
     setSideOpen(false);
   }
 
+  function startVoice() {
+    setSection("voice");
+    setAutoListen(true);
+  }
+
+  // Always-on-top pin (v2 item 11.2): the state lives on the server
+  // and the Windows tray companion applies it to the Dot browser
+  // window. Saving still works when the companion is not running —
+  // it applies the pin when it next starts — but the user is told
+  // plainly instead of seeing a pin that does nothing.
+  async function togglePin() {
+    try {
+      const next = !(desktop?.pinned ?? false);
+      const r = await api.desktop.setPin(next);
+      setDesktop(r);
+      if (!r.companion_alive) {
+        setError(
+          "Pin saved, but the Windows tray companion is not running — " +
+            "it starts with the launcher on your PC and applies the " +
+            "pin then.",
+        );
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function saveSetup() {
     if (!setupName.trim() || setupBusy) return;
     setSetupBusy(true);
@@ -1308,6 +1388,121 @@ export default function App() {
       setSetupBusy(false);
     }
   }
+
+  // Keyboard shortcuts (v2 items 1.18/1.19). Ctrl/Cmd+K works even
+  // while typing; the rest are ignored inside a field so they never
+  // steal text. Alt+N new chat, Alt+V voice, Ctrl/Cmd+. stops a run.
+  // The listener re-binds every render on purpose, so it always
+  // closes over the current run/chat state.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const t = e.target as HTMLElement | null;
+      const typing =
+        !!t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable);
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (typing) return;
+      if (e.altKey && !mod && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        clearChat();
+        setSection("chat");
+      } else if (e.altKey && !mod && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        startVoice();
+      } else if (mod && e.key === ".") {
+        e.preventDefault();
+        stop();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Command palette entries (v2 item 1.18). Only real commands are
+  // listed — one that cannot run right now shows disabled with its
+  // reason, never as a working entry.
+  const paletteCommands: PaletteCommand[] = [
+    {
+      id: "new-chat",
+      label: "New chat",
+      hint: "Alt+N",
+      group: "Chat",
+      run: () => {
+        clearChat();
+        setSection("chat");
+      },
+    },
+    {
+      id: "clear-chat",
+      label: "Clear this chat",
+      group: "Chat",
+      run: clearChat,
+      disabled: chat.length === 0 || !!running || sending,
+      disabledReason:
+        chat.length === 0
+          ? "Chat is already empty"
+          : "Wait for the reply to finish",
+    },
+    {
+      id: "stop",
+      label: "Stop reply",
+      hint: "Ctrl+.",
+      group: "Chat",
+      run: stop,
+      disabled: !running,
+      disabledReason: "No reply running",
+    },
+    {
+      id: "voice-listen",
+      label: "Voice — start listening",
+      hint: "Alt+V",
+      group: "Chat",
+      run: startVoice,
+    },
+    ...SECTIONS.filter((s) => s.id !== "chat").map((s) => ({
+      id: `go-${s.id}`,
+      label: `Go to ${s.label}`,
+      group: "Go to",
+      run: () => handleSelect(s.id),
+    })),
+    {
+      id: "toggle-theme",
+      label:
+        theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+      group: "View",
+      run: () =>
+        setTheme((t) => (t === "dark" ? "light" : "dark")),
+    },
+    {
+      id: "toggle-sidebar",
+      label: sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
+      hint: "Ctrl+B",
+      group: "View",
+      run: toggleSidebar,
+    },
+    {
+      id: "toggle-activity",
+      label: activityOpen ? "Hide Activity" : "Show Activity",
+      group: "View",
+      run: () => setActivityOpen((v) => !v),
+    },
+    {
+      id: "toggle-pin",
+      label: desktop?.pinned
+        ? "Unpin Dot window (always-on-top off)"
+        : "Pin Dot window on top",
+      group: "View",
+      run: togglePin,
+    },
+  ];
 
   const approvalsPending = approvals.filter(
     (a) => a.status === "pending" || a.status === "awaiting_second",
@@ -1541,6 +1736,31 @@ export default function App() {
               }
             >
               {theme === "dark" ? "Light" : "Dark"}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setPaletteOpen(true)}
+              title="Commands (Ctrl+K)"
+              aria-label="Open command palette"
+            >
+              Commands
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={togglePin}
+              title={
+                desktop?.companion_alive
+                  ? desktop.pinned
+                    ? "Dot window is pinned on top — click to unpin"
+                    : "Pin the Dot window on top"
+                  : "Pin the Dot window on top (needs the Windows tray companion — it starts with the launcher on your PC)"
+              }
+              aria-label="Pin Dot window on top"
+              aria-pressed={desktop?.pinned ?? false}
+            >
+              {desktop?.pinned ? "Pinned" : "Pin"}
             </button>
             <button
               type="button"
@@ -2367,7 +2587,10 @@ export default function App() {
           </div>
         ) : section === "voice" ? (
           <div className="section">
-            <VoicePane />
+            <VoicePane
+              autoListen={autoListen}
+              onAutoListenDone={() => setAutoListen(false)}
+            />
           </div>
         ) : section === "sources" ? (
           <div className="section">
@@ -2417,6 +2640,16 @@ export default function App() {
           onClose={() => setActivityOpen(false)}
         />
       )}
+      <CommandPalette
+        open={paletteOpen}
+        commands={paletteCommands}
+        onClose={() => setPaletteOpen(false)}
+        footerNote={
+          desktop
+            ? `Global hotkey ${desktop.hotkey} summons Dot from anywhere on your PC`
+            : undefined
+        }
+      />
       {showOnboarding && (
         <Onboarding onDone={() => setShowOnboarding(false)} />
       )}

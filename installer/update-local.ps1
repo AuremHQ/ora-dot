@@ -77,14 +77,16 @@ foreach ($envFile in @(".\local.env", "$dataDir\local.env")) {
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $backupDir = "backups\$stamp"
 New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-foreach ($name in @("ora.sqlite3", "ora.sqlite3-wal", "ora.sqlite3-shm", "desktop-token", "vault.key")) {
+foreach ($name in @("ora.sqlite3", "ora.sqlite3-wal", "ora.sqlite3-shm", "desktop-token", "vault.key", "desktop-state.json")) {
   $src = Join-Path $dataDir $name
   if (Test-Path $src) { Copy-Item $src (Join-Path $backupDir $name) }
 }
 Write-Host "Backup in $backupDir"
 
-# --- 2. Stop Dot (the launcher's python) so files are not locked.
-Get-Process python -ErrorAction SilentlyContinue |
+# --- 2. Stop Dot (the launcher's python + the tray companion,
+# which runs as pythonw.exe) so files are not locked and the
+# companion restarts with the new code.
+Get-Process python, pythonw -ErrorAction SilentlyContinue |
   Where-Object { $_.Path -and ($_.Path -like "*\.venv\*" -or $_.Path -like "*\ORA dot\venv\*") } |
   Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
