@@ -261,6 +261,17 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "browser_screenshot",
+            "description": "Take a screenshot of the page currently open in the browser and save it as a PNG file for the user to see. Returns the filename, size, and the page URL/title — never the image itself. A read, no approval needed. Dot understands the page from its text (browser_read); the picture is for the user's eyes.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "media_banner",
             "description": "Create a banner / social graphic (SVG) from a title. Presets: youtube (2560x1440), instagram (1080x1080), linkedin (1584x396), thumbnail (1280x720). Output lands in the local media folder. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
@@ -660,6 +671,17 @@ def _browser_close(db: Database, settings: Settings, args: dict) -> dict:
     return browser.close_browser(db, settings)
 
 
+def _browser_screenshot(db: Database, settings: Settings, args: dict) -> dict:
+    """Lane K (4.5): capture the open page as a PNG file. A read —
+    no approval card. The result carries metadata only (filename,
+    size, page URL/title): the PNG lives on disk for the user to see,
+    and Dot understands the page from its text (browser_read) — it
+    does not claim to see the pixels."""
+    from . import screenshots
+
+    return screenshots.capture_browser_screenshot(db, settings)
+
+
 # --- Dot v2: shell (gated) --------------------------------------------
 # The shell is back, behind the approval gate. It runs only after the
 # user approved the exact command — never from a file or a web page,
@@ -815,6 +837,7 @@ _HANDLERS = {
     "browser_fill": _browser_fill,
     "browser_download": _browser_download,
     "browser_close": _browser_close,
+    "browser_screenshot": _browser_screenshot,
     "shell": _shell,
     "delete_file": _delete_file,
     "gui_move": _gui_move,

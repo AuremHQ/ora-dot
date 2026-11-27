@@ -119,9 +119,9 @@ export default function App() {
     if (t) t.scrollTop = t.scrollHeight;
   }, [chat, running]);
   // Dot v2 approvals + scheduled tasks — real server state, polled
-  // with the audit log. `remaining` is the client-side 60-second
-  // Undo countdown (seconds left), started at Approve and ticked
-  // down here; the server's undo_until is the authority.
+  // with the audit log. `remaining` is the client-side 24-hour Undo
+  // countdown (lane K, 4.7 — seconds left), started at Approve and
+  // ticked down here; the server's undo_until is the authority.
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [approvalsLoading, setApprovalsLoading] = useState(true);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
@@ -361,8 +361,17 @@ export default function App() {
       setApprovals((prev) =>
         prev.map((a) =>
           a.id === id
-            ? next.status === "executed" && next.undoable
-              ? { ...next, remaining: 60 }
+            ? next.status === "executed" && next.undoable && next.undo_until
+              ? {
+                  ...next,
+                  remaining: Math.max(
+                    0,
+                    Math.ceil(
+                      (new Date(next.undo_until).getTime() - Date.now()) /
+                        1000,
+                    ),
+                  ),
+                }
               : next
             : a,
         ),

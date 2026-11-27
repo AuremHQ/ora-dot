@@ -379,14 +379,16 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_11_has_vault_logins(tmp_path):
+def test_schema_version_12_has_vault_logins(tmp_path):
     # v11 (Vault pane, Lane A, PR #22): saved logins, ciphertext only.
     # Renumbered from the branch's v7 — P0 took v8, #17 took v9,
     # #18 took v10. The table lives in _migrate_v11, not _SCHEMA.
+    # Lane K adds v12 (watched folders) on top; the vault assertions
+    # below are unchanged, and the v12 table is checked too.
     db, settings = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 11
+    )["version"] == 12
     vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
     for col in ("site", "username", "password_enc",
                 "created_at", "updated_at"):
@@ -394,3 +396,10 @@ def test_schema_version_11_has_vault_logins(tmp_path):
     assert db.query_one(
         "SELECT name FROM sqlite_master WHERE type='index' AND "
         "name='idx_vault_site'") is not None
+    wcols = [r["name"] for r in db.query(
+        "PRAGMA table_info(watched_folders)")]
+    for col in ("folder", "enabled", "created_at", "updated_at"):
+        assert col in wcols
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='index' AND "
+        "name='idx_watched_folders_enabled'") is not None

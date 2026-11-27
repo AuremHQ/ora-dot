@@ -37,6 +37,8 @@ KNOWN_TOOLS = {
     # Phase 4: the isolated browser worker.
     "browser_open", "browser_read", "browser_click", "browser_fill",
     "browser_download", "browser_close",
+    # Lane K (4.5): screenshot of the open page (a read, no gate).
+    "browser_screenshot",
     # Dot v2: gated shell + delete, GUI control, scheduler.
     "shell", "delete_file",
     "gui_move", "gui_click", "gui_double_click", "gui_scroll",

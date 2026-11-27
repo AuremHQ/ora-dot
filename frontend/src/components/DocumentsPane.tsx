@@ -3,6 +3,8 @@ import {
   api,
   type DocumentMatch,
   type DocumentRow,
+  type WatchedFolder,
+  type WatchedScanResult,
 } from "../api/client";
 
 interface LocalLink {
@@ -46,6 +48,112 @@ export default function DocumentsPane({
   const [linkUrl, setLinkUrl] = useState("");
   const [nextLinkId, setNextLinkId] = useState(1);
   const dragDepth = useRef(0);
+  // Lane K (6.3): watched folders — a folder becomes a knowledge
+  // base; new .txt/.md files in it get indexed on scan.
+  const [watched, setWatched] = useState<WatchedFolder[]>([]);
+  const [watchFolder, setWatchFolder] = useState("");
+  const [watchNote, setWatchNote] = useState("");
+  const [watchBusy, setWatchBusy] = useState(false);
+
+  const refreshWatched = useCallback(() => {
+    api.watchedFolders
+      .list()
+      .then((d) => setWatched(d.folders))
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  useEffect(() => refreshWatched(), [refreshWatched]);
+
+  async function addWatched() {
+    const folder = watchFolder.trim();
+    if (!folder || watchBusy) return;
+    setWatchBusy(true);
+    setWatchNote("");
+    try {
+      const r = await api.watchedFolders.add(folder);
+      if (!r.ok) setWatchNote(r.error || "Could not watch that folder.");
+      else {
+        setWatchFolder("");
+        setWatchNote(r.note || `Watching ${folder}. Scan it to index its files.`);
+        refreshWatched();
+      }
+    } catch (e) {
+      setWatchNote(String(e));
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  function describeScan(r: WatchedScanResult): string {
+    if (!r.ok) return r.error || "Scan failed.";
+    const added = r.added || [];
+    return (
+      `Indexed ${added.length} new file(s)` +
+      (added.length ? `: ${added.join(", ")}` : "") +
+      ` · ${r.already ?? 0} already indexed` +
+      ((r.errors || []).length
+        ? ` · ${r.errors!.length} error(s): ` +
+          r.errors!.map((e) => `${e.path} — ${e.error}`).join("; ")
+        : "")
+    );
+  }
+
+  async function scanWatched(id: number) {
+    if (watchBusy) return;
+    setWatchBusy(true);
+    setWatchNote("");
+    try {
+      const r = await api.watchedFolders.scan(id);
+      setWatchNote(describeScan(r));
+      refresh(query || undefined);
+    } catch (e) {
+      setWatchNote(String(e));
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  async function scanAllWatched() {
+    if (watchBusy) return;
+    setWatchBusy(true);
+    setWatchNote("");
+    try {
+      const r = await api.watchedFolders.scanAll();
+      setWatchNote(
+        r.ok
+          ? `Scanned all watched folders — ${r.added ?? 0} new file(s) indexed.`
+          : "Scan failed.",
+      );
+      refresh(query || undefined);
+    } catch (e) {
+      setWatchNote(String(e));
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  async function toggleWatched(f: WatchedFolder) {
+    try {
+      const r = await api.watchedFolders.enable(f.id, !f.enabled);
+      if (!r.ok) setWatchNote(r.error || "Could not change that folder.");
+      else refreshWatched();
+    } catch (e) {
+      setWatchNote(String(e));
+    }
+  }
+
+  async function removeWatched(id: number) {
+    try {
+      const r = await api.watchedFolders.remove(id);
+      if (!r.ok) setWatchNote(r.error || "Could not stop watching.");
+      else {
+        setWatchNote("Stopped watching — the documents indexed from it stay.");
+        refreshWatched();
+      }
+    } catch (e) {
+      setWatchNote(String(e));
+    }
+  }
 
   const refresh = useCallback(
     (q?: string) => {
@@ -318,6 +426,57 @@ export default function DocumentsPane({
           </div>
         </div>
       )}
+
+      <h2 style={{ marginTop: 28 }}>Watched folders</h2>
+      <p className="hint">
+        A watched folder becomes a knowledge base: every .txt or .md
+        file in it is indexed as a document Dot can search and cite.
+        Scanning only reads — it never changes or deletes your files,
+        and stopping watching never deletes the documents it indexed.
+      </p>
+      <div className="form">
+        <input
+          value={watchFolder}
+          onChange={(e) => setWatchFolder(e.target.value)}
+          placeholder="Folder to watch — e.g. C:\Users\you\Notes"
+        />
+        <button
+          onClick={addWatched}
+          disabled={watchBusy || !watchFolder.trim()}
+        >
+          Watch folder
+        </button>
+        <button
+          className="ghost"
+          onClick={scanAllWatched}
+          disabled={watchBusy || watched.length === 0}
+        >
+          Scan all now
+        </button>
+      </div>
+      {watchNote && <p className="hint">{watchNote}</p>}
+      {watched.length === 0 && (
+        <p className="hint">No folders watched yet.</p>
+      )}
+      {watched.map((f) => (
+        <div key={f.id} className="card">
+          <b>{f.folder}</b>
+          <span className="skill-tag">
+            {f.enabled ? "watching" : "paused"}
+          </span>
+          <div className="row">
+            <button disabled={watchBusy} onClick={() => scanWatched(f.id)}>
+              Scan now
+            </button>
+            <button className="ghost" onClick={() => toggleWatched(f)}>
+              {f.enabled ? "Pause" : "Resume"}
+            </button>
+            <button className="danger" onClick={() => removeWatched(f.id)}>
+              Stop watching
+            </button>
+          </div>
+        </div>
+      ))}
 
       <h2 style={{ marginTop: 28 }}>Links</h2>
       <div className="planned-note">

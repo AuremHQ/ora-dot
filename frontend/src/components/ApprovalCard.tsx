@@ -5,8 +5,10 @@ import { formatBytes, type Approval } from "../api/client";
  * restyled to the compact design system (Nov 2026): 3px amber left
  * bar (red for a delete), bold action line, collapsible Details.
  *
- * pending → Approve runs a change at once and opens a 60-second Undo
- * window (when the action can be undone). A delete needs TWO separate
+ * pending → Approve runs a change at once and opens a 24-hour Undo
+ * window (lane K, 4.7 — the old 60-second window was too short to be
+ * useful; the snapshot lives in the database, so it survives a
+ * restart). A delete needs TWO separate
  * confirmations: the first moves it to awaiting_second, the second
  * executes it. The card always names the EXACT action and the EXACT
  * files — never a vague "Dot wants to make changes". Deletes show
@@ -26,8 +28,13 @@ import { formatBytes, type Approval } from "../api/client";
 export type ApprovalStatus = Approval["status"];
 
 export function formatCountdown(seconds: number): string {
-  const s = Math.max(0, seconds);
-  return `00:${String(s).padStart(2, "0")}`;
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(sec).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 /** Human line for an approval — a raw CSS selector is never shown.
@@ -198,7 +205,7 @@ export default function ApprovalCard({
         <span className="tag undo-tag">
           {approval.kind === "delete"
             ? "Cannot be undone"
-            : "60s Undo available"}
+            : "24h Undo available"}
         </span>
       </div>
       <p className="approval-action">{displayWhat}</p>
@@ -298,7 +305,7 @@ export default function ApprovalCard({
       <p className="note">
         {approval.kind === "delete"
           ? "Delete ke liye do baar confirm karna hoga. Ye wapas nahi hoga."
-          : "Approve ke baad 1 minute tak Undo milega. Countdown tabhi shuru hoga."}
+          : "Approve ke baad 24 ghante tak Undo milega. Countdown tabhi shuru hoga."}
       </p>
     </article>
   );

@@ -5,7 +5,7 @@ import ApprovalCard, { displayApprovalWhat } from "./ApprovalCard";
 /** Approvals — LIVE (Dot v2). The list comes from the server
  * (GET /api/approvals): pending cards first, then history. A delete
  * card shows its exact files and needs two confirmations; an approved
- * change shows its 60-second Undo countdown. Nothing here is a demo. */
+ * change shows its 24-hour Undo countdown (lane K, 4.7). Nothing here is a demo. */
 export default function ApprovalsPane({
   approvals,
   loading,
@@ -34,7 +34,7 @@ export default function ApprovalsPane({
       <h2>Approvals</h2>
       <p className="hint">
         Dot asks before it acts. You approve or reject; an approved action
-        can be undone for 1 minute. Deletes need two confirmations.
+        can be undone for 24 hours. Deletes need two confirmations.
       </p>
       {loading && <p className="hint">Loading…</p>}
       <div className="appr-filters" role="group" aria-label="Filter approvals">

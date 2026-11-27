@@ -190,15 +190,20 @@ def test_uncited_answers_are_marked():
 
 
 def test_approval_undo_window():
-    """Approvals: Approve starts a 60-second Undo; the countdown only
-    starts after Approve."""
+    """Approvals: Approve starts a 24-hour Undo (lane K, 4.7 — the
+    old 60-second window was too short to be useful); the countdown
+    only starts after Approve, from the server's undo_until."""
     card = read_src("components/ApprovalCard.tsx")
     assert "remaining: 60" not in card  # the window lives in App state
     assert "formatCountdown" in card
     assert "Undo" in card
+    assert "24h Undo" in card
     app = read_src("App.tsx")
-    assert "remaining: 60" in app
-    assert "00:" in card
+    assert "remaining: 60" not in app  # computed from undo_until now
+    assert "undo_until" in app
+    # The countdown formats hours now (24h window): H:MM:SS above
+    # one hour, MM:SS below it.
+    assert "3600" in card
 
 
 def test_upload_and_links_present():
@@ -309,6 +314,13 @@ def test_package_json_untouched():
     assert pkg["dependencies"]["react"] == "^18.3.1"
 
 
+def test_api_errors_surface_server_message():
+    """Lane K (4.6/5.4): the shared req() helper shows the server's
+    own error text — a bare "HTTP 400" would hide the honest
+    "runs on Windows only" / CAPTCHA hand-off the backend wrote."""
+    src = read_src("api/client.ts")
+    assert "data.error" in src
+    assert "HTTP ${r.status}" in src  # kept as the fallback only
 def test_approval_history_hides_raw_selector():
     """PR #35's no-raw-selector rule also covers History: the pane
     renders the human line (displayApprovalWhat), never a.what raw."""

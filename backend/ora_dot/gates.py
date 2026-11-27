@@ -26,18 +26,27 @@ How it works:
   run — instead the gate creates a pending approval (an exact action
   card: what, why, exact files) and returns "needs approval". The run
   result carries the pending approvals; the UI shows the cards.
-- Approving a change executes it at once and opens a 60-second Undo
-  window (non-delete changes that can be undone — file writes restore
-  the previous content). Approving a delete takes TWO separate
-  approvals: the first records confirmation 1, the second executes.
+- Approving a change executes it at once and opens a 24-hour Undo
+  window (lane K, 4.7 — the old 60-second window was too short to be
+  useful; the snapshot lives in SQLite, so it already survives a
+  restart). Non-delete changes that can be undone — file writes
+  restore the previous content byte-for-byte. Approving a delete
+  takes TWO separate approvals: the first records confirmation 1,
+  the second executes.
+- Rewind (lane K, 4.7): POST /api/approvals/rewind undoes every
+  undoable change of one run, newest first, and lists honestly what
+  could not be undone (deletes, shell, browser/GUI actions have no
+  snapshot — the reply says so per item, never silently).
 - A direct API call (POST /api/tools/run with the desktop token) IS
   the user doing it directly, so it runs without a card — the user
   typed the command. A scheduled run carries standing approval.
 - Undo data is a snapshot taken before execution (previous file
-  content, or "did not exist"). Deletes and shell/GUI/browser actions
-  cannot be undone — the card says so honestly.
+  content as base64 bytes, or "did not exist"). Deletes and
+  shell/GUI/browser actions cannot be undone — the card says so
+  honestly.
 """
 
+import base64
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -46,14 +55,17 @@ from pathlib import Path
 from . import audit
 from .database import Database
 
-UNDO_WINDOW_SECONDS = 60
+# Lane K (4.7): the Undo window is 24 hours, not 60 seconds. The
+# snapshot already lives in SQLite, so it survives a restart — the
+# old 60-second limit was the only thing making Undo non-durable.
+UNDO_WINDOW_SECONDS = 24 * 60 * 60
 
 # Tools that only read: they run at once inside a user request or a
 # schedule. Everything else is a change and needs an approval card
 # (or standing approval from a schedule / a direct API call).
 READ_TOOLS = {
     "read_file", "list_dir", "search_documents", "search_notes",
-    "browser_open", "browser_read",
+    "browser_open", "browser_read", "browser_screenshot",
 }
 
 # Tools that change something. remember() only proposes a memory item
@@ -429,7 +441,7 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
             executor=None, credential_authorized: bool = False) -> dict:
     """Approve one pending approval.
 
-    Change: executes at once, opens the 60-second Undo window when the
+    Change: executes at once, opens the 24-hour Undo window when the
     action can be undone. Delete: the FIRST approval only records
     confirmation 1 — the action runs only on the SECOND approval.
     ``executor`` runs the approved tool call; it takes (tool, args) and
@@ -525,11 +537,12 @@ def reject(db: Database, approval_id: int, actor: str = "user") -> dict:
 
 
 def undo(db: Database, settings, approval_id: int, actor: str = "user") -> dict:
-    """Undo an executed, undoable change inside its 60-second window.
+    """Undo an executed, undoable change inside its 24-hour window.
 
     Only file writes (and document/note saves) can be undone: the
-    snapshot taken before execution is restored. Deletes, shell, and
-    browser/GUI actions cannot be undone — the card says so honestly.
+    snapshot taken before execution is restored byte-for-byte.
+    Deletes, shell, and browser/GUI actions cannot be undone — the
+    card says so honestly.
     """
     row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
     if row is None:
@@ -548,7 +561,7 @@ def undo(db: Database, settings, approval_id: int, actor: str = "user") -> dict:
     if _now() > until:
         db.execute("UPDATE approvals SET status = 'expired' WHERE id = ?",
                    (approval_id,))
-        return {"ok": False, "error": "the 60-second undo window is over"}
+        return {"ok": False, "error": "the 24-hour undo window is over"}
     snapshot = json.loads(row["undo_data_json"])
     restored = _restore_snapshot(db, settings, row["tool"], snapshot)
     if not restored.get("ok"):
@@ -560,9 +573,60 @@ def undo(db: Database, settings, approval_id: int, actor: str = "user") -> dict:
     return {"ok": True, "approval": get_approval(db, approval_id)}
 
 
+def rewind_run(db: Database, settings, run_id: str,
+               actor: str = "user") -> dict:
+    """Rewind one run (lane K, 4.7): undo every undoable change the
+    run executed, newest first.
+
+    ``run_id`` is the gate run id — "browser-agent-3" for a browser
+    run, or the chat run id for a chat turn. Each item goes through
+    the same ``undo`` as a single Undo (window check included), so a
+    rewind never restores something a single Undo would refuse.
+    Returns {"ok", "run_id", "undone": [approval ids, newest first],
+    "skipped": [{"id", "tool", "reason"}]} — items without a snapshot
+    (deletes, shell, browser/GUI actions) and items whose window is
+    over are SKIPPED with their reason, never silently dropped. An
+    already-undone item is skipped too ("already undone"). "ok" is
+    True when the rewind ran; it stays True even when some items were
+    skipped — the skipped list is the honest account.
+    """
+    if not str(run_id or "").strip():
+        return {"ok": False, "error": "run_id is empty"}
+    rows = db.query(
+        "SELECT * FROM approvals WHERE run_id = ? AND status = 'executed' "
+        "ORDER BY id DESC",
+        (str(run_id),))
+    undone: list[int] = []
+    skipped: list[dict] = []
+    for row in rows:
+        if not row["undo_data_json"]:
+            skipped.append({"id": row["id"], "tool": row["tool"],
+                            "reason": "this action cannot be undone"})
+            continue
+        result = undo(db, settings, row["id"], actor=actor)
+        if result.get("ok"):
+            undone.append(row["id"])
+        else:
+            skipped.append({"id": row["id"], "tool": row["tool"],
+                            "reason": str(result.get("error", ""))})
+    audit.log_event(db, actor=actor, kind="approval", action="rewind",
+                    target=str(run_id),
+                    detail=f"undone={len(undone)} skipped={len(skipped)}",
+                    status="ok")
+    return {"ok": True, "run_id": str(run_id), "undone": undone,
+            "skipped": skipped}
+
+
 def _snapshot_before(db, settings, tool: str, args: dict) -> dict | None:
     """What to restore if the user hits Undo: the previous content of
-    the file/document/note being overwritten, or 'did not exist'."""
+    the file/document/note being overwritten, or 'did not exist'.
+
+    File content is stored as base64 bytes (lane K, 4.7): a text
+    snapshot used to fail — or silently change bytes — on files that
+    are not plain UTF-8, or whose line endings matter. Restoring from
+    bytes puts back exactly what was there. Snapshots written before
+    this change (plain "content" text) still restore — see
+    _restore_snapshot."""
     try:
         if tool == "write_file":
             path = Path(str(args.get("path", "")))
@@ -571,7 +635,8 @@ def _snapshot_before(db, settings, tool: str, args: dict) -> dict | None:
             path = path.resolve()
             if path.is_file():
                 return {"kind": "file", "path": str(path),
-                        "content": path.read_text(encoding="utf-8")}
+                        "content_b64": base64.b64encode(
+                            path.read_bytes()).decode("ascii")}
             return {"kind": "file", "path": str(path), "content": None}
         if tool == "save_document":
             doc_id = args.get("id")
@@ -602,14 +667,19 @@ def _restore_snapshot(db, settings, tool: str, snapshot: dict) -> dict:
     try:
         if snapshot.get("kind") == "file":
             path = Path(snapshot["path"])
-            if snapshot.get("content") is None:
+            if snapshot.get("content") is None and \
+                    snapshot.get("content_b64") is None:
                 try:
                     path.unlink()
                 except FileNotFoundError:
                     pass
                 return {"ok": True}
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(snapshot["content"], encoding="utf-8")
+            if snapshot.get("content_b64") is not None:
+                path.write_bytes(base64.b64decode(snapshot["content_b64"]))
+            else:
+                # Pre-lane-K snapshot (plain text) — restore as text.
+                path.write_text(snapshot["content"], encoding="utf-8")
             return {"ok": True}
         if snapshot.get("kind") == "document":
             from . import documents

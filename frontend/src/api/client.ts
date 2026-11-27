@@ -367,7 +367,8 @@ export const REPLY_UTTERANCE_LANG: Record<string, string> = {
 
 // Dot v2 — one approval record (the exact action card). Field names
 // match gates._public on the server. `remaining` is client-side only:
-// seconds left in the 60-second Undo window, counted down in App.
+// seconds left in the 24-hour Undo window (lane K, 4.7), counted
+// down in App.
 export interface ApprovalFile {
   path: string;
   size_bytes: number;
@@ -425,7 +426,9 @@ export interface ScheduledTask {
 }
 
 // Browser agent (v2 item 6): one multi-step web task in the real
-// browser, behind the same approval gates.
+// browser, behind the same approval gates. Lane K (5.4) adds
+// "needs_user": the run hit a CAPTCHA / login wall and stopped
+// honestly for the user to take over — never "done".
 export interface BrowserAgentRun {
   id: number;
   task: string;
@@ -435,7 +438,8 @@ export interface BrowserAgentRun {
     | "awaiting_approval"
     | "done"
     | "stopped"
-    | "failed";
+    | "failed"
+    | "needs_user";
   conversation_id: string | null;
   pending_approval_id: number | null;
   pending_approval?: Approval | null;
@@ -449,6 +453,60 @@ export interface BrowserAgentRun {
   started_at: string;
   finished_at: string | null;
   seconds: number;
+  // Lane K (5.4): the honest hand-off line when the run stopped at
+  // a wall (status "needs_user").
+  detail: string;
+}
+
+// Lane K — capture + watch + docs-watch types.
+export interface BrowserStatus {
+  ok: boolean;
+  running: boolean;
+  url: string | null;
+  title: string | null;
+  driver: string;
+  headed: boolean;
+  downloads_dir: string;
+  error?: string;
+}
+
+export interface ScreenshotInfo {
+  ok: boolean;
+  filename?: string;
+  path?: string;
+  bytes?: number;
+  width?: number | null;
+  height?: number | null;
+  url?: string;
+  title?: string;
+  error?: string;
+}
+
+export interface WatchedFolder {
+  id: number;
+  folder: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WatchedScanResult {
+  ok: boolean;
+  folder?: string;
+  folder_id?: number;
+  added?: string[];
+  already?: number;
+  skipped?: number;
+  errors?: Array<{ path: string; error: string }>;
+  error?: string;
+}
+
+export interface RewindResult {
+  ok: boolean;
+  run_id?: string;
+  undone?: number[];
+  skipped?: Array<{ id: number; tool: string; reason: string }>;
+  error?: string;
 }
 
 // Dot v2 — Chrome extension status (GET /api/extension/status).
@@ -524,7 +582,21 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "Content-Type": "application/json" },
     ...init,
   });
-  if (!r.ok) throw new Error(`HTTP ${r.status} on ${path}`);
+  // Lane K: surface the server's own error text (an honest "this
+  // runs on Windows only" beats a bare "HTTP 400"). FastAPI
+  // validation errors carry detail as a list — stringify those.
+  if (!r.ok) {
+    let msg = `HTTP ${r.status} on ${path}`;
+    try {
+      const data = (await r.clone().json()) as Record<string, unknown>;
+      const detail = data.error ?? data.detail;
+      if (typeof detail === "string" && detail) msg = detail;
+      else if (detail) msg = JSON.stringify(detail);
+    } catch {
+      // No JSON body — keep the HTTP fallback.
+    }
+    throw new Error(msg);
+  }
   return r.json() as Promise<T>;
 }
 
@@ -710,6 +782,66 @@ export const api = {
         `/api/browser-agent/runs/${id}/stop`,
         { method: "POST" },
       ),
+    // Lane K (5.3): take control mid-task — the run stops, the
+    // browser stays open for the user.
+    takeControl: (id: number) =>
+      req<{ ok: boolean; run?: BrowserAgentRun; error?: string }>(
+        `/api/browser-agent/runs/${id}/take-control`,
+        { method: "POST" },
+      ),
+  },
+  // Lane K — capture + watch (4.5 / 4.6 / 5.3 / 5.5): screenshot the
+  // open page or the whole desktop, make the browser window visible,
+  // ask Dot about the page open right now.
+  browser: {
+    status: () =>
+      req<BrowserStatus>("/api/browser/status"),
+    watch: (headed: boolean) =>
+      req<{ ok: boolean; headed?: boolean; restarted?: boolean; note?: string; error?: string }>(
+        "/api/browser/watch",
+        { method: "POST", body: JSON.stringify({ headed }) },
+      ),
+    screenshot: () =>
+      req<ScreenshotInfo>("/api/browser/screenshot", { method: "POST" }),
+    screenScreenshot: () =>
+      req<ScreenshotInfo>("/api/screen/screenshot", { method: "POST" }),
+    listScreenshots: () =>
+      req<{ screenshots: ScreenshotInfo[] }>("/api/browser/screenshots"),
+    ask: (question: string) =>
+      req<{ ok: boolean; reply?: string; url?: string; title?: string; error?: string }>(
+        "/api/browser/ask",
+        { method: "POST", body: JSON.stringify({ question }) },
+      ),
+  },
+  // Lane K (6.3): watched folders — a folder becomes a knowledge
+  // base; new .txt/.md files in it get indexed on scan.
+  watchedFolders: {
+    list: () =>
+      req<{ folders: WatchedFolder[] }>("/api/watched-folders"),
+    add: (folder: string) =>
+      req<{ ok: boolean; folder?: WatchedFolder; note?: string; error?: string }>(
+        "/api/watched-folders",
+        { method: "POST", body: JSON.stringify({ folder }) },
+      ),
+    scan: (id: number) =>
+      req<WatchedScanResult>(`/api/watched-folders/${id}/scan`, {
+        method: "POST",
+      }),
+    scanAll: () =>
+      req<{ ok: boolean; added?: number; folders?: WatchedScanResult[] }>(
+        "/api/watched-folders/scan-all",
+        { method: "POST" },
+      ),
+    enable: (id: number, enabled: boolean) =>
+      req<{ ok: boolean; folder?: WatchedFolder; error?: string }>(
+        `/api/watched-folders/${id}/enable`,
+        { method: "POST", body: JSON.stringify({ enabled }) },
+      ),
+    remove: (id: number) =>
+      req<{ ok: boolean; folder?: WatchedFolder; error?: string }>(
+        `/api/watched-folders/${id}`,
+        { method: "DELETE" },
+      ),
   },
   // Dot v2 approvals: list / approve / reject / undo. Approving a
   // delete the first time only records confirmation 1 — the action
@@ -737,6 +869,14 @@ export const api = {
       }),
     undo: (id: number) =>
       req<ApprovalResult>(`/api/approvals/${id}/undo`, { method: "POST" }),
+    // Lane K (4.7): rewind one run — undo every undoable change it
+    // executed, newest first. Items that cannot be undone come back
+    // in "skipped" with their reason.
+    rewind: (runId: string) =>
+      req<RewindResult>("/api/approvals/rewind", {
+        method: "POST",
+        body: JSON.stringify({ run_id: runId }),
+      }),
   },
   // Dot v2 scheduled tasks (rule 5): creating a task IS the one-time
   // approval — the full definition is shown first, then it runs
