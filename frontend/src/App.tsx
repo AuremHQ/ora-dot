@@ -500,7 +500,7 @@ export default function App() {
 
   async function send() {
     const text = input.trim();
-    if (!text || sending || running) return;
+    if (!text || sending || running || ollamaDown) return;
     setChat((c) => [...c, { role: "user", content: text }]);
     setInput("");
     setSending(true);
@@ -586,6 +586,13 @@ export default function App() {
   const approvalsPending = approvals.filter(
     (a) => a.status === "pending" || a.status === "awaiting_second",
   ).length;
+  // Ollama gate: the Local pill and the chat composer trust only a
+  // real /api/health answer. health === null means "not answered
+  // yet" (still loading) — chat stays usable until a real answer
+  // says Ollama is down, so a slow first load never locks the user
+  // out. When Ollama IS down, chat is disabled and says so — no
+  // invented reply, no wasted run.
+  const ollamaDown = health !== null && !health.ollama_available;
   const firstWaiting = approvals.find(
     (a) => a.status === "pending" || a.status === "awaiting_second",
   );
@@ -689,7 +696,13 @@ export default function App() {
               ))}
             </select>
             <span className="model">
-              <span className="pill-local">Local</span>
+              {health ? (
+                health.ollama_available ? (
+                  <span className="pill-local">Local</span>
+                ) : (
+                  <span className="pill-offline">Ollama down</span>
+                )
+              ) : null}
               {health ? `model ${health.model}` : "model …"}
             </span>
             <span className="model sched">
@@ -922,6 +935,12 @@ export default function App() {
                     </button>
                   </span>
                 )}
+                {ollamaDown && (
+                  <p className="error" role="alert">
+                    Ollama reachable nahi — chat band hai. Ollama start
+                    karo, phir try karo.
+                  </p>
+                )}
                 <div className="input-row">
                   <button
                     type="button"
@@ -952,9 +971,14 @@ export default function App() {
                         send();
                       }
                     }}
-                    placeholder="Ask Dot…"
+                    placeholder={
+                      ollamaDown
+                        ? "Ollama reachable nahi — chat band hai"
+                        : "Ask Dot…"
+                    }
                     rows={1}
                     aria-label="Ask Dot"
+                    disabled={ollamaDown}
                   />
                   <button
                     type="button"
@@ -968,7 +992,9 @@ export default function App() {
                     type="button"
                     className="send"
                     onClick={send}
-                    disabled={!input.trim() || sending || !!running}
+                    disabled={
+                      !input.trim() || sending || !!running || ollamaDown
+                    }
                   >
                     Send
                   </button>

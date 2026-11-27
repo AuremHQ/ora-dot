@@ -101,7 +101,7 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
   padding: 2px 7px;
   border-radius: var(--radius-pill);
 }
-.tag.live { background: #14532d; color: #bbf7d0; }
+.tag.live { background: var(--live-bg); color: var(--live-text); }
 .tag.plan { background: #713f12; color: #fde68a; }
 .tag.build { background: #3f3f46; color: #e4e4e7; }
 .tag.count { background: var(--warn); color: #fff; }
@@ -157,6 +157,15 @@ header.top h1 { font-size: 15px; font-weight: 700; white-space: nowrap; }
 .pill-local {
   background: var(--accent-soft);
   color: var(--accent);
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+}
+/* Ollama is down: same pill shape, muted — never green. Shown only
+ * once /api/health has answered, so the pill is a real check. */
+.pill-offline {
+  background: var(--warn-soft);
+  color: var(--warn);
   font-weight: 600;
   padding: 3px 9px;
   border-radius: var(--radius-pill);
@@ -283,8 +292,8 @@ header.top h1 { font-size: 15px; font-weight: 700; white-space: nowrap; }
 }
 .btn-sm { min-height: var(--btn-h-sm); padding: 3px 10px; }
 .btn-lg { min-height: var(--btn-h-lg); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: var(--on-accent); font-weight: 600; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Running state — real steps only, never a fake percentage. */
