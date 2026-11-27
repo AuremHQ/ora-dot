@@ -1,0 +1,495 @@
+"""Claim guardrail — verify, never invent (truthfulness fix, Nov 2026).
+
+The incident (2026-11-26, conversation 103c94113d44): Dot told Teji
+"I've opened the GitHub login page" on three turns. The PC audit
+proved `browser_open` DID run (status ok, title returned,
+`result_chars=0` — the model never read the page), but the page
+opened in a hidden Playwright worker: nothing was ever visible to
+Teji in chat, the same URL was re-opened on turns 2-3, and turn 2's
+reply was byte-identical to turn 1's. So the claim was a TRUE tool
+result framed misleadingly — and the code had no check at all between
+the reply and the run's `actions` list.
+
+This module is that check, modelled on citations.verify_citations:
+an allow-list built from the tool results of THIS turn. It runs in
+run_chat_async between the reply being produced and save_message,
+for chat AND scheduled runs (it is not gated on actor).
+
+Two rules:
+1. A first-person past-tense action claim ("I've opened ...") must
+   match an `ok:true` tool result (same tool, same target — URL /
+   path / selector). Otherwise the sentence is rewritten to the
+   plain truth ("I did not do that — ...").
+2. An "opened a page" claim that DOES match a `browser_open` result
+   is still reframed: the page opened in a hidden worker, the user
+   cannot see it in chat, so the reply says so and gives the link
+   for the user to open themselves. A true tool result framed as a
+   visible open is still a false claim to the user.
+
+Structured output gets the same treatment: fields naming files,
+moves, downloads, confirmations, or test results are verified
+against the tool results; unverified entries are dropped.
+"""
+
+import difflib
+import json
+import re
+
+# ---------------------------------------------------------------------------
+# Offer / handoff markers (the chat -> Browser Agent path, D-2/D-3).
+# The marker sentence is appended to the reply deterministically by
+# the agent loop, so a later "yes, start it" can be recognised
+# without depending on the model quoting it back.
+# ---------------------------------------------------------------------------
+
+BROWSER_AGENT_OFFER_MARKER = (
+    "I can start the Browser Agent for this — reply 'yes, start it' "
+    "and I'll start it."
+)
+
+_HANDOFF_CONFIRMATIONS = {
+    "yes",
+    "yes start it",
+    "yes, start it",
+    "start it",
+    "do it in the browser",
+    "yes do it",
+    "yes please",
+    "yes please start",
+    "ok start",
+    "ok start it",
+    "please start it",
+    "yes start",
+    "start the browser agent",
+    "haan",
+    "haan kar do",
+    "kar do",
+    "haan, kar do",
+}
+
+# Words of a complaint about not seeing a page — only an offer trigger
+# when the previous assistant message already mentioned a browser
+# action (turn 4 of the incident: "i didnt saw any page here in chat
+# window ?" after three "I've opened ..." replies).
+_PAGE_COMPLAINT_WORDS = (
+    "page", "browser", "chat window", "didnt see", "didn't see",
+    "didnt saw", "didn't saw", "not see", "cannot see", "cant see",
+    "can't see", "where is", "show",
+)
+
+
+def is_handoff_confirmation(message: str, prev_assistant: str) -> bool:
+    """True when the user confirms a Browser Agent offer the previous
+    assistant message made. A bare 'yes' only counts right after the
+    offer marker — never on its own."""
+    if BROWSER_AGENT_OFFER_MARKER not in (prev_assistant or ""):
+        return False
+    text = _normalize(message or "")
+    if text in _HANDOFF_CONFIRMATIONS:
+        return True
+    words = set(text.split())
+    return "yes" in words and "start" in words
+
+
+def wants_browser_offer(message: str, prev_assistant: str,
+                        task_signals) -> bool:
+    """True when a chat reply should offer the Browser Agent: the
+    message itself asks for a browser task, or the user complains
+    about not seeing a page after a previous turn claimed a browser
+    action."""
+    text = (message or "").lower()
+    if any(s in text for s in task_signals):
+        return True
+    prev = (prev_assistant or "").lower()
+    mentioned_browser = (
+        "opened" in prev or "browser" in prev or "http" in prev
+    )
+    if mentioned_browser and any(w in text for w in _PAGE_COMPLAINT_WORDS):
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Action-claim verification
+# ---------------------------------------------------------------------------
+
+_URL_RE = re.compile(r"https?://[^\s)>\]\"']+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+# First-person claim: "I / I've / I have" + a past-tense action verb
+# in the same sentence. Bare imperatives ("Open your browser ...")
+# are instructions to the user, not claims — they never match.
+_CLAIM_RE = re.compile(
+    r"\b(?:i|i've|i have|ive)\b[^.!?\n]{0,80}?"
+    r"\b(opened|open|logged in|signed in|created|wrote|downloaded|"
+    r"saved|deleted|moved|scheduled|fixed|sent|clicked|filled|typed|"
+    r"read|fetched|checked|ran|executed)\b",
+    re.IGNORECASE,
+)
+
+# verb -> tools whose ok:true result can back the claim, and what a
+# target looks like. None means no tool in the tree can do it: the
+# claim can never verify (there is no move tool, no send tool).
+_VERB_TOOLS = {
+    "opened": (("browser_open",), "url"),
+    "open": (("browser_open",), "url"),
+    "logged in": (("browser_fill",), "credential"),
+    "signed in": (("browser_fill",), "credential"),
+    "created": (("write_file", "save_document", "save_note"), "path"),
+    "wrote": (("write_file", "save_document", "save_note"), "path"),
+    "downloaded": (("browser_download",), "url"),
+    "saved": (("write_file", "save_document", "save_note"), "path"),
+    "deleted": (("delete_file",), "path"),
+    "moved": ((), "path"),
+    "scheduled": (("schedule_task",), None),
+    "fixed": (("write_file",), "path"),
+    "sent": ((), None),
+    "clicked": (("browser_click", "gui_click"), "selector"),
+    "filled": (("browser_fill",), "selector"),
+    "typed": (("browser_fill", "gui_type"), "selector"),
+    "read": (("read_file", "browser_read", "browser_open",
+              "search_documents", "search_notes", "list_dir"), "path"),
+    "fetched": (("browser_open", "read_file"), "url"),
+    "checked": (("read_file", "browser_read", "browser_open",
+                 "search_documents", "search_notes", "list_dir"), None),
+    "ran": (("shell",), None),
+    "executed": (("shell",), None),
+}
+
+
+def _normalize(text: str) -> str:
+    """Lowercase, punctuation to spaces, whitespace collapsed — for
+    comparison only, never shown to the user."""
+    text = (text or "").lower()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _norm_url(url: str) -> str:
+    return (url or "").strip().rstrip("/").lower()
+
+
+def _ok_actions(actions):
+    return [a for a in (actions or [])
+            if isinstance(a, dict)
+            and isinstance(a.get("result"), dict)
+            and a["result"].get("ok") is True]
+
+
+_SITE_STOPWORDS = {"ive", "i've", "opened", "open", "the", "page", "a",
+                   "an", "for", "you", "to", "it", "that", "this", "login"}
+
+
+def _open_matches_sentence(sentence, action):
+    """A no-URL 'opened' claim names a site in words ('the GitHub
+    login page') — it only matches an open of that site. A generic
+    'opened the page' matches any open."""
+    url = str((action.get("args") or {}).get("url", ""))
+    host = _URL_RE.search(url)
+    host_text = (host.group(0) if host else url).lower()
+    words = [w for w in re.findall(r"[a-z]{3,}", (sentence or "").lower())
+             if w not in _SITE_STOPWORDS]
+    if not words:
+        return True
+    return any(w in host_text for w in words)
+
+
+def _matching_open(actions, url):
+    """The ok:true browser_open for this exact URL, if one ran."""
+    want = _norm_url(url)
+    for a in _ok_actions(actions):
+        if a.get("tool") != "browser_open":
+            continue
+        args = a.get("args") or {}
+        if _norm_url(str(args.get("url", ""))) == want:
+            return a
+    return None
+
+
+def _verb_verified(verb, sentence, actions):
+    """True when an ok:true tool result backs this claim. A target
+    named in the sentence (URL / path) must match the tool's args."""
+    tools, target_kind = _VERB_TOOLS.get(verb.lower(), ((), None))
+    if not tools:
+        return False
+    url_m = _URL_RE.search(sentence or "")
+    for a in _ok_actions(actions):
+        if a.get("tool") not in tools:
+            continue
+        args = a.get("args") or {}
+        result = a.get("result") or {}
+        if verb.lower() in ("logged in", "signed in"):
+            # Opening a login page is not logging in. Only a
+            # credential fill the user authorised counts.
+            if args.get("allow_credentials"):
+                return True
+            continue
+        if target_kind == "url" and url_m:
+            if _norm_url(str(args.get("url", ""))) == _norm_url(url_m.group(0)):
+                return True
+            if _norm_url(str(result.get("url", ""))) == _norm_url(url_m.group(0)):
+                return True
+            continue
+        if target_kind == "path":
+            # A path named in the sentence must match the tool's path.
+            path_m = re.search(r"[`\"']?([/\w.\-]+\.[A-Za-z0-9]{1,8})[`\"']?",
+                               sentence or "")
+            if path_m:
+                want = path_m.group(1).lower()
+                got = str(args.get("path", "") or result.get("path", "")).lower()
+                if want and want in got:
+                    return True
+                continue
+            return True
+        if target_kind == "selector" and verb.lower() in ("clicked", "filled", "typed"):
+            return True
+        return True
+    return False
+
+
+def _reframe_open(sentence, action):
+    """A matched browser_open claim, told honestly: the page opened
+    in a hidden worker, the user cannot see it here — with the link
+    so they can open it themselves."""
+    url_m = _URL_RE.search(sentence or "")
+    url = url_m.group(0) if url_m else str(
+        (action.get("args") or {}).get("url", ""))
+    title = str(((action.get("result") or {}).get("title") or "")).strip()
+    if url:
+        out = (f"I fetched {url} in a hidden browser worker — you can't "
+               f"see it in this chat.")
+        if title:
+            out += f" The page title was '{title}'."
+        out += f" Open it yourself here: {url}."
+        return out
+    return ("I fetched a page in a hidden browser worker — you can't "
+            "see it in this chat.")
+
+
+def _rewrite_unverified(sentence, verb):
+    url_m = _URL_RE.search(sentence or "")
+    out = ("I did not do that — no tool result in this turn shows "
+           "it happened.")
+    if url_m:
+        out += f" You can open it yourself here: {url_m.group(0)}."
+    return out
+
+
+def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
+    """Check every first-person action claim in the reply against the
+    run's tool results. Returns (new_reply, claims) where each claim
+    records the sentence, the verb, and what happened to it
+    ('kept' / 'reframed' / 'rewritten').
+
+    A reply with no claims comes back unchanged.
+    """
+    if not reply:
+        return reply, []
+    claims: list[dict] = []
+    lines = (reply or "").split("\n")
+    out_lines = []
+    for line in lines:
+        parts = _SENTENCE_SPLIT_RE.split(line)
+        new_parts = []
+        for sentence in parts:
+            m = _CLAIM_RE.search(sentence)
+            if not m:
+                new_parts.append(sentence)
+                continue
+            verb = m.group(1).lower()
+            url_m = _URL_RE.search(sentence)
+            if verb in ("opened", "open"):
+                if url_m:
+                    action = _matching_open(actions, url_m.group(0))
+                else:
+                    action = next(
+                        (a for a in _ok_actions(actions)
+                         if a.get("tool") == "browser_open"
+                         and _open_matches_sentence(sentence, a)), None)
+                if action is not None:
+                    new_parts.append(_reframe_open(sentence, action))
+                    claims.append({"sentence": sentence, "verb": verb,
+                                   "outcome": "reframed"})
+                else:
+                    new_parts.append(_rewrite_unverified(sentence, verb))
+                    claims.append({"sentence": sentence, "verb": verb,
+                                   "outcome": "rewritten"})
+                continue
+            if _verb_verified(verb, sentence, actions):
+                new_parts.append(sentence)
+                claims.append({"sentence": sentence, "verb": verb,
+                               "outcome": "kept"})
+            else:
+                new_parts.append(_rewrite_unverified(sentence, verb))
+                claims.append({"sentence": sentence, "verb": verb,
+                               "outcome": "rewritten"})
+        out_lines.append(" ".join(new_parts))
+    return "\n".join(out_lines), claims
+
+
+def summarize_actions(actions) -> str:
+    """An honest fallback reply built from the real actions list —
+    never a bare 'Done'. Only says 'Done' when at least one action
+    actually succeeded, and names it."""
+    ok = _ok_actions(actions)
+    failed = [a for a in (actions or [])
+              if isinstance(a, dict) and isinstance(a.get("result"), dict)
+              and not a["result"].get("ok")
+              and not a["result"].get("approval")]
+    waiting = [a for a in (actions or [])
+               if isinstance(a, dict) and isinstance(a.get("result"), dict)
+               and a["result"].get("approval")]
+    if ok:
+        names = ", ".join(sorted({a.get("tool", "?") for a in ok}))
+        base = f"Done — these ran: {names}."
+    elif waiting:
+        base = ("I did not finish — a step is waiting for your approval "
+                "on its card.")
+    elif failed:
+        errs = "; ".join(
+            str((a.get("result") or {}).get("error", ""))[:120]
+            for a in failed[:2])
+        base = f"I did not finish — the tool call failed: {errs}" if errs \
+            else "I did not finish — the tool call failed."
+    else:
+        base = "I did not do anything — no tool ran in this turn."
+    return base
+
+
+# ---------------------------------------------------------------------------
+# Structured-output verification (same allow-list, field by field)
+# ---------------------------------------------------------------------------
+
+def _result_dump(actions) -> str:
+    return json.dumps([a.get("result") or {} for a in _ok_actions(actions)],
+                      default=str)
+
+
+def _file_claim_ok(entry, actions, read_ok=False):
+    want = str(entry or "").strip().lower()
+    if not want:
+        return False
+    for a in _ok_actions(actions):
+        tools = ("read_file",) if read_ok else (
+            "write_file", "save_document", "save_note")
+        if a.get("tool") not in tools:
+            continue
+        args = a.get("args") or {}
+        result = a.get("result") or {}
+        got = (str(args.get("path", "")) or str(result.get("path", ""))).lower()
+        if want and (want in got or got.endswith(want)):
+            return True
+    return False
+
+
+def verify_structured(structured, actions):
+    """Drop structured fields the tool results do not back. Prose
+    fields (summary, notes, ...) are not action claims and are kept.
+    Returns the cleaned dict, or None when structured is None."""
+    if not structured:
+        return structured
+    cleaned = dict(structured)
+    dump = _result_dump(actions)
+    ok_tools = {a.get("tool") for a in _ok_actions(actions)}
+
+    def _drop(field):
+        cleaned[field] = [] if isinstance(cleaned.get(field), list) else ""
+
+    for field in ("files_written", "files_read"):
+        if field in cleaned and isinstance(cleaned[field], list):
+            read_ok = field == "files_read"
+            cleaned[field] = [e for e in cleaned[field]
+                              if _file_claim_ok(e, actions, read_ok=read_ok)]
+    if "file" in cleaned and isinstance(cleaned["file"], str):
+        if cleaned["file"] and not _file_claim_ok(cleaned["file"], actions):
+            cleaned["file"] = ""
+    if "moves" in cleaned:
+        # There is no move tool in the tree: a move list can never
+        # verify, so it is never reported as done.
+        _drop("moves")
+    if "downloads" in cleaned and isinstance(cleaned["downloads"], list):
+        kept = []
+        for e in cleaned["downloads"]:
+            want = str(e or "").strip().lower()
+            for a in _ok_actions(actions):
+                if a.get("tool") != "browser_download":
+                    continue
+                fn = str((a.get("result") or {}).get("filename", "")).lower()
+                url = str((a.get("args") or {}).get("url", "")).lower()
+                if want and (want == fn or want in url or want in fn):
+                    kept.append(e)
+                    break
+        cleaned["downloads"] = kept
+    if "confirmation" in cleaned and isinstance(cleaned["confirmation"], str):
+        if cleaned["confirmation"] and cleaned["confirmation"] not in dump:
+            # Kept under "model said", not dropped outright: the
+            # browser-agent Done card (build_summary) shows it there.
+            cleaned["model_said"] = {"confirmation": cleaned["confirmation"]}
+            cleaned["confirmation"] = ""
+    for field in ("test_results", "verification"):
+        if field in cleaned and isinstance(cleaned[field], list):
+            if "shell" not in ok_tools:
+                cleaned[field] = [e for e in cleaned[field]
+                                  if str(e or "") in dump]
+    if "actions_taken" in cleaned and isinstance(cleaned["actions_taken"], list):
+        kept = []
+        for e in cleaned["actions_taken"]:
+            line = _normalize(str(e or ""))
+            if not line:
+                continue
+            hit = any(t and t.replace("_", " ") in line
+                      for t in ok_tools)
+            if not hit:
+                for a in _ok_actions(actions):
+                    args = a.get("args") or {}
+                    target = _normalize(str(
+                        args.get("url", "") or args.get("path", "")
+                        or args.get("selector", "")))
+                    if target and target in line:
+                        hit = True
+                        break
+            if hit:
+                kept.append(e)
+        cleaned["actions_taken"] = kept
+    if "schedule" in cleaned and isinstance(cleaned["schedule"], list):
+        if "schedule_task" not in ok_tools:
+            cleaned["schedule"] = []
+    return cleaned
+
+
+# ---------------------------------------------------------------------------
+# Repeat detection (C-1/C-2/C-3/C-5)
+# ---------------------------------------------------------------------------
+
+REPEAT_THRESHOLD = 0.85
+
+REPEAT_REPROMPT = (
+    "Your previous answer did not work — the user repeated the "
+    "request. Do not repeat it. Do not repeat steps that already "
+    "worked. Either use a tool to do the job, offer the Browser "
+    "Agent for a web task, or say plainly what you cannot do."
+)
+
+REPEAT_FAILURE = (
+    "I could not do that from chat — my last answer did not work and "
+    "I will not repeat it. For a web task, open the Browser Agent "
+    "section and paste the task there, and I will drive the browser "
+    "one approved step at a time. Or tell me what to do differently."
+)
+
+
+def reply_similarity(a: str, b: str) -> float:
+    """Normalised similarity between two replies (0..1). The incident's
+    turn 2 was byte-identical to turn 1: similarity 1.0."""
+    na, nb = _normalize(a), _normalize(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    return difflib.SequenceMatcher(None, na, nb).ratio()
+
+
+def is_repeat(reply: str, prev_assistant: str,
+              threshold: float = REPEAT_THRESHOLD) -> bool:
+    if not reply or not prev_assistant:
+        return False
+    return reply_similarity(reply, prev_assistant) >= threshold

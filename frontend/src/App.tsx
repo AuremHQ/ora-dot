@@ -5,6 +5,7 @@ import {
   type AuditEvent,
   type ChatMessage,
   type ChatRun,
+  type ConversationListItem,
   type Health,
   type ScheduledTask,
   type Skill,
@@ -70,6 +71,11 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  // House rule 3 (older chats never vanish): the stored conversation
+  // list, and the Browser Agent prefill from a chat handoff offer.
+  const [conversations, setConversations] = useState<ConversationListItem[]>([]);
+  const [browserAgentTask, setBrowserAgentTask] = useState("");
+  const [browserAgentRunId, setBrowserAgentRunId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
@@ -122,6 +128,66 @@ export default function App() {
   const [tasksLoading, setTasksLoading] = useState(true);
   // Drop Inbox: new-arrival badge count, polled with the audit log.
   const [inboxNew, setInboxNew] = useState(0);
+
+  const loadConversations = useCallback(() => {
+    api.conversations
+      .list()
+      .then((r) => setConversations(r.conversations))
+      .catch(() => {});
+  }, []);
+
+  const loadConversation = useCallback(async (id: string) => {
+    try {
+      const d = await api.conversations.get(id);
+      setChat(
+        d.messages.map((m) => ({
+          role: m.role,
+          content: m.content,
+        })),
+      );
+      setConversationId(d.id);
+    } catch {
+      // A missing conversation is not an error to show — the chat
+      // just starts fresh.
+    }
+  }, []);
+
+  // House rule 3: restore the last conversation on load — the chat
+  // window must never start blank while older chats exist in the
+  // database. The id lives in localStorage only (a pointer, never
+  // the messages themselves).
+  useEffect(() => {
+    loadConversations();
+    let last: string | null = null;
+    try {
+      last = window.localStorage.getItem("ora-dot-conversation-id");
+    } catch {
+      last = null;
+    }
+    if (last) loadConversation(last);
+  }, [loadConversations, loadConversation]);
+
+  useEffect(() => {
+    try {
+      if (conversationId) {
+        window.localStorage.setItem(
+          "ora-dot-conversation-id",
+          conversationId,
+        );
+      } else {
+        window.localStorage.removeItem("ora-dot-conversation-id");
+      }
+    } catch {
+      // Storage unavailable — the chat still works this session.
+    }
+  }, [conversationId]);
+
+  function newChat() {
+    // Explicit user action only — nothing ever clears a chat on its own.
+    setChat([]);
+    setConversationId(null);
+    setBrowserAgentRunId(null);
+  }
 
   const loadAudit = useCallback(() => {
     api.audit(50).then((r) => setAudit(r.events)).catch(() => {});
@@ -222,12 +288,15 @@ export default function App() {
                 citations: s.result!.citations ?? [],
                 citations_invalid: s.result!.citations_invalid ?? [],
                 missing_evidence: s.result!.missing_evidence ?? false,
+                browser_agent_offer: s.result!.browser_agent_offer ?? null,
+                browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
                 received_at: new Date().toISOString(),
               },
             ]);
             if (s.result.conversation_id) {
               setConversationId(s.result.conversation_id);
             }
+            loadConversations();
           } else if (s.status === "cancelled") {
             setChat((c) => [
               ...c,
@@ -280,7 +349,8 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
-  async function handleApprove(id: number, credentialAuthorized = false) {
+  async function handleApprove(id: number, credentialAuthorized = false,
+                               autoResumeBrowserAgent = false) {
     try {
       const res = await api.approvals.approve(id, credentialAuthorized);
       if (!res.ok || !res.approval) {
@@ -298,9 +368,43 @@ export default function App() {
         ),
       );
       if (res.note) setError(res.note);
+      // House rule 2 (cards in chat): approving a browser-agent step
+      // from the chat card must continue the run — the user already
+      // approved the step, so resume it here. The Browser Agent pane
+      // does its own resume after its card, so this runs only for
+      // the chat dock (autoResumeBrowserAgent).
+      if (autoResumeBrowserAgent && next.run_id?.startsWith("browser-agent-")) {
+        const runId = Number(next.run_id.replace("browser-agent-", ""));
+        if (runId) {
+          try {
+            await api.browserAgent.resume(runId);
+          } catch {
+            // The run may already have moved on — the pane shows its
+            // real state; a failed resume here is not an error to show.
+          }
+        }
+      }
       loadAudit();
     } catch (e) {
       setError(String(e));
+    }
+  }
+
+  // House rule 2: save a credential for a browser-agent run, from
+  // the card in chat. The secret goes to the existing run-only
+  // endpoint (memory only, never stored, never logged) — the same
+  // endpoint the Browser Agent pane's secret box uses.
+  async function handleSaveSecret(
+    runId: number,
+    name: string,
+    value: string,
+  ): Promise<string> {
+    try {
+      const r = await api.browserAgent.secret(runId, name, value);
+      if (r.ok) return `Secret '${name}' given — for this run only.`;
+      return r.error || "Could not give the secret.";
+    } catch (e) {
+      return e instanceof Error ? e.message : "Could not give the secret.";
     }
   }
 
@@ -674,6 +778,36 @@ export default function App() {
 
         {section === "chat" ? (
           <>
+            <div className="actions" style={{ padding: "8px 28px 0", gap: 8 }}>
+              <select
+                className="skill-select"
+                value={conversationId ?? ""}
+                onChange={(e) => {
+                  if (e.target.value) loadConversation(e.target.value);
+                }}
+                aria-label="Past chats"
+                title="Older chats — nothing is ever deleted"
+              >
+                <option value="" disabled>
+                  {conversations.length > 0
+                    ? "Past chats — pick one to reopen"
+                    : "No past chats yet"}
+                </option>
+                {conversations.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title || "Chat"} ({c.message_count})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                onClick={newChat}
+                disabled={chat.length === 0 && !conversationId}
+              >
+                New chat
+              </button>
+            </div>
             <div
               ref={threadRef}
               className={`thread dropzone${chatDragging ? " dragging" : ""}`}
@@ -733,6 +867,35 @@ export default function App() {
                           setSection("documents");
                         }}
                       />
+                      {m.browser_agent_offer && (
+                        <div className="actions">
+                          <button
+                            type="button"
+                            className="btn primary"
+                            onClick={() => {
+                              setBrowserAgentTask(m.browser_agent_offer!.task);
+                              setBrowserAgentRunId(null);
+                              setSection("browser-agent");
+                            }}
+                          >
+                            Open in Browser Agent
+                          </button>
+                        </div>
+                      )}
+                      {m.browser_agent_run_id && (
+                        <div className="actions">
+                          <button
+                            type="button"
+                            className="btn primary"
+                            onClick={() => {
+                              setBrowserAgentRunId(m.browser_agent_run_id ?? null);
+                              setSection("browser-agent");
+                            }}
+                          >
+                            Open Browser Agent run #{m.browser_agent_run_id}
+                          </button>
+                        </div>
+                      )}
                       {m.citations && m.citations.length > 0 && (
                         <div className="sources">
                           <div className="sources-title">
@@ -790,6 +953,11 @@ export default function App() {
                   <div className="running">
                     <div className="step">
                       <b>{running.stage_label || running.stage}</b>
+                      {running.partial_reply && (
+                        <p style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>
+                          {running.partial_reply}
+                        </p>
+                      )}
                       <small>
                         {running.status === "queued"
                           ? "Queued"
@@ -922,6 +1090,9 @@ export default function App() {
             onApprove={handleApprove}
             onReject={handleReject}
             onUndo={handleUndo}
+            initialTask={browserAgentTask}
+            initialRunId={browserAgentRunId}
+            onTaskConsumed={() => setBrowserAgentTask("")}
           />
         ) : section === "approvals" ? (
           <div className="section">
@@ -983,9 +1154,17 @@ export default function App() {
           <div className="approval-dock">
             <ApprovalCard
               approval={firstWaiting}
-              onApprove={() => handleApprove(firstWaiting.id)}
+              onApprove={(credentialAuthorized) =>
+                handleApprove(firstWaiting.id, credentialAuthorized, true)
+              }
               onReject={() => handleReject(firstWaiting.id)}
               onUndo={() => handleUndo(firstWaiting.id)}
+              browserAgentRunId={
+                firstWaiting.run_id?.startsWith("browser-agent-")
+                  ? Number(firstWaiting.run_id.replace("browser-agent-", "")) || null
+                  : null
+              }
+              onSaveSecret={handleSaveSecret}
             />
           </div>
         )}

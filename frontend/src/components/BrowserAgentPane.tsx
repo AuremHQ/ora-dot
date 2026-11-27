@@ -44,12 +44,21 @@ export default function BrowserAgentPane({
   onApprove,
   onReject,
   onUndo,
+  initialTask,
+  initialRunId,
+  onTaskConsumed,
 }: {
   approvals: Approval[];
   // P0: the credential checkbox value rides with the approval.
   onApprove: (id: number, credentialAuthorized: boolean) => Promise<void>;
   onReject: (id: number) => Promise<void>;
   onUndo: (id: number) => Promise<void>;
+  // Chat handoff (D-4): a task prefilled from a chat offer (the user
+  // still taps Start — never auto-started), or a run to open from a
+  // confirmed handoff. Both are optional; the pane works standalone.
+  initialTask?: string;
+  initialRunId?: number | null;
+  onTaskConsumed?: () => void;
 }) {
   const [task, setTask] = useState("");
   const [run, setRun] = useState<BrowserAgentRun | null>(null);
@@ -67,6 +76,19 @@ export default function BrowserAgentPane({
       // Polling a finished run that was removed is not an error to show.
     }
   }, []);
+
+  // Chat handoff: prefill the task once, and open a run the chat
+  // started on the user's confirmation.
+  useEffect(() => {
+    if (initialTask) {
+      setTask(initialTask);
+      onTaskConsumed?.();
+    }
+  }, [initialTask, onTaskConsumed]);
+
+  useEffect(() => {
+    if (initialRunId) load(initialRunId);
+  }, [initialRunId, load]);
 
   useEffect(() => {
     if (!run) return;
@@ -149,7 +171,9 @@ export default function BrowserAgentPane({
         Dot does a web task in the real browser on your PC — login, list,
         download, move a date — one step at a time. Every sensitive step
         waits for your approval. Nothing is paid, nothing is bought,
-        nothing is deleted.
+        nothing is deleted. For example: “Create a new repository on
+        GitHub named my-project”, “Log in to GitHub and show my
+        repositories”, or “Download the invoice from …”.
       </p>
 
       <div className="actions" style={{ gap: 8, flexWrap: "wrap" }}>

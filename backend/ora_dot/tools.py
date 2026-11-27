@@ -182,7 +182,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_open",
-            "description": "Open a public web page in the isolated browser worker and return its title and text. Use it to fetch a page you want to read or research.",
+            "description": "Open a public web page in the isolated browser worker and return its title and text. Use it to fetch a page you want to read or research. The page opens in a hidden worker — the user cannot see it. Never tell the user you opened a page for them to look at; report only the title and text the tool returned, with the link.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -207,7 +207,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_click",
-            "description": "Click an element on the current page (CSS selector, e.g. 'a.next' or '#submit'). Purchase and checkout controls are refused. A change — the user approves the exact action on a card before it runs.",
+            "description": "Click an element on the current page (CSS selector, e.g. 'a.next' or '#submit'). Purchase and checkout controls are refused. The page is in a hidden worker — the user cannot see it. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -221,7 +221,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_fill",
-            "description": "Fill a form field on the current page. Login and one-time-code fields are refused unless allow_credentials is true — only set it when the user explicitly asked you to enter a login. A change — the user approves the exact action on a card before it runs.",
+            "description": "Fill a form field on the current page. Login and one-time-code fields are refused unless allow_credentials is true — only set it when the user explicitly asked you to enter a login. The page is in a hidden worker — the user cannot see it. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
                 "type": "object",
                 "properties": {

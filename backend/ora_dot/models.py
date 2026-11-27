@@ -9,10 +9,28 @@ tool calls, the agent loop still works: it treats the reply as plain text.
 """
 
 import asyncio
+import json
 
 import httpx
 
 from .config import Settings
+
+# HOUSE RULE 1 — TEMP LOCK (Teji, 2026-11-26, in-house rule, all
+# circumstances). The sampling is pinned HERE, in the model-call
+# path, and nowhere else: temperature 0 (greedy, deterministic),
+# top_p pinned to 1.0. It is a module constant on purpose — NOT a
+# setting, NOT an env var, NOT per-turn: no caller, skill, or retry
+# may change it, including the repeat-detection retry (which varies
+# its instruction instead). Temp 0 reduces variance; it does NOT by
+# itself guarantee zero hallucination — the claim guardrail in
+# agent.py is the real enforcement.
+SAMPLING_OPTIONS = {"temperature": 0, "top_p": 1.0}
+# Keep the model loaded between turns (10 minutes) so a reply does
+# not pay a cold model load every time; and a context window big
+# enough for the capped history the agent sends (agent.py caps the
+# injected history, so the prompt stays inside this window).
+KEEP_ALIVE = "10m"
+NUM_CTX = 8192
 
 
 class OllamaError(RuntimeError):
@@ -62,6 +80,9 @@ class OllamaAdapter:
             "model": model or self.model,
             "messages": messages,
             "stream": False,
+            "options": dict(SAMPLING_OPTIONS),
+            "keep_alive": KEEP_ALIVE,
+            "num_ctx": NUM_CTX,
         }
         if tools:
             payload["tools"] = tools
@@ -83,6 +104,72 @@ class OllamaAdapter:
             raise OllamaError(f"unexpected Ollama reply: {str(r.json())[:300]}")
         return msg
 
+    async def achat_stream(self, messages: list[dict],
+                           tools: list[dict] | None = None,
+                           model: str | None = None):
+        """Stream one chat turn, yielding the accumulated message
+        after every chunk: {"role", "content", "tool_calls", "done"}.
+
+        House rule 4 (fast replies): the first chunk arrives as soon
+        as the model emits its first token, instead of after the whole
+        reply. The agent loop feeds the running text into
+        run.partial_reply, and the UI polls it — so the user sees the
+        answer forming instead of waiting for the full turn. The final
+        yield has done=True and the complete message (tool calls
+        included, when the model made any). Same temp lock, same
+        options as the non-streaming calls.
+        """
+        payload: dict = {
+            "model": model or self.model,
+            "messages": messages,
+            "stream": True,
+            "options": dict(SAMPLING_OPTIONS),
+            "keep_alive": KEEP_ALIVE,
+            "num_ctx": NUM_CTX,
+        }
+        if tools:
+            payload["tools"] = tools
+        content = ""
+        tool_calls: list[dict] = []
+        try:
+            async with httpx.AsyncClient(trust_env=False,
+                                         timeout=self.timeout) as client:
+                async with client.stream(
+                        "POST", f"{self.base_url}/api/chat",
+                        json=payload) as r:
+                    if r.status_code != 200:
+                        body = await r.aread()
+                        raise OllamaError(
+                            f"Ollama chat failed: HTTP {r.status_code}: "
+                            f"{body[:300]!r}")
+                    async for line in r.aiter_lines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            chunk = json.loads(line)
+                        except ValueError:
+                            continue
+                        msg = chunk.get("message") or {}
+                        content += str(msg.get("content") or "")
+                        if msg.get("tool_calls"):
+                            tool_calls = list(msg["tool_calls"])
+                        yield {"role": "assistant", "content": content,
+                               "tool_calls": tool_calls,
+                               "done": bool(chunk.get("done"))}
+                        if chunk.get("done"):
+                            return
+        except asyncio.CancelledError:
+            raise
+        except httpx.ConnectError as e:
+            raise OllamaError(f"cannot reach Ollama at {self.base_url}: {e}") from e
+        except httpx.TimeoutException as e:
+            raise OllamaError(f"Ollama chat timed out after {self.timeout}s") from e
+        except OllamaError:
+            raise
+        except Exception as e:  # noqa: BLE001 — any transport failure is an Ollama error
+            raise OllamaError(f"Ollama request failed: {e}") from e
+
     async def achat(self, messages: list[dict], tools: list[dict] | None = None,
                     model: str | None = None) -> dict:
         """Async twin of chat() — same request, same errors.
@@ -97,6 +184,9 @@ class OllamaAdapter:
             "model": model or self.model,
             "messages": messages,
             "stream": False,
+            "options": dict(SAMPLING_OPTIONS),
+            "keep_alive": KEEP_ALIVE,
+            "num_ctx": NUM_CTX,
         }
         if tools:
             payload["tools"] = tools
