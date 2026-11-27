@@ -17,6 +17,7 @@ export default function ApprovalsPane({
   onApprove,
   onReject,
   onUndo,
+  helloRequired = false,
 }: {
   approvals: Approval[];
   loading: boolean;
@@ -28,6 +29,8 @@ export default function ApprovalsPane({
   ) => void;
   onReject: (id: number, reason?: string) => void;
   onUndo: (id: number) => void;
+  // Lane F: when Windows Hello is on for approvals, the card says so.
+  helloRequired?: boolean;
 }) {
   const [grants, setGrants] = useState<StandingGrant[]>([]);
   const [grantsError, setGrantsError] = useState("");
@@ -106,6 +109,7 @@ export default function ApprovalsPane({
             }
             onReject={(reason) => onReject(a.id, reason)}
             onUndo={() => onUndo(a.id)}
+            helloRequired={helloRequired}
           />
         ))}
       <h3 style={{ marginTop: 20, marginBottom: 8, fontSize: 15 }}>

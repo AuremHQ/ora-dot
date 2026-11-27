@@ -44,6 +44,14 @@
 - voice_latency_turns (v15): live-voice turn timings for the published
   voice-latency p95 (lane I). Timings + engine name only — no audio,
   no transcript, no reply text ever lands here.
+- vault_totp / vault_notes (v16): TOTP authenticator entries (the
+  secret is encrypted with the vault key; only the current code is
+  ever shown) and secure notes (the body is encrypted; listings
+  carry titles only).
+- recall_snapshots (v16): Recall snapshots — content encrypted with
+  the vault key. Nothing is ever recorded unless the owner opted in
+  AND a Windows Hello check passed for that request; turning the
+  opt-in off deletes every snapshot.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -53,7 +61,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -418,6 +426,57 @@ CREATE TABLE IF NOT EXISTS vault_logins (
 CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
 
+    @staticmethod
+    def _migrate_v16(conn: sqlite3.Connection) -> None:
+        """Idempotent v16 migration: vault TOTP + secure notes and
+        Recall snapshots (Dot v2, lane F — renumbered from v12 at
+        rebase time because lanes A–E and I merged first and kept
+        v12–v15).
+
+        vault_totp: secret_enc holds the Fernet ciphertext of the
+        base32 TOTP secret — the secret is never returned by any
+        route; only the current 6-digit code is computed and shown.
+        vault_notes: body_enc holds the Fernet ciphertext of the
+        note body; listings carry titles only. recall_snapshots:
+        content_enc holds the Fernet ciphertext of the snapshot
+        content; nothing is recorded unless the owner opted in AND
+        a Windows Hello check passed. CREATE TABLE / CREATE INDEX
+        IF NOT EXISTS, so running it twice (or on a fresh database)
+        is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS vault_totp (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site TEXT NOT NULL,
+    username TEXT NOT NULL,
+    secret_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_totp_site ON vault_totp(site);
+
+CREATE TABLE IF NOT EXISTS vault_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_notes_title ON vault_notes(title);
+
+CREATE TABLE IF NOT EXISTS recall_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    content_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recall_created ON recall_snapshots(created_at);
+""")
+
 
     @staticmethod
     def _migrate_v12(conn: sqlite3.Connection) -> None:
@@ -437,7 +496,6 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
                 "TEXT NOT NULL DEFAULT ''")
 
 
-    @staticmethod
     @staticmethod
     def _migrate_v13(conn: sqlite3.Connection) -> None:
         """Idempotent v13 migration: chat table-stakes (Dot v2 lane B).
@@ -627,6 +685,7 @@ MIGRATIONS = [
     (13, Database._migrate_v13),
     (14, Database._migrate_v14),
     (15, Database._migrate_v15),
+    (16, Database._migrate_v16),
 ]
 
 
