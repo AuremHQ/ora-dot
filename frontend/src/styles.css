@@ -480,6 +480,121 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   line-height: 1.6;
   margin-bottom: 12px;
 }
+
+/* Empty states (spec 9b) — the four kinds look different on purpose.
+ * first-use: solid accent edge + one CTA. cleared: plain, quiet, no
+ * border fanfare. no-results: dashed, names the query. error: amber,
+ * must never be mistaken for a true empty — it carries Retry. */
+.empty-state {
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  font-size: 14px;
+  line-height: 1.6;
+  margin-bottom: 12px;
+  color: var(--muted);
+}
+.empty-state b { color: var(--ink); display: block; margin-bottom: 4px; }
+.empty-state p { margin: 4px 0 0; }
+.empty-state .row { margin-top: 12px; }
+.empty-state.kind-first-use {
+  border: 1px solid var(--accent);
+  border-left: 4px solid var(--accent);
+  background: var(--accent-soft);
+}
+.empty-state.kind-cleared {
+  border: 1px solid var(--line);
+  background: transparent;
+}
+.empty-state.kind-no-results {
+  border: 1px dashed var(--line);
+  background: transparent;
+}
+.empty-state.kind-error {
+  border: 1px solid var(--warn);
+  border-left: 4px solid var(--warn);
+  background: var(--warn-soft);
+  color: var(--ink);
+}
+.empty-state.kind-error b { color: var(--warn); }
+
+/* Chat-empty starter chips (spec 9b): real questions from the
+ * user's own documents, first run only. */
+.starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.starter-chip {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  padding: 7px 14px;
+  cursor: pointer;
+  text-align: left;
+}
+.starter-chip:hover { border-color: var(--accent); }
+
+/* Settings gear (spec 12): the gear sits at the bottom of the
+ * sidebar, above the collapse toggle. */
+.settings-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--side-text);
+  font-size: 14px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  text-align: left;
+}
+.settings-btn:hover { background: var(--side-active); }
+.settings-btn.active { background: var(--side-active); color: var(--ink); }
+.side.rail .settings-btn { justify-content: center; padding: 8px 0; }
+
+/* Settings pages: sub-nav + switch rows + the danger zone. */
+.settings-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 18px;
+}
+.settings-nav button {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.settings-nav button.active {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+.settings .switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+.settings .switch-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.danger-zone {
+  border-color: var(--danger);
+}
+.danger-zone b { color: var(--danger); }
+
 .error { color: var(--danger); font-size: 14px; margin-bottom: 8px; }
 
 /* Cards, forms, rows (shared by the panes). */

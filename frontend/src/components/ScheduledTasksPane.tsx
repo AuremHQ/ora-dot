@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ScheduledTask } from "../api/client";
+import EmptyState from "./EmptyState";
 
 /** Scheduled Tasks — LIVE (Dot v2, rule 5). The list comes from the
  * server (GET /api/tasks). Adding a task IS the one-time approval:
@@ -9,6 +10,8 @@ import type { ScheduledTask } from "../api/client";
 export default function ScheduledTasksPane({
   tasks,
   loading,
+  loadError,
+  onRetryTasks,
   onCreate,
   onToggle,
   onDelete,
@@ -16,6 +19,10 @@ export default function ScheduledTasksPane({
 }: {
   tasks: ScheduledTask[];
   loading: boolean;
+  /** The last load failed — the pane shows the error empty (Retry),
+   * never a bare "no tasks yet". */
+  loadError: string;
+  onRetryTasks: () => void;
   onCreate: (
     name: string,
     instruction: string,
@@ -58,6 +65,7 @@ export default function ScheduledTasksPane({
       </p>
       <div className="form">
         <input
+          id="new-task-name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Task name — e.g. Morning proposal check"
@@ -101,11 +109,24 @@ export default function ScheduledTasksPane({
         </button>
       </div>
       {loading && <p className="hint">Loading…</p>}
-      {tasks.length === 0 && !loading && (
-        <div className="empty">
-          No scheduled tasks yet. Add one above — it will run on its
-          schedule without asking again.
-        </div>
+      {loadError && !loading && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load scheduled tasks."
+          body={`The list failed to load (${loadError}). No task was changed — try again.`}
+          onRetry={onRetryTasks}
+        />
+      )}
+      {!loadError && tasks.length === 0 && !loading && (
+        <EmptyState
+          kind="first-use"
+          title="No scheduled tasks yet."
+          body="Add one above — it will run on its schedule without asking again. Adding the task is the approval."
+          actionLabel="Add your first task"
+          onAction={() => {
+            document.getElementById("new-task-name")?.focus();
+          }}
+        />
       )}
       {tasks.map((t) => (
         <div key={t.id} className="card">

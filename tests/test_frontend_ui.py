@@ -51,6 +51,8 @@ COMPONENTS = [
     "StructuredAnswer.tsx",
     "StudioPane.tsx",
     "SkillsPane.tsx",
+    "EmptyState.tsx",
+    "SettingsPane.tsx",
 ]
 
 
@@ -371,3 +373,117 @@ def test_frontend_build_passes():
         timeout=300,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_empty_states_four_kinds_distinct():
+    """Spec 9b: first-use / cleared / no-results / error must look
+    different, and a failed load must never look like a true empty.
+    One shared component carries the four kinds; every converted
+    pane uses it, gates on loading, and the error kind carries
+    Retry. No pane may show a bare "No records" while loading."""
+    empty = read_src("components/EmptyState.tsx")
+    for kind in ("first-use", "cleared", "no-results", "error"):
+        assert f'"{kind}"' in empty or f"'{kind}'" in empty, kind
+    assert "Retry" in empty
+    assert "No results for" in empty
+    assert "data-kind" in empty
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    for kind in ("first-use", "cleared", "no-results", "error"):
+        assert f".empty-state.kind-{kind}" in css, kind
+    assert "No records" not in all_src_text()
+    # Every converted pane renders EmptyState, never the old bare hint.
+    for pane in (
+        "DocumentsPane.tsx",
+        "NotesPane.tsx",
+        "MemoryPane.tsx",
+        "ApprovalsPane.tsx",
+        "ScheduledTasksPane.tsx",
+        "DropInboxPane.tsx",
+        "VaultPane.tsx",
+        "DevicesPane.tsx",
+        "SkillsPane.tsx",
+    ):
+        text = read_src(f"components/{pane}")
+        assert "EmptyState" in text, pane
+        assert 'kind="error"' in text, pane
+        assert "onRetry" in text or "Retry" in text, pane
+        assert "Loading…" in text, pane
+        assert "loadError" in text, pane
+    # No-results names the query and offers Clear search (search panes).
+    docs = read_src("components/DocumentsPane.tsx")
+    assert 'kind="no-results"' in docs
+    assert "Clear search" in docs
+    notes = read_src("components/NotesPane.tsx")
+    assert 'kind="no-results"' in notes
+    assert "Clear search" in notes
+    # First-use vs cleared are told apart (a session that had items).
+    assert "hadItems" in docs
+    assert "hadItems" in notes
+
+
+def test_settings_gear_and_six_pages():
+    """Spec 12: the gear sits at the bottom of the left sidebar and
+    opens six pages — General / Model / Notifications / Shortcuts /
+    Privacy / About. The big three (approval mode, notifications,
+    voice) sit on top of General with their current value at a
+    glance; everything autosaves; the dangerous settings live at the
+    bottom of Privacy with the delete rules from feature 11."""
+    sidebar = read_src("components/Sidebar.tsx")
+    assert "onOpenSettings" in sidebar
+    assert 'aria-label="Settings"' in sidebar
+    assert "settings-btn" in sidebar
+    # The gear is in the bottom foot, not a nav row: Settings is not
+    # in the SECTIONS list (still 14), only in the SectionId union.
+    sections = read_src("sections.ts")
+    assert '"settings"' in sections
+    assert sections.count('id: "settings"') == 0
+    settings = read_src("components/SettingsPane.tsx")
+    for label in (
+        "General",
+        "Model",
+        "Notifications",
+        "Shortcuts",
+        "Privacy",
+        "About",
+    ):
+        assert f'"{label}"' in settings, label
+    assert "Ask before acting" in settings
+    assert "Change in Notifications" in settings
+    assert "Saved ✓" in settings
+    assert "Rotate desktop token" in settings
+    assert "Delete all Dot data" in settings
+    assert "Erase everything" in settings
+    assert "type the owner" in settings.lower() or "Type the owner" in settings
+    assert "two confirmations" in settings
+    app = read_src("App.tsx")
+    assert "SettingsPane" in app
+    assert "onOpenSettings" in app
+    assert 'section === "settings"' in app
+    client = read_src("api/client.ts")
+    assert "settings:" in client
+    assert "/api/settings" in client
+    assert "/api/settings/erase-all" in client
+    assert "/api/models" in client
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".settings-btn" in css
+    assert ".settings-nav" in css
+    assert ".danger-zone" in css
+
+
+def test_chat_starter_chips_from_real_documents():
+    """Spec 9b, chat-empty: "Ask Dot anything about your documents."
+    stays, and three real starter chips come from the user's actual
+    files — first run only. No hardcoded invoice chips."""
+    app = read_src("App.tsx")
+    assert "Ask Dot anything about your documents." in app
+    assert "starter-chip" in app
+    assert "ora-dot-starters-done" in app
+    assert "api.documents" in app
+    assert "doc.title" in app
+    # The three chips are built from the titles, not from hardcoded
+    # strings — each question interpolates a real document title.
+    assert "Summarise “${titles[0]}”" in app
+    assert "What is in “${titles[1]}”?" in app
+    assert "What are the key points in “${titles[2]}”?" in app
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".starter-chip" in css

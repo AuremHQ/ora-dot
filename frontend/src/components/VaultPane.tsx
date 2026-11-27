@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type VaultLogin } from "../api/client";
+import EmptyState from "./EmptyState";
 
 /** Password Vault — LIVE. Saved logins, stored encrypted on this PC
  * only; entries stay on this PC — nothing leaves it. Passwords are
@@ -15,12 +16,27 @@ export default function VaultPane() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  // Empty-state kinds (spec 9b): never "No logins" while loading,
+  // and a failed load gets the error kind with Retry.
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const [loadError, setLoadError] = useState("");
+  const [hadItems, setHadItems] = useState(false);
 
   const refresh = useCallback(() => {
     api.vault
       .list()
-      .then((d) => setLogins(d.logins))
-      .catch((e) => setError(String(e)));
+      .then((d) => {
+        setLogins(d.logins);
+        if (d.logins.length > 0) setHadItems(true);
+        setLoadError("");
+        loadedRef.current = true;
+        setLoaded(true);
+      })
+      .catch((e) => {
+        if (!loadedRef.current) setLoadError(String(e));
+        else setError(String(e));
+      });
   }, []);
 
   useEffect(() => refresh(), [refresh]);
@@ -69,7 +85,7 @@ export default function VaultPane() {
       </p>
       {error && <p className="error">{error}</p>}
       <div className="form">
-        <input value={site} onChange={(e) => setSite(e.target.value)} placeholder="Site — e.g. gmail.com" />
+        <input id="new-vault-site" value={site} onChange={(e) => setSite(e.target.value)} placeholder="Site — e.g. gmail.com" />
         <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" />
         <input
           type="password"
@@ -82,9 +98,39 @@ export default function VaultPane() {
           Add login
         </button>
       </div>
-      {logins.length === 0 && (
-        <div className="empty">No logins saved yet. Add one above.</div>
+      {!loaded && !loadError && <p className="hint">Loading…</p>}
+      {loadError && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load the vault."
+          body={`The list failed to load (${loadError}). No login was deleted — try again.`}
+          onRetry={refresh}
+        />
       )}
+      {!loadError &&
+        loaded &&
+        logins.length === 0 &&
+        (hadItems ? (
+          <EmptyState
+            kind="cleared"
+            title="No logins left."
+            body="You deleted the last login. Add a new one above."
+            actionLabel="Add a login"
+            onAction={() => {
+              document.getElementById("new-vault-site")?.focus();
+            }}
+          />
+        ) : (
+          <EmptyState
+            kind="first-use"
+            title="No logins saved yet."
+            body="Add your first login above — it is stored encrypted on this PC, and the password stays masked, always."
+            actionLabel="Add your first login"
+            onAction={() => {
+              document.getElementById("new-vault-site")?.focus();
+            }}
+          />
+        ))}
       {logins.map((l) => (
         <div key={l.id} className="card">
           <div className="vault-row">

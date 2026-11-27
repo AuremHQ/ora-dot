@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type DropInboxDraft,
@@ -7,6 +7,7 @@ import {
   type DropInboxStatus,
   type DraftScore,
 } from "../api/client";
+import EmptyState from "./EmptyState";
 
 /** Drop Inbox — one user-chosen local folder, read-only.
  *
@@ -39,6 +40,12 @@ export default function DropInboxPane() {
   const [exportNote, setExportNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Empty-state kinds (spec 9b): never "No items" while loading, and
+  // a failed load gets the error kind with Retry.
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const [loadError, setLoadError] = useState("");
+  const [hadItems, setHadItems] = useState(false);
 
   const refresh = useCallback(() => {
     api.dropInbox
@@ -47,8 +54,17 @@ export default function DropInboxPane() {
       .catch((e) => setError(String(e)));
     api.dropInbox
       .list()
-      .then((d) => setItems(d.items))
-      .catch((e) => setError(String(e)));
+      .then((d) => {
+        setItems(d.items);
+        if (d.items.length > 0) setHadItems(true);
+        setLoadError("");
+        loadedRef.current = true;
+        setLoaded(true);
+      })
+      .catch((e) => {
+        if (!loadedRef.current) setLoadError(String(e));
+        else setError(String(e));
+      });
   }, []);
 
   useEffect(() => refresh(), [refresh]);
@@ -245,6 +261,7 @@ export default function DropInboxPane() {
       {!status?.configured && (
         <div className="form row">
           <input
+            id="drop-folder-input"
             value={folderInput}
             onChange={(e) => setFolderInput(e.target.value)}
             placeholder="Paste the folder path here"
@@ -272,9 +289,43 @@ export default function DropInboxPane() {
         </button>
       </div>
 
-      {items.length === 0 && (
-        <p className="hint">No items yet. Drop a .txt or .md file in the folder.</p>
+      {!loaded && !loadError && <p className="hint">Loading…</p>}
+      {loadError && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load the inbox."
+          body={`The list failed to load (${loadError}). No file was read or dismissed — try again.`}
+          onRetry={refresh}
+        />
       )}
+      {!loadError &&
+        loaded &&
+        items.length === 0 &&
+        (status?.configured ? (
+          hadItems ? (
+            <EmptyState
+              kind="cleared"
+              title="Inbox is clear."
+              body="Every item was reviewed or dismissed. Drop a new .txt or .md file in the folder and it will show up here."
+            />
+          ) : (
+            <EmptyState
+              kind="first-use"
+              title="No items yet."
+              body="Drop a .txt or .md file in the watched folder — Dot notices it and shows it here. Nothing is read until you open an item."
+            />
+          )
+        ) : (
+          <EmptyState
+            kind="first-use"
+            title="No folder watched yet."
+            body="Pick a folder above and Dot will watch it (read-only) for new .txt and .md files."
+            actionLabel="Pick a folder"
+            onAction={() => {
+              document.getElementById("drop-folder-input")?.focus();
+            }}
+          />
+        ))}
       {items.map((item) => (
         <div key={item.id} className="card">
           <b>{item.filename}</b>{" "}

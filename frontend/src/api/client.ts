@@ -277,6 +277,14 @@ export interface Profile {
   app: string;
 }
 
+/** Settings gear (spec 12): the three notification preferences.
+ * All default on; stored in the preferences table on this PC. */
+export interface AppSettings {
+  notifications_enabled: boolean;
+  quiet_hours: boolean;
+  notify_long_tasks: boolean;
+}
+
 export interface PairingStatus {
   setup_done: boolean;
   pairing_enabled: boolean;
@@ -680,6 +688,33 @@ export const api = {
         method: "POST",
       }),
   },
+  // Settings gear (presentation guide spec 12): the six Settings
+  // pages. The three notification preferences are stored on this PC
+  // (GET/PUT /api/settings); erase-all is the dangerous setting at
+  // the bottom of Settings → Privacy and needs the owner's name
+  // typed exactly (feature 11: delete-all = type the name).
+  settings: {
+    get: () => req<{ settings: AppSettings }>("/api/settings"),
+    update: (body: {
+      notifications_enabled?: boolean;
+      quiet_hours?: boolean;
+      notify_long_tasks?: boolean;
+    }) =>
+      req<{ ok: boolean; settings?: AppSettings; error?: string }>(
+        "/api/settings",
+        { method: "PUT", body: JSON.stringify(body) },
+      ),
+    eraseAll: (confirm_name: string) =>
+      req<{ ok: boolean; deleted?: Record<string, number>; error?: string }>(
+        "/api/settings/erase-all",
+        { method: "POST", body: JSON.stringify({ confirm_name }) },
+      ),
+  },
+  // Model list (GET /api/models): the local models Ollama knows.
+  // Empty when Ollama is down — the Model page says so instead of
+  // showing a fake list.
+  models: () =>
+    req<{ models: { name: string }[]; error?: string }>("/api/models"),
   // Browser agent: start a run, poll it, give a secret for one
   // run, resume after approval, stop it.
   browserAgent: {

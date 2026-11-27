@@ -22,6 +22,7 @@ import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
 import ProfilePane from "./components/ProfilePane";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
+import SettingsPane from "./components/SettingsPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
 import StructuredAnswer, {
@@ -124,8 +125,14 @@ export default function App() {
   // down here; the server's undo_until is the authority.
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [approvalsLoading, setApprovalsLoading] = useState(true);
+  const [approvalsError, setApprovalsError] = useState("");
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
+  const [tasksError, setTasksError] = useState("");
+  // Chat-empty starter chips (spec 9b): three real questions built
+  // from the user's actual documents — first run only. A returning
+  // user never sees them again (the flag is set on the first send).
+  const [starters, setStarters] = useState<string[]>([]);
   // Drop Inbox: new-arrival badge count, polled with the audit log.
   const [inboxNew, setInboxNew] = useState(0);
 
@@ -221,9 +228,13 @@ export default function App() {
             return a;
           }),
         );
+        setApprovalsError("");
         setApprovalsLoading(false);
       })
-      .catch(() => setApprovalsLoading(false));
+      .catch((e) => {
+        setApprovalsError(String(e));
+        setApprovalsLoading(false);
+      });
   }, []);
 
   const loadInboxNew = useCallback(() => {
@@ -239,8 +250,12 @@ export default function App() {
       .then((r) => {
         setTasks(r.tasks);
         setTasksLoading(false);
+        setTasksError("");
       })
-      .catch(() => setTasksLoading(false));
+      .catch((e) => {
+        setTasksError(String(e));
+        setTasksLoading(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -265,6 +280,33 @@ export default function App() {
     }, 3000);
     return () => clearInterval(t);
   }, [loadAudit, loadApprovals, loadTasks, loadInboxNew]);
+
+  // Starter chips (spec 9b): first run only — three real questions
+  // built from the user's actual documents, never hardcoded
+  // invoices. Fewer than three documents means fewer chips; no
+  // documents means no chips at all. The fetch runs whenever the
+  // chat is shown empty (not just on first mount): a user who adds
+  // their first documents and comes back to Chat must see the chips.
+  useEffect(() => {
+    if (section !== "chat" || chat.length !== 0) return;
+    try {
+      if (window.localStorage.getItem("ora-dot-starters-done")) return;
+    } catch {
+      return;
+    }
+    api.documents
+      .list()
+      .then((d) => {
+        const titles = d.documents.slice(0, 3).map((doc) => doc.title);
+        const questions = [
+          titles[0] ? `Summarise “${titles[0]}”` : "",
+          titles[1] ? `What is in “${titles[1]}”?` : "",
+          titles[2] ? `What are the key points in “${titles[2]}”?` : "",
+        ].filter((q) => q !== "");
+        setStarters(questions);
+      })
+      .catch(() => {});
+  }, [chat.length, section]);
 
   // Poll a running chat run for its real stage; append the reply only
   // when the run reaches a terminal state.
@@ -532,6 +574,13 @@ export default function App() {
     if (!message || sending || running || ollamaDown) return;
     setChat((c) => [...c, { role: "user", content: message }]);
     setInput("");
+    // First run is over: the starter chips never come back.
+    try {
+      window.localStorage.setItem("ora-dot-starters-done", "1");
+    } catch {
+      // Storage unavailable — the chips just show again next load.
+    }
+    setStarters([]);
     setSending(true);
     setError("");
     try {
@@ -622,7 +671,8 @@ export default function App() {
     (a) => a.status === "pending" || a.status === "awaiting_second",
   );
   const headerTitle =
-    SECTIONS.find((s) => s.id === section)?.label ?? "Chat";
+    SECTIONS.find((s) => s.id === section)?.label ??
+    (section === "settings" ? "Settings" : "Chat");
 
   if (setupNeeded === null) {
     return (
@@ -681,6 +731,7 @@ export default function App() {
       <Sidebar
         section={section}
         onSelect={handleSelect}
+        onOpenSettings={() => handleSelect("settings")}
         approvalsPending={approvalsPending}
         inboxNew={inboxNew}
         ownerName={ownerName}
@@ -837,6 +888,20 @@ export default function App() {
                       ask about it. Answers show the source they came from;
                       an answer without a source is marked clearly.
                     </p>
+                    {starters.length > 0 && (
+                      <div className="starter-chips">
+                        {starters.map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            className="starter-chip"
+                            onClick={() => send(q)}
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
                 {chat.map((m, i) =>
@@ -1099,6 +1164,8 @@ export default function App() {
             <ApprovalsPane
               approvals={approvals}
               loading={approvalsLoading}
+              loadError={approvalsError}
+              onRetryApprovals={loadApprovals}
               onApprove={handleApprove}
               onReject={handleReject}
               onUndo={handleUndo}
@@ -1109,10 +1176,27 @@ export default function App() {
             <ScheduledTasksPane
               tasks={tasks}
               loading={tasksLoading}
+              loadError={tasksError}
+              onRetryTasks={loadTasks}
               onCreate={handleTaskCreate}
               onToggle={handleTaskToggle}
               onDelete={handleTaskDelete}
               onRunNow={handleTaskRunNow}
+            />
+          </div>
+        ) : section === "settings" ? (
+          <div className="section">
+            <SettingsPane
+              theme={theme}
+              onToggleTheme={() =>
+                setTheme((t) => (t === "dark" ? "light" : "dark"))
+              }
+              health={health}
+              onOpenSection={handleSelect}
+              onProfileSaved={(ownerName) => {
+                setOwnerName(ownerName);
+                api.health().then(setHealth).catch(() => undefined);
+              }}
             />
           </div>
         ) : section === "studio" ? (

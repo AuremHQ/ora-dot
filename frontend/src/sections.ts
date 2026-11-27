@@ -26,7 +26,11 @@ export type SectionId =
   | "activity"
   | "studio"
   | "skills"
-  | "profile";
+  | "profile"
+  // Settings is a section too, but it is NOT in SECTIONS below: it
+  // opens from the gear at the bottom of the sidebar (spec 12), not
+  // from a nav row.
+  | "settings";
 
 export type SectionStatus = "live" | "approved" | "planned" | "target";
 

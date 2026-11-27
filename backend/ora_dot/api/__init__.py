@@ -7,9 +7,9 @@ import time
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
+from .. import access, agent, app_settings, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -465,6 +465,93 @@ def rotate_token_endpoint(request: Request):
                     target="", detail="desktop token rotated from Profile",
                     status="ok")
     return {"ok": True}
+
+
+# --- Settings -----------------------------------------------------------
+# Settings gear (presentation guide spec 12): the six Settings pages
+# read/write here. GET is open to the desktop and paired devices
+# (read-only values); PUT and erase-all are desktop-only, like the
+# profile endpoints. Erase-all is the dangerous setting at the
+# bottom of Settings → Privacy (guide feature 11: delete-all = type
+# the name) — the typed name must be the owner's display name, and
+# one wrong name refuses with nothing deleted.
+
+settings_router = APIRouter()
+
+
+class SettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    notifications_enabled: bool | None = None
+    quiet_hours: bool | None = None
+    notify_long_tasks: bool | None = None
+
+
+class EraseAllRequest(BaseModel):
+    confirm_name: str = ""
+
+
+@settings_router.get("/api/settings")
+def get_settings_endpoint(request: Request):
+    return {"settings": app_settings.get_app_settings(_db(request))}
+
+
+@settings_router.put("/api/settings")
+def update_settings_endpoint(body: SettingsUpdate, request: Request):
+    if not access.is_desktop(request):
+        return JSONResponse(
+            {"ok": False, "error": "settings can only be changed on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    patch = {
+        k: v
+        for k, v in body.model_dump().items()
+        if v is not None
+    }
+    if not patch:
+        return {"ok": True, "settings": app_settings.get_app_settings(db)}
+    result = app_settings.update_app_settings(db, patch)
+    if not result.get("ok"):
+        return JSONResponse(result, status_code=400)
+    audit.log_event(db, actor="user", kind="setup", action="settings_update",
+                    target=",".join(sorted(patch)),
+                    detail=",".join(
+                        f"{k}={result['settings'][k]}" for k in sorted(patch)),
+                    status="ok")
+    return result
+
+
+@settings_router.post("/api/settings/erase-all")
+def erase_all_endpoint(body: EraseAllRequest, request: Request):
+    if not access.is_desktop(request):
+        return JSONResponse(
+            {"ok": False, "error": "erasing data is only possible on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    expected = app_settings.erase_confirmation_name(db)
+    if expected is None:
+        return JSONResponse(
+            {"ok": False, "error": "set up an owner first"},
+            status_code=400)
+    if body.confirm_name != expected:
+        audit.log_event(db, actor="user", kind="setup",
+                        action="erase_all_denied",
+                        target="", detail="typed name did not match the owner",
+                        status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "type the owner's name exactly to erase everything"},
+            status_code=400)
+    deleted = app_settings.erase_all_user_data(
+        db, _settings(request).data_dir)
+    total = sum(deleted.values())
+    audit.log_event(db, actor="user", kind="setup", action="erase_all",
+                    target="", detail=f"erased {total} rows: " + ", ".join(
+                        f"{k}={v}" for k, v in sorted(deleted.items()) if v),
+                    status="ok")
+    return {"ok": True, "deleted": deleted}
 
 
 pairing_router = APIRouter()

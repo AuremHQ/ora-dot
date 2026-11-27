@@ -19,8 +19,8 @@ from .api import (
     browser_router,
     chat_router, citations_router, documents_router, extension_router,
     health_router, media_router, memory_router, notes_router, pairing_router,
-    plugins_router, profile_router, setup_router, skills_router,
-    tasks_router, tools_router, vault_router, voice_router,
+    plugins_router, profile_router, settings_router, setup_router,
+    skills_router, tasks_router, tools_router, vault_router, voice_router,
 )
 from .demo_invoices import router as demo_invoices_router
 from .api.drop_inbox import drop_inbox_router
@@ -94,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(setup_router)
     app.include_router(pairing_router)
     app.include_router(profile_router)
+    app.include_router(settings_router)
     app.include_router(autopilot_router)
     app.include_router(approvals_router)
     app.include_router(tasks_router)
