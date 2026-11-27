@@ -28,6 +28,9 @@
 - vault_logins (v11): Password Vault saved logins. password_enc holds
   the Fernet ciphertext of the password, never the password itself —
   the key lives in <data_dir>/vault.key (0600), never in the DB.
+- watched_folders (v12): folders watched as a knowledge base — one
+  row per folder; the documents registered from them live in the
+  documents table (managed=0).
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -37,7 +40,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -151,7 +154,7 @@ CREATE INDEX IF NOT EXISTS idx_citations_run ON citations(run_id, id);
 -- 'delete'; a delete needs confirmations_required = 2, a change 1.
 -- undo_data_json is the snapshot taken before execution (previous file
 -- content, or "did not exist") — only file/document/note writes have
--- one, and only inside the 60-second undo window.
+-- one, and only inside the 24-hour undo window.
 -- v8 (P0 reliability): an approval now records the ACTUAL outcome
 -- of its execution, so a failed execution is never replayed as a
 -- success. result_ok is 1 only when the executor returned ok; 
@@ -402,6 +405,29 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
 
 
+    @staticmethod
+    def _migrate_v12(conn: sqlite3.Connection) -> None:
+        """Idempotent v12 migration: watched folders table (lane K,
+        6.3). One row per watched folder: the absolute folder path,
+        enabled flag, timestamps. Documents registered from a folder
+        live in the documents table (managed=0); unwatching never
+        deletes them. CREATE TABLE / CREATE INDEX IF NOT EXISTS, so
+        running it twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS watched_folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folder TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
+    ON watched_folders(enabled, id);
+""")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -418,11 +444,13 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 #   in this list.
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
+#   v12 (lane K): watched_folders.
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
+    (12, Database._migrate_v12),
 ]
 
 

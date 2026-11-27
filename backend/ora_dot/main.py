@@ -24,6 +24,7 @@ from .api import (
 )
 from .demo_invoices import router as demo_invoices_router
 from .api.drop_inbox import drop_inbox_router
+from .api.watched_folders import watched_router
 from .config import settings
 from .database import Database
 from .models import OllamaAdapter
@@ -102,6 +103,7 @@ def create_app() -> FastAPI:
     app.include_router(media_router)
     app.include_router(plugins_router)
     app.include_router(drop_inbox_router)
+    app.include_router(watched_router)
     app.include_router(voice_router)
     app.include_router(vault_router)
     # Demo invoice portal — a practice site for the browser agent.
