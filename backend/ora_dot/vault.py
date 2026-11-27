@@ -69,7 +69,7 @@ def get_key(data_dir: Path) -> bytes:
 
 
 def _encrypt(data_dir: Path, password: str) -> str:
-    return Fernet(get_key(data_dir)).encrypt(password.encode("utf-8")).decode("ascii")
+    return encrypt_secret(data_dir, password)
 
 
 def _decrypt(data_dir: Path, token: str) -> str:
@@ -77,8 +77,26 @@ def _decrypt(data_dir: Path, token: str) -> str:
     decrypted password through any return value; this exists so a
     future audited reveal can build on stored logins, and so tests
     can prove the stored value is real ciphertext, not a hash."""
+    return decrypt_secret(data_dir, token)
+
+
+def encrypt_secret(data_dir: Path, plaintext: str) -> str:
+    """Encrypt one secret (a password, an OAuth token) for storage.
+
+    Public so connectors (Gmail OAuth tokens, lane G) can reuse the
+    vault key instead of inventing their own crypto. The ciphertext
+    is what lands in the database; the key stays in vault.key (0600).
+    """
+    return Fernet(get_key(data_dir)).encrypt(
+        plaintext.encode("utf-8")).decode("ascii")
+
+
+def decrypt_secret(data_dir: Path, token: str) -> str:
+    """Decrypt one stored secret, in memory only. Callers must never
+    return the plaintext in an API response or write it to a log."""
     try:
-        return Fernet(get_key(data_dir)).decrypt(token.encode("ascii")).decode("utf-8")
+        return Fernet(get_key(data_dir)).decrypt(
+            token.encode("ascii")).decode("utf-8")
     except InvalidToken as e:
         raise ValueError("vault entry cannot be decrypted with this key") from e
 

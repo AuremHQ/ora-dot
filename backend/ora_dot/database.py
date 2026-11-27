@@ -28,8 +28,12 @@
 - vault_logins (v11): Password Vault saved logins. password_enc holds
   the Fernet ciphertext of the password, never the password itself —
   the key lives in <data_dir>/vault.key (0600), never in the DB.
-
-Plain sqlite3, one connection per operation, guarded by a lock.
+- connector_tokens (v12): OAuth tokens for connectors (Gmail first).
+  access_token_enc / refresh_token_enc hold Fernet ciphertext —
+  the key lives in <data_dir>/vault.key, never in the DB. No token
+  ever leaves the server in an API response.
+- local_webhooks (v12): outbound webhook URLs for the local API.
+  Loopback only — enforced when registering AND at delivery time.
 """
 
 import json
@@ -37,7 +41,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -400,6 +404,40 @@ CREATE TABLE IF NOT EXISTS vault_logins (
 
 CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
+    @staticmethod
+    def _migrate_v12(conn: sqlite3.Connection) -> None:
+        """Idempotent v12 migration: connector OAuth tokens + local
+        webhooks (lane G, MCP + Gmail + local API).
+
+        connector_tokens: one row per connector (Gmail first).
+        Tokens are Fernet ciphertext (vault key), never plaintext;
+        account_email is the only readable field. local_webhooks:
+        outbound webhook URLs for the local API — loopback only
+        (enforced in local_api.py at register AND delivery time).
+        CREATE TABLE IF NOT EXISTS, so running it twice (or on a
+        fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS connector_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    connector TEXT NOT NULL UNIQUE,
+    account_email TEXT NOT NULL DEFAULT '',
+    access_token_enc TEXT NOT NULL DEFAULT '',
+    refresh_token_enc TEXT NOT NULL DEFAULT '',
+    token_expires_at INTEGER NOT NULL DEFAULT 0,
+    scopes TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_webhooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    event TEXT NOT NULL DEFAULT 'chat_done',
+    created_at TEXT NOT NULL,
+    last_status TEXT,
+    last_delivered_at TEXT
+);
+""")
 
 
 # Ordered, idempotent schema migrations. Each entry is
@@ -414,8 +452,8 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 #   an existing entry, and never reuse a version. v7 was claimed by
 #   three PRs at once (#17/#18/#22), so P0 skipped to v8; the next
 #   migrations take v9, v10, v11 in merge order (#17→v9, #18→v10,
-#   #22→v11). SCHEMA_VERSION must stay equal to the highest version
-#   in this list.
+#   #22→v11). Lane G takes v12. SCHEMA_VERSION must stay equal to the
+#   highest version in this list.
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 MIGRATIONS = [
@@ -423,6 +461,7 @@ MIGRATIONS = [
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
+    (12, Database._migrate_v12),
 ]
 
 

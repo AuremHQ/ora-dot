@@ -28,8 +28,9 @@ def test_loader_loads_all_starter_skills():
     assert sorted(registry) == sorted(EXPECTED_SKILLS)
     # P0 behaviour change (was 16): casual-chat joined the starter
     # pack as the 17th skill, with ZERO tools — a greeting must not
-    # offer the model any tool. Every other skill still has tools.
-    assert len(registry) == 17
+    # offer the model any tool. Lane G adds email-assistant as the
+    # 18th skill (Gmail tools). Every other skill still has tools.
+    assert len(registry) == 18
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()

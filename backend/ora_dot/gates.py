@@ -70,6 +70,12 @@ MUTATING_TOOLS = {
     # approval gate like any other change — never silent.
     "media_banner", "media_image_resize", "media_video_trim",
     "media_audio_trim",
+    # Lane G (connectors): a Gmail draft is a change; a send is a
+    # sensitive action — both open an approval card in chat. MCP
+    # tools are handled separately (mcp_servers.is_mutating_tool):
+    # unknown = mutating, so an MCP tool the user never marked
+    # read-only goes through the gate too.
+    "gmail_draft", "gmail_send",
 }
 
 DELETE_TOOLS = {"delete_file"}
@@ -420,6 +426,29 @@ def describe_tool_call(tool: str, args: dict,
                 f"{args.get('start_seconds')}s",
                 "You asked Dot to trim this audio on this PC.",
                 [_file_entry(str(args.get('path', '')))], "change")
+    if tool in ("gmail_draft", "gmail_send"):
+        # The card names the recipient + subject — never the body
+        # (it may hold something private) and never a token.
+        verb = "Send email" if tool == "gmail_send" else "Save Gmail draft"
+        what = (f"{verb} to {args.get('to', '')} — "
+                f"'{args.get('subject', '')}'")
+        why = ("You asked Dot to send this email. It goes out only "
+               "when you approve this exact send."
+               if tool == "gmail_send" else
+               "You asked Dot to save this draft in Gmail.")
+        return (what, why, [], "change")
+    if tool.startswith("mcp__"):
+        # MCP tools are opaque: the card names the server + tool +
+        # the arguments Dot will pass, so the user approves the exact
+        # call — never a vague "run an MCP tool".
+        server = tool.split("__")[1] if tool.count("__") >= 2 else "?"
+        name = tool.split("__", 2)[-1]
+        return (f"Run MCP tool '{name}' on server '{server}' "
+                f"with {json.dumps(args or {}, default=str)[:300]}",
+                "You asked Dot to run this MCP tool. Dot cannot tell "
+                "from the outside whether it only reads or also "
+                "changes something, so it asks first.",
+                [], "change")
     return (f"Run {tool}", "You asked Dot to do this.", [], "change")
 
 

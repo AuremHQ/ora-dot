@@ -64,6 +64,15 @@ class Settings:
     # Empty = NOT SET — a placeholder Teji fills in; Dot never invents
     # a path on his PC. Env: ORA_DOT_DROP_INBOX_FOLDER.
     drop_inbox_folder: str = ""
+    # Gmail connector (lane G): the user's OWN Google OAuth client
+    # (desktop-app credentials from Google Cloud Console). Empty =
+    # not configured — Gmail reports "not_configured" with the setup
+    # steps instead of failing. Env: ORA_DOT_GOOGLE_CLIENT_ID /
+    # ORA_DOT_GOOGLE_CLIENT_SECRET (or local.env). The secret is a
+    # credential: it lives in env/local.env only, never in code, the
+    # database, or a log.
+    google_client_id: str = ""
+    google_client_secret: str = ""
 
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
@@ -139,6 +148,10 @@ class Settings:
             s.scheduler_enabled = False
         if v := _pick("ORA_DOT_DROP_INBOX_FOLDER"):
             s.drop_inbox_folder = v
+        if v := _pick("ORA_DOT_GOOGLE_CLIENT_ID"):
+            s.google_client_id = v
+        if v := _pick("ORA_DOT_GOOGLE_CLIENT_SECRET"):
+            s.google_client_secret = v
         return s
 
     @property

@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend"
 SRC = FRONTEND / "src"
 
-# The 14 sidebar sections, in the brief's order, with their honest tag.
+# The 15 sidebar sections, in the brief's order, with their honest tag.
+# (Lane G adds Connectors as the 15th, LIVE.)
 SECTIONS = [
     ("Chat", "LIVE"),
     ("Approvals", "LIVE"),
@@ -36,6 +37,7 @@ SECTIONS = [
     ("Activity", "LIVE"),
     ("Media Studio", "LIVE"),
     ("Skills & Plugins", "LIVE"),
+    ("Connectors", "LIVE"),
 ]
 
 COMPONENTS = [
@@ -51,6 +53,7 @@ COMPONENTS = [
     "StructuredAnswer.tsx",
     "StudioPane.tsx",
     "SkillsPane.tsx",
+    "ConnectorsPane.tsx",
 ]
 
 
@@ -67,7 +70,7 @@ def test_all_sections_present_with_status():
     for label, tag in SECTIONS:
         assert label in text, f"missing sidebar section: {label}"
         assert tag in text, f"missing status tag {tag} for {label}"
-    assert len(SECTIONS) == 14
+    assert len(SECTIONS) == 15
 
 
 def test_all_components_exist():
@@ -285,6 +288,19 @@ def test_package_json_untouched():
     assert pkg["devDependencies"]["vite"] == "^8.3.8"
     assert pkg["devDependencies"]["@vitejs/plugin-react"] == "^6.0.0"
     assert pkg["dependencies"]["react"] == "^18.3.1"
+
+
+def test_connectors_pane_gates_sends_and_hides_credentials():
+    """Lane G: the Connectors pane never asks for a Google password
+    in text, and its Send/Draft buttons say they need approval —
+    nothing is sent without the approval card."""
+    pane = (SRC / "components" / "ConnectorsPane.tsx").read_text(
+        encoding="utf-8")
+    assert "never sees your password" in pane
+    assert "needs approval" in pane
+    assert "Pakka" in pane  # deletes ask twice, like the Vault pane
+    # No password field anywhere: the pane never collects a password.
+    assert 'type="password"' not in pane
 
 
 @pytest.mark.skipif(

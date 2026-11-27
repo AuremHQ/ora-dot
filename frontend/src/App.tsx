@@ -13,6 +13,7 @@ import ApprovalCard from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import CitedSourcesPane from "./components/CitedSourcesPane";
+import ConnectorsPane from "./components/ConnectorsPane";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
@@ -1079,6 +1080,10 @@ export default function App() {
         ) : section === "sources" ? (
           <div className="section">
             <CitedSourcesPane />
+          </div>
+        ) : section === "connectors" ? (
+          <div className="section">
+            <ConnectorsPane />
           </div>
         ) : section === "profile" ? (
           <div className="section">

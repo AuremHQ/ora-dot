@@ -170,6 +170,15 @@ async def run_chat_async(
     skill = skills.match_skill(message, registry, explicit=skill_name)
     skill_tools = [s for s in tools.TOOL_SCHEMAS
                    if s["function"]["name"] in skill.tools]
+    # Lane G: tools from enabled MCP servers join the skill's tools.
+    # A dead server hides its tools (empty list) — it never breaks
+    # the turn. MCP tools are named mcp__<server>__<tool> and run
+    # through tools.run_tool, gated like any other change.
+    try:
+        from . import mcp_servers
+        skill_tools = skill_tools + mcp_servers.tool_schemas(settings)
+    except Exception:  # noqa: BLE001 — no MCP tools is a safe fallback
+        pass
     # P0: document/RAG mode is ON only when a document skill is
     # active, the user explicitly scoped documents in their words,
     # or (decided after the loop, below) a document search returned

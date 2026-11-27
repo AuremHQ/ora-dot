@@ -45,6 +45,9 @@ KNOWN_TOOLS = {
     # Phase 2 (Media Studio): banner / image / video / audio tools.
     "media_banner", "media_image_resize", "media_video_trim",
     "media_audio_trim",
+    # Lane G (connectors): Gmail tools. Reads run at once; draft and
+    # send are gated changes (see gates.MUTATING_TOOLS).
+    "gmail_search", "gmail_read", "gmail_draft", "gmail_send",
 }
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 FALLBACK_SKILL = "general-assistant"
@@ -71,6 +74,7 @@ STARTER_SKILLS = [
     "spreadsheet-analyze",
     "schedule-task",
     "browser-agent",
+    "email-assistant",
     "casual-chat",
 ]
 
