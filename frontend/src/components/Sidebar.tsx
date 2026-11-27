@@ -11,7 +11,8 @@ import {
  * an amber badge on the rail so a waiting approval is never missed;
  * Drop Inbox carries a new-arrival badge the same way).
  * Below 768px the same element becomes a 260px slide-over drawer
- * (App owns the open state + backdrop). */
+ * (App owns the open state + backdrop). The collapse toggle lives in
+ * the top bar (App), not in the sidebar foot. */
 export default function Sidebar({
   section,
   onSelect,
@@ -19,7 +20,6 @@ export default function Sidebar({
   inboxNew,
   ownerName,
   collapsed,
-  onToggleCollapse,
 }: {
   section: SectionId;
   onSelect: (id: SectionId) => void;
@@ -27,7 +27,6 @@ export default function Sidebar({
   inboxNew: number;
   ownerName: string;
   collapsed: boolean;
-  onToggleCollapse: () => void;
 }) {
   return (
     <aside
@@ -86,19 +85,6 @@ export default function Sidebar({
         ))}
       </nav>
       <div className="side-foot">
-        <button
-          type="button"
-          className="collapse-btn"
-          onClick={onToggleCollapse}
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          title={
-            collapsed
-              ? "Expand sidebar (Ctrl+B)"
-              : "Collapse sidebar (Ctrl+B)"
-          }
-        >
-          {collapsed ? "»" : "« Collapse"}
-        </button>
         {!collapsed && <small>{ownerName || "Owner name"}</small>}
       </div>
     </aside>
