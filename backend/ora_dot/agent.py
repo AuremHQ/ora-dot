@@ -10,9 +10,10 @@ If the model cannot be reached, the turn fails plainly — no invented reply.
 Stop (P1): the async loop takes an optional Run. It reports its real
 stage (queued -> generating, reading while document tools run, done)
 and checks for a stop before every model call and every tool call.
-A stop never saves the partial reply as a completed answer: the
-history gets a clearly-marked cancellation note instead, and the audit
-log records what actually happened — completed actions stay completed,
+Lane A (1.15): a stop KEEPS the partial reply — the streamed text so
+far is saved with the cancellation marker, so the user can read what
+arrived; it is never presented as a completed answer. The audit log
+records what actually happened — completed actions stay completed,
 nothing is called an "undo".
 """
 
@@ -20,7 +21,7 @@ import asyncio
 import json
 import uuid
 
-from . import audit, citations, claim_guard, documents, gates, memory, notes, profile, skills, tools
+from . import audit, citations, claim_guard, context, documents, gates, memory, notes, profile, skills, tokenizer, tools, trace
 from .config import Settings
 from .database import Database
 from .house_rules import HOUSE_RULES
@@ -159,6 +160,46 @@ def _check_cancel(run: Run | None) -> None:
         raise RunCancelled()
 
 
+def _ollama_failure(settings: Settings, err: str) -> dict:
+    """The structured failure for a model error (Part E spec 8/20):
+    kind + plain title + detail + what is safe. The UI renders this
+    as a failure card with Retry — never a bare code, never blame.
+    "cannot reach" is Ollama down (the card offers Open Ollama /
+    Retry / another model); a timeout is its own kind."""
+    if "cannot reach" in err:
+        return {
+            "kind": "ollama_down",
+            "title": f"Ollama is not answering on {settings.ollama_url}",
+            "detail": err,
+            "safe": "Nothing was changed. Your message and history are kept.",
+        }
+    if "timed out" in err:
+        return {
+            "kind": "model_timeout",
+            "title": "The model took too long to answer",
+            "detail": err,
+            "safe": "Nothing was changed. Your message and history are kept.",
+        }
+    return {
+        "kind": "model_error",
+        "title": "The model could not answer",
+        "detail": err,
+        "safe": "Nothing was changed. Your message and history are kept.",
+    }
+
+
+def cancel_note(partial: str) -> str:
+    """History text for a stopped run (lane A, 1.15: Stop keeps the
+    partial reply). The streamed text so far is kept, followed by the
+    cancellation marker — so the partial is readable but never looks
+    like a finished answer. With no streamed text, the marker alone
+    is saved, exactly as before (existing stop tests assert that)."""
+    text = (partial or "").strip()
+    if not text:
+        return CANCELLED_MARKER
+    return text + "\n\n" + CANCELLED_MARKER
+
+
 async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
                         run: Run | None) -> dict:
     """One model call, cancellable when the adapter supports it.
@@ -180,10 +221,27 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
         try:
             msg: dict = {"role": "assistant", "content": "",
                          "tool_calls": []}
-            async for chunk in adapter.achat_stream(messages, tools=skill_tools):
+            stream = adapter.achat_stream(messages, tools=skill_tools)
+            async for chunk in stream:
                 msg = chunk
                 if run is not None and chunk.get("content"):
                     run.set_partial(str(chunk.get("content") or ""))
+                # G23 (Part E): Stop must REALLY abort the generate,
+                # not just hide the UI. The stop endpoint cancels the
+                # worker task, which normally throws into this loop
+                # at once — but a task cancel is only delivered at an
+                # await, and an adapter that swallows it would keep
+                # generating. So the loop ALSO checks the stop flag
+                # on every chunk and closes the stream itself:
+                # aclose() throws GeneratorExit at the adapter's
+                # yield, which closes the httpx stream, which tells
+                # Ollama to stop generating. The partial text stays.
+                if run is not None and run.cancel_requested:
+                    run.note_upstream_closed()
+                    aclose = getattr(stream, "aclose", None)
+                    if aclose is not None:
+                        await aclose()
+                    raise RunCancelled()
             return msg
         except asyncio.CancelledError:
             if run is not None:
@@ -365,12 +423,29 @@ async def run_chat_async(
         system_prompt += "\n\n" + "\n\n".join(context_parts)
 
     history = get_history(db, cid)
-    # House rule 4: only the recent past goes into the prompt (the
-    # cap is on injection, not storage — the full history is still
-    # saved and still shown). The previous assistant message used by
-    # the repeat check above comes from the full history.
-    messages = ([{"role": "system", "content": system_prompt}]
-                + history[-HISTORY_MAX_MESSAGES:])
+    # Lane A (3.5/3.6): the prompt is budgeted to the context window
+    # (num_ctx minus the reply reserve). Only the newest turns that
+    # fit go in — the cap is on injection, not storage: the full
+    # history is still saved and still shown, and the dropped turns
+    # are summarised in the background after this turn (the API layer
+    # schedules it from run.dropped_history). The previous assistant
+    # message used by the repeat check above comes from the full
+    # history. The stored session summary (3.2) goes in as a second
+    # system message when one exists.
+    # Part E G28: the window is per-model (8b vs 14b vs 1.7b differ),
+    # not the one global constant. Part E G25: token counts use the
+    # real Qwen tokenizer when it loaded, else the chars/4 estimate
+    # — the usage report says which, so the meter never lies.
+    num_ctx = settings.num_ctx_for(settings.model)
+    counter = tokenizer.get_counter(settings.data_dir, settings.model)
+    summary = context.get_summary(db, cid)
+    messages, usage, dropped_history = context.build_prompt_messages(
+        system_prompt, history, summary,
+        num_ctx, settings.context_reserve_tokens,
+        max_messages=HISTORY_MAX_MESSAGES, counter=counter)
+    if run is not None:
+        run.context_usage = usage
+        run.dropped_history = dropped_history
     actions: list[dict] = []
     # The gate for this turn: a user chat by default, a schedule's
     # standing approval when the scheduler passes its own gate.
@@ -378,6 +453,65 @@ async def run_chat_async(
         gate = gates.Gate.chat(run_id=run.id if run is not None else None,
                                conversation_id=cid)
     pending_approvals: list[dict] = []
+    # Part E G26: overflow guard, BEFORE the 4k wall — Ollama would
+    # silently truncate a prompt past the model's loaded context.
+    # (1) A single turn that cannot fit even on its own is rejected
+    # before any model call, with a plain failure card (spec 8) —
+    # never a silent truncation, never a wasted generation.
+    # (2) When older turns were dropped and there is no summary yet,
+    # summarise them synchronously NOW, so this turn's prompt already
+    # carries the summary instead of silently losing the past. The
+    # background refresh (API layer) still covers later drops.
+    reserve = settings.context_reserve_tokens
+    min_tokens = (counter.count(system_prompt)
+                  + counter.count(summary) + counter.count(message))
+    if min_tokens > max(0, num_ctx - reserve):
+        reply = (
+            f"That message is too long for {settings.model} — about "
+            f"{min_tokens} tokens, and the model fits "
+            f"{num_ctx - reserve} for the prompt. Nothing was sent to "
+            "the model. Send a shorter message, or switch to a model "
+            "with more context.")
+        failure = {
+            "kind": "message_too_long",
+            "title": f"That message is too long for {settings.model}",
+            "detail": f"About {min_tokens} tokens — the model fits "
+                      f"{num_ctx - reserve} for the prompt.",
+            "safe": "Nothing was sent to the model. Your message is "
+                    "saved in the chat.",
+        }
+        audit.log_event(db, actor=actor, kind="chat", action="reply",
+                        target=cid, detail=reply, status="failed",
+                        duration_ms=timer.ms())
+        save_message(db, cid, "assistant", reply)
+        return {"reply": reply, "conversation_id": cid, "actions": actions,
+                "skill": skill.name, "structured": None, "status": "failed",
+                "citations": [], "citations_invalid": [],
+                "missing_evidence": False,
+                "pending_approvals": pending_approvals,
+                "browser_agent_offer": None,
+                "browser_agent_run_id": handoff_run_id,
+                "browser_agent_task": handoff_task or None,
+                "claims_rewritten": 0,
+                "claims_reframed": 0,
+                "repeated_previous": False,
+                "ttft_ms": run.ttft_ms if run is not None else None,
+                "total_ms": timer.ms(),
+                "context": run.context_usage if run is not None else None,
+                "streamed": False,
+                "failure": failure}
+    if dropped_history and not summary.strip():
+        new_summary = await context.summarise_dropped(adapter, dropped_history)
+        if new_summary:
+            context.save_summary(db, cid, new_summary)
+            summary = new_summary
+            messages, usage, dropped_history = context.build_prompt_messages(
+                system_prompt, history, summary,
+                num_ctx, settings.context_reserve_tokens,
+                max_messages=HISTORY_MAX_MESSAGES, counter=counter)
+            if run is not None:
+                run.context_usage = usage
+                run.dropped_history = dropped_history
     # P2: the passage IDs the tools returned in this run — the ONLY
     # IDs the model may cite. Anything else it writes is invalid.
     allowed_passages: set[str] = set()
@@ -408,9 +542,18 @@ async def run_chat_async(
                 # In a thread: a long tool call must not block the event
                 # loop, or the Stop request could not be answered while
                 # the tool runs.
+                # Part E spec 18: the trace line goes up live (verb +
+                # target, never raw args) and is marked done/failed
+                # when the call returns.
+                trace_id = (run.trace_start(
+                    name, trace.label_for(name, args))
+                    if run is not None else None)
                 result = await asyncio.to_thread(
                     tools.run_tool, db, settings, name, args, actor=actor,
                     gate=gate)
+                if run is not None and trace_id is not None:
+                    failed, err = trace.is_failure_result(result)
+                    run.trace_finish(trace_id, not failed, err)
                 actions.append({"tool": name, "args": args, "result": result})
                 # v2 gate: a change without approval does not run — the
                 # result carries the pending approval for the UI card.
@@ -443,11 +586,12 @@ async def run_chat_async(
                          + " — the tool rounds ran out before I could "
                            "answer.")
     except RunCancelled:
-        # No reply text is saved. The history gets a clear cancellation
-        # marker, and the audit log says what actually happened —
-        # completed tool calls stay completed, nothing is "undone".
+        # Lane A (1.15): the partial reply is kept, with the
+        # cancellation marker — readable, but never a finished answer.
+        # With no streamed text the marker alone is saved, as before.
         if run is not None and run.user_message_saved:
-            save_message(db, cid, "assistant", CANCELLED_MARKER)
+            save_message(db, cid, "assistant",
+                         cancel_note(run.partial_reply if run else ""))
         audit.log_event(db, actor=actor, kind="chat", action="cancel",
                         target=cid,
                         detail=f"stopped at stage {run.stage if run else '?'} "
@@ -464,7 +608,12 @@ async def run_chat_async(
                 "browser_agent_task": handoff_task or None,
                 "claims_rewritten": 0,
                 "claims_reframed": 0,
-                "repeated_previous": False}
+                "repeated_previous": False,
+                "ttft_ms": run.ttft_ms if run is not None else None,
+                "total_ms": timer.ms(),
+                "context": run.context_usage if run is not None else None,
+                "streamed": bool(run is not None and run.partial_reply),
+                "failure": None}
     except OllamaError as e:
         reply = f"I could not reach the local model: {e}"
         audit.log_event(db, actor=actor, kind="chat", action="reply",
@@ -481,7 +630,15 @@ async def run_chat_async(
                 "browser_agent_task": handoff_task or None,
                 "claims_rewritten": 0,
                 "claims_reframed": 0,
-                "repeated_previous": False}
+                "repeated_previous": False,
+                "ttft_ms": run.ttft_ms if run is not None else None,
+                "total_ms": timer.ms(),
+                "context": run.context_usage if run is not None else None,
+                "streamed": bool(run is not None and run.partial_reply),
+                # Part E spec 8/20: the structured failure the UI
+                # renders as a card (Ollama-down gets Open Ollama /
+                # Retry / another model; never a bare code).
+                "failure": _ollama_failure(settings, str(e))}
 
     if not reply:
         reply = claim_guard.summarize_actions(actions)
@@ -527,9 +684,17 @@ async def run_chat_async(
                     raw_args = fn.get("arguments", {})
                     rargs = (raw_args if isinstance(raw_args, dict)
                              else json.loads(raw_args or "{}"))
+                    # Part E spec 18: same live trace as the main
+                    # loop — the line goes up before the call runs.
+                    rtrace_id = (run.trace_start(
+                        rname, trace.label_for(rname, rargs))
+                        if run is not None else None)
                     rresult = await asyncio.to_thread(
                         tools.run_tool, db, settings, rname, rargs,
                         actor=actor, gate=gate)
+                    if run is not None and rtrace_id is not None:
+                        failed, err = trace.is_failure_result(rresult)
+                        run.trace_finish(rtrace_id, not failed, err)
                     actions.append({"tool": rname, "args": rargs,
                                     "result": rresult})
                     if isinstance(rresult, dict) and rresult.get("approval"):
@@ -547,7 +712,8 @@ async def run_chat_async(
                 retry_reply = retry_msg.get("content", "") or ""
         except RunCancelled:
             if run is not None and run.user_message_saved:
-                save_message(db, cid, "assistant", CANCELLED_MARKER)
+                save_message(db, cid, "assistant",
+                             cancel_note(run.partial_reply if run else ""))
             audit.log_event(db, actor=actor, kind="chat", action="cancel",
                             target=cid,
                             detail=f"stopped during repeat retry after "
@@ -564,7 +730,12 @@ async def run_chat_async(
                     "browser_agent_task": handoff_task or None,
                     "claims_rewritten": claims_rewritten,
                     "claims_reframed": claims_reframed,
-                    "repeated_previous": repeated_previous}
+                    "repeated_previous": repeated_previous,
+                    "ttft_ms": run.ttft_ms if run is not None else None,
+                    "total_ms": timer.ms(),
+                    "context": run.context_usage if run is not None else None,
+                    "streamed": bool(run is not None and run.partial_reply),
+                    "failure": None}
         except OllamaError:
             retry_reply = ""
         if retry_reply:
@@ -620,7 +791,15 @@ async def run_chat_async(
             "browser_agent_task": handoff_task or None,
             "claims_rewritten": claims_rewritten,
             "claims_reframed": claims_reframed,
-            "repeated_previous": repeated_previous}
+            "repeated_previous": repeated_previous,
+            # Lane A (10.1/3.7): real measured latencies + the context
+            # usage of this turn's prompt (estimates — see context.py).
+            "ttft_ms": run.ttft_ms if run is not None else None,
+            "total_ms": timer.ms(),
+            "context": run.context_usage if run is not None else None,
+            "streamed": bool(run is not None and run.partial_reply),
+            # Part E spec 8: no failure on a good turn.
+            "failure": None}
 
 
 def run_chat(

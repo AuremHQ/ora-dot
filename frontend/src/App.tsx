@@ -1,17 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  formatBytes,
   type Approval,
   type AuditEvent,
   type ChatMessage,
   type ChatRun,
   type ConversationListItem,
+  type ContextUsage,
+  type GpuStatus,
   type Health,
+  type ModelInfo,
+  type RunFailure,
   type ScheduledTask,
   type Skill,
+  type TraceEntry,
 } from "./api/client";
 import ApprovalCard from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
+import ErrorBoundary from "./components/ErrorBoundary";
+import FailureCard from "./components/FailureCard";
+import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import CitedSourcesPane from "./components/CitedSourcesPane";
 import DevicesPane from "./components/DevicesPane";
@@ -76,6 +85,29 @@ export default function App() {
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
   const [browserAgentTask, setBrowserAgentTask] = useState("");
   const [browserAgentRunId, setBrowserAgentRunId] = useState<number | null>(null);
+  // Lane A (streaming + context): the live streamed text for this
+  // turn (from the SSE stream — faster than the 700 ms poll), the
+  // context usage of the current conversation (the meter), the GPU
+  // state (the top-bar pill), the installed models (the picker),
+  // and the stored session summary ("pick up where you left off").
+  const [liveText, setLiveText] = useState("");
+  // Part E spec 18: the live tool-call trace for the running turn
+  // (SSE first, polled run.tool_trace as fallback).
+  const [liveTrace, setLiveTrace] = useState<TraceEntry[]>([]);
+  // Part E G23: the SSE cancel, so Stop drops the browser's stream
+  // at once instead of waiting for the stop round-trip.
+  const streamCancelRef = useRef<(() => void) | null>(null);
+  // Part E spec 8: the prompt of the running turn, so a failure
+  // card can Retry it without retyping; and the failure count per
+  // prompt, so the second failure changes the offer.
+  const runPromptRef = useRef("");
+  const retryCountRef = useRef(new Map<string, number>());
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const [ctxUsage, setCtxUsage] = useState<ContextUsage | null>(null);
+  const [gpu, setGpu] = useState<GpuStatus | null>(null);
+  const [installedModels, setInstalledModels] = useState<ModelInfo[]>([]);
+  const [resumeSummary, setResumeSummary] = useState<string | null>(null);
+  const [resumeDismissed, setResumeDismissed] = useState(false);
   const [error, setError] = useState("");
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
@@ -146,6 +178,10 @@ export default function App() {
         })),
       );
       setConversationId(d.id);
+      // Lane A (3.2): reopening a chat with a stored summary shows
+      // the "picking up where you left off" note once.
+      if (d.summary) setResumeSummary(d.summary);
+      setResumeDismissed(false);
     } catch {
       // A missing conversation is not an error to show — the chat
       // just starts fresh.
@@ -266,6 +302,66 @@ export default function App() {
     return () => clearInterval(t);
   }, [loadAudit, loadApprovals, loadTasks, loadInboxNew]);
 
+  // Lane A (10.1): measured reply timing as plain text, e.g.
+  // "First token 0.8s · full reply 12.3s". ttft is null when the
+  // adapter did not stream (no first token to measure) — then only
+  // the full-reply time is shown, never an invented TTFT.
+  function formatTiming(ttftMs: number | null | undefined,
+                        totalMs: number | null | undefined): string {
+    const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+    if (ttftMs != null && totalMs != null) {
+      return `First token ${secs(ttftMs)} · full reply ${secs(totalMs)}`;
+    }
+    if (totalMs != null) return `Full reply ${secs(totalMs)}`;
+    return "";
+  }
+
+  // Lane A (10.9/10.11): GPU state (10 s poll — the VRAM number
+  // only changes while a model loads or generates) and the
+  // installed-model list for the picker (once, plus whenever the
+  // health model changes).
+  useEffect(() => {
+    api.gpu().then(setGpu).catch(() => {});
+    api.models().then((r) => setInstalledModels(r.models ?? [])).catch(() => {});
+    const t = setInterval(() => {
+      api.gpu().then(setGpu).catch(() => {});
+      // Part E spec 20: the Local / Ollama-down pill must turn
+      // within seconds of Ollama dying — health was fetched once
+      // on mount, so refresh it on the same tick.
+      api.health().then(setHealth).catch(() => {});
+    }, 10000);
+    return () => clearInterval(t);
+  }, []);
+
+  async function switchModel(name: string): Promise<boolean> {
+    if (!name || name === health?.model) return false;
+    try {
+      const r = await api.selectModel(name);
+      if (r.ok) {
+        setHealth((h) => (h ? { ...h, model: r.model } : h));
+        setError("");
+        return true;
+      }
+      setError(r.error || "Could not switch model.");
+      return false;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    }
+  }
+
+  async function handleModelChange(name: string) {
+    await switchModel(name);
+  }
+
+  // Part E spec 8: failures of one prompt in a row. The second
+  // failure changes the offer on the card.
+  function recordFailure(prompt: string): number {
+    const next = (retryCountRef.current.get(prompt) ?? 0) + 1;
+    retryCountRef.current.set(prompt, next);
+    return next;
+  }
+
   // Poll a running chat run for its real stage; append the reply only
   // when the run reaches a terminal state.
   useEffect(() => {
@@ -276,41 +372,107 @@ export default function App() {
         setRunning(s);
         if (s.status === "done" || s.status === "error" || s.status === "cancelled") {
           clearInterval(t);
+          setLiveText("");
+          setLiveTrace([]);
+          const prompt = runPromptRef.current;
+          const trace = s.tool_trace ?? [];
           if (s.status === "done" && s.result?.reply) {
-            setChat((c) => [
-              ...c,
-              {
-                role: "assistant",
-                content: s.result!.reply as string,
-                skill: s.result!.skill,
-                structured: s.result!.structured,
-                actions: s.result!.actions,
-                citations: s.result!.citations ?? [],
-                citations_invalid: s.result!.citations_invalid ?? [],
-                missing_evidence: s.result!.missing_evidence ?? false,
-                browser_agent_offer: s.result!.browser_agent_offer ?? null,
-                browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
-                received_at: new Date().toISOString(),
-              },
-            ]);
+            if (s.result.status === "failed") {
+              // Part E spec 8/20: a failed turn keeps its plain reply
+              // text AND gets a failure card with Retry under it —
+              // never a dead end, never a bare code.
+              const failure = {
+                kind: "model_error",
+                title: "The model could not answer",
+                detail: s.result.reply,
+                safe: "Nothing was changed. Your message and history are kept.",
+                ...(s.result.failure ?? {}),
+                prompt,
+                attempts: recordFailure(prompt),
+              } as RunFailure;
+              setChat((c) => [
+                ...c,
+                {
+                  role: "assistant",
+                  content: s.result!.reply as string,
+                  received_at: new Date().toISOString(),
+                  // Lane A (10.1): measured timing, from the run itself.
+                  timing: formatTiming(s.result!.ttft_ms, s.result!.total_ms),
+                  failure,
+                  trace,
+                },
+              ]);
+            } else {
+              retryCountRef.current.delete(prompt);
+              setChat((c) => [
+                ...c,
+                {
+                  role: "assistant",
+                  content: s.result!.reply as string,
+                  skill: s.result!.skill,
+                  structured: s.result!.structured,
+                  actions: s.result!.actions,
+                  citations: s.result!.citations ?? [],
+                  citations_invalid: s.result!.citations_invalid ?? [],
+                  missing_evidence: s.result!.missing_evidence ?? false,
+                  browser_agent_offer: s.result!.browser_agent_offer ?? null,
+                  browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
+                  received_at: new Date().toISOString(),
+                  // Lane A (10.1): measured timing, from the run itself.
+                  timing: formatTiming(s.result!.ttft_ms, s.result!.total_ms),
+                  // Part E spec 18: the trace receipt for this turn.
+                  trace,
+                },
+              ]);
+            }
             if (s.result.conversation_id) {
               setConversationId(s.result.conversation_id);
+              // Lane A (3.7): refresh the meter from the stored
+              // history, which now includes this reply.
+              api.conversations
+                .get(s.result.conversation_id)
+                .then((d) => {
+                  setCtxUsage(d.context ?? null);
+                  if (d.summary) setResumeSummary(d.summary);
+                })
+                .catch(() => {});
             }
             loadConversations();
           } else if (s.status === "cancelled") {
+            // Lane A (1.15): Stop keeps the partial reply — the
+            // streamed text so far, plus the marker. With no
+            // streamed text, the marker alone (as before).
+            const partial = (s.partial_reply || "").trim();
             setChat((c) => [
               ...c,
               {
                 role: "assistant",
-                content: "Cancelled — this answer was stopped before it finished.",
+                content: partial
+                  ? `${partial}\n\nCancelled — this answer was stopped before it finished.`
+                  : "Cancelled — this answer was stopped before it finished.",
                 received_at: new Date().toISOString(),
+                timing: formatTiming(s.ttft_ms, s.total_ms),
+                trace,
               },
             ]);
           } else if (s.status === "error") {
+            // Part E spec 8: a run that died gets a failure card,
+            // not a bare "Error: ..." line.
             setChat((c) => [
               ...c,
-              { role: "assistant", content: `Error: ${s.error || "chat run failed"}`,
-                received_at: new Date().toISOString() },
+              { role: "assistant",
+                content: "Something went wrong while Dot was working.",
+                received_at: new Date().toISOString(),
+                timing: formatTiming(s.ttft_ms, s.total_ms),
+                failure: {
+                  kind: "run_error",
+                  title: "Something went wrong while Dot was working.",
+                  detail: s.error || "chat run failed",
+                  safe: "Nothing was changed. Your message and history are kept.",
+                  prompt,
+                  attempts: recordFailure(prompt),
+                },
+                trace },
             ]);
           }
           setRunning(null);
@@ -324,6 +486,34 @@ export default function App() {
     }, 700);
     return () => clearInterval(t);
   }, [running, loadAudit]);
+
+  // Lane A (1.1): live token stream for the running turn. The SSE
+  // endpoint sends each new slice as it arrives; the poll loop above
+  // stays the authority for the terminal state, so a dropped stream
+  // loses nothing. The running box shows liveText first (fastest),
+  // falling back to the polled partial_reply. Part E spec 18: the
+  // tool-call trace rides the same stream.
+  useEffect(() => {
+    if (!running) return;
+    setLiveText("");
+    setLiveTrace([]);
+    const cancel = api.chatStream(running.run_id, (e) => {
+      if (e.type === "token" && typeof e.text === "string") {
+        setLiveText((prev) => (e.reset ? e.text! : prev + e.text!));
+      } else if (e.type === "tool" && Array.isArray(e.trace)) {
+        setLiveTrace(e.trace);
+      } else if (e.type === "done") {
+        setLiveText("");
+      }
+    });
+    // Part E G23: Stop drops the browser's stream at once — the
+    // cancel lives in a ref so stop() can call it directly.
+    streamCancelRef.current = cancel;
+    return () => {
+      streamCancelRef.current = null;
+      cancel();
+    };
+  }, [running]);
 
   // Undo countdown: starts at Approve (60 seconds), ticks down once
   // a second. At zero the card shows the action as final.
@@ -507,6 +697,15 @@ export default function App() {
     }
   }
 
+  // Part E spec 18: the user message that started the turn a given
+  // assistant message belongs to — for the trace receipt's Retry.
+  function promptForMessage(index: number): string {
+    for (let j = index - 1; j >= 0; j--) {
+      if (chat[j].role === "user") return chat[j].content;
+    }
+    return "";
+  }
+
   // P2: open the actual excerpt for one citation, from the server —
   // the passage is re-read from the store, so it works after a
   // restart too. A passage that no longer resolves says so plainly.
@@ -527,19 +726,45 @@ export default function App() {
     });
   }
 
-  async function send(text?: string) {
-    const message = (text ?? input).trim();
-    if (!message || sending || running || ollamaDown) return;
-    setChat((c) => [...c, { role: "user", content: message }]);
-    setInput("");
+  // Part E spec 8: start a run for a prompt. `appendUser` is false
+  // for Retry — the user message is already in the thread, and
+  // duplicating it would lie about what was asked. `force` is for
+  // Retry only: it skips the Ollama-down guard, because retrying IS
+  // the probe for whether Ollama is back — a still-down Ollama
+  // fails fast with a new card, which is the correct outcome.
+  async function startRun(text: string, appendUser: boolean,
+                          force = false) {
+    if (!text || sending || running || (ollamaDown && !force)) return;
+    if (appendUser) setChat((c) => [...c, { role: "user", content: text }]);
     setSending(true);
     setError("");
+    runPromptRef.current = text;
+    // Lane A: a new turn starts with a blank live bubble.
+    setLiveText("");
+    setLiveTrace([]);
     try {
-      const r = await api.chatStart(message, conversationId, skillId || null);
+      const r = await api.chatStart(text, conversationId, skillId || null);
       if (r.conversation_id) setConversationId(r.conversation_id);
       setRunning(r);
     } catch (e) {
-      setError(String(e));
+      // Part E spec 8: a turn that never started gets a failure
+      // card in the thread, not a banner — the prompt is preserved.
+      setChat((c) => [
+        ...c,
+        {
+          role: "assistant",
+          content: "Dot could not start that turn.",
+          received_at: new Date().toISOString(),
+          failure: {
+            kind: "send_failed",
+            title: "Dot could not start that turn.",
+            detail: String(e),
+            safe: "Nothing was sent. Your message is kept.",
+            prompt: text,
+            attempts: recordFailure(text),
+          },
+        },
+      ]);
     } finally {
       setSending(false);
     }
@@ -554,14 +779,47 @@ export default function App() {
     setError("");
   }
 
+  async function send(text?: string) {
+    const message = (text ?? input).trim();
+    if (!message) return;
+    setInput("");
+    await startRun(message, true);
+  }
+
+  // Part E spec 8: Retry resends the preserved prompt — no retype,
+  // no duplicate user bubble.
+  async function retryTurn(prompt: string) {
+    await startRun(prompt, false, true);
+  }
+
+  // Part E spec 8: switch model, then retry with the same prompt.
+  async function retryWithModel(prompt: string, model: string) {
+    if (await switchModel(model)) await startRun(prompt, false, true);
+  }
+
+  // Part E spec 8: load the preserved prompt into the composer so
+  // the user can edit it before resending.
+  function editPrompt(prompt: string) {
+    setInput(prompt);
+    composerRef.current?.focus();
+  }
+
   async function stop() {
     if (!running) return;
+    // Part E G23: drop the browser's SSE stream at once, then tell
+    // the server — the generate stops, it is not just hidden.
+    streamCancelRef.current?.();
     try {
       await api.chatStop(running.run_id);
     } catch (e) {
       setError(String(e));
     }
-    setRunning(null);
+    // Lane A (1.15): do NOT setRunning(null) here. The poll loop
+    // above owns the terminal transition: its next tick sees the
+    // run "cancelled" and appends the partial reply + marker to
+    // the thread. Clearing running here would tear the interval
+    // down first and the partial reply would vanish from the
+    // thread until a reload (the bug this fixes).
   }
 
   // Chat upload: the file becomes a Document (.txt/.md only) and the
@@ -693,6 +951,10 @@ export default function App() {
           aria-hidden="true"
         />
       )}
+      {/* Part E spec 21: the crash boundary wraps the main chat
+          column only — the sidebar lives outside it, so a crash in
+          the chat never takes the navigation (or the thread) with it. */}
+      <ErrorBoundary>
       <div className="main">
         <header className="top">
           <button
@@ -739,8 +1001,54 @@ export default function App() {
                   <span className="pill-offline">Ollama down</span>
                 )
               ) : null}
-              {health ? `model ${health.model}` : "model …"}
+              {installedModels.length > 0 ? (
+                <ModelSelect
+                  models={installedModels}
+                  value={health?.model ?? ""}
+                  onChange={handleModelChange}
+                />
+              ) : (
+                <>{health ? `model ${health.model}` : "model …"}</>
+              )}
             </span>
+            {/* Lane A (10.9): GPU-busy / VRAM, from the live system.
+                Hidden while Ollama is down (the pill above says so). */}
+            {gpu && gpu.ollama_available && (
+              <span
+                className={`gpu-pill${gpu.busy ? " busy" : ""}`}
+                title={
+                  gpu.models_loaded.length > 0
+                    ? `Loaded: ${gpu.models_loaded
+                        .map((m) => m.name)
+                        .join(", ")}`
+                    : "No model loaded right now"
+                }
+              >
+                {gpu.busy
+                  ? "GPU busy"
+                  : gpu.vram_bytes > 0
+                    ? `GPU free · VRAM ${formatBytes(gpu.vram_bytes)}`
+                    : "GPU free"}
+              </span>
+            )}
+            {/* NOTE (rebase onto #45): no Scheduler pill here —
+                #45's preview-match test forbids it in the top bar;
+                scheduler state lives in ScheduledTasksPane. */}
+            <button
+              type="button"
+              className="icon-btn approvals-btn"
+              onClick={() => setSection("approvals")}
+              aria-label={
+                approvalsPending > 0
+                  ? `Approvals, ${approvalsPending} waiting`
+                  : "Approvals"
+              }
+            >
+              Approvals
+              {approvalsPending > 0 && (
+                <span className="tag count">{approvalsPending}</span>
+              )}
+            </button>
             <button
               type="button"
               className="icon-btn theme-btn"
@@ -794,7 +1102,11 @@ export default function App() {
                     : "No past chats yet"}
                 </option>
                 {conversations.map((c) => (
-                  <option key={c.id} value={c.id}>
+                  <option
+                    key={c.id}
+                    value={c.id}
+                    title={c.summary || undefined}
+                  >
                     {c.title || "Chat"} ({c.message_count})
                   </option>
                 ))}
@@ -811,6 +1123,8 @@ export default function App() {
             <div
               ref={threadRef}
               className={`thread dropzone${chatDragging ? " dragging" : ""}`}
+              role="log"
+              aria-label="Chat history"
               onDragOver={(e) => {
                 e.preventDefault();
                 chatDragDepth.current += 1;
@@ -829,6 +1143,26 @@ export default function App() {
               }}
             >
               <div className="col">
+                {/* Lane A (3.2): pick up where you left off — the
+                    stored summary of this conversation's earlier
+                    turns, shown once when a chat with a summary is
+                    reopened. Dismissible; Dot already has the
+                    summary in context either way. */}
+                {resumeSummary && !resumeDismissed && chat.length > 0 && (
+                  <div className="resume-note">
+                    <span>
+                      <b>Picking up where you left off: </b>
+                      {resumeSummary}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setResumeDismissed(true)}
+                      aria-label="Dismiss summary"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
                 {chat.length === 0 && !running && (
                   <div className="chat-welcome">
                     <b>Ask Dot anything about your documents.</b>
@@ -896,6 +1230,68 @@ export default function App() {
                           </button>
                         </div>
                       )}
+                      {/* Lane A (10.1): measured reply timing. */}
+                      {m.timing && (
+                        <p className="reply-timing">{m.timing}</p>
+                      )}
+                      {/* Part E spec 8/20: the failure card — what
+                          happened, what is safe, Retry. */}
+                      {m.failure && (
+                        <FailureCard
+                          failure={m.failure}
+                          ollamaUrl={
+                            health?.ollama_url ?? "http://localhost:11434"
+                          }
+                          models={installedModels}
+                          currentModel={health?.model ?? ""}
+                          onRetry={retryTurn}
+                          onRetryWithModel={retryWithModel}
+                          onEditPrompt={editPrompt}
+                        />
+                      )}
+                      {/* Part E spec 18: the trace receipt — the live
+                          lines above, collapsed once the turn is done.
+                          A failed call gets a red tick + Retry. */}
+                      {m.trace && m.trace.length > 0 && (
+                        <details className="trace-receipt">
+                          <summary>
+                            Steps taken ({m.trace.length}) —{" "}
+                            {
+                              m.trace.filter((t) => t.status === "done")
+                                .length
+                            }{" "}
+                            done
+                            {m.trace.some((t) => t.status === "failed")
+                              ? `, ${m.trace.filter((t) => t.status === "failed").length} failed`
+                              : ""}
+                          </summary>
+                          {m.trace.map((t, j) => (
+                            <p key={j} className={`trace-line ${t.status}`}>
+                              {t.status === "done"
+                                ? "✓ "
+                                : t.status === "failed"
+                                  ? "✗ "
+                                  : "… "}
+                              {t.label}
+                              {t.status === "failed" && t.error
+                                ? ` — ${t.error}`
+                                : ""}
+                              {t.status === "failed" && (
+                                <button
+                                  type="button"
+                                  className="btn trace-retry"
+                                  onClick={() => {
+                                    const prompt = promptForMessage(i);
+                                    if (prompt) retryTurn(prompt);
+                                  }}
+                                >
+                                  Retry
+                                </button>
+                              )}
+                            </p>
+                          ))}
+                        </details>
+                      )}
                       {m.citations && m.citations.length > 0 && (
                         <div className="sources">
                           <div className="sources-title">
@@ -953,10 +1349,51 @@ export default function App() {
                   <div className="running">
                     <div className="step">
                       <b>{running.stage_label || running.stage}</b>
-                      {running.partial_reply && (
-                        <p style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>
-                          {running.partial_reply}
+                      {/* Lane A (1.1): the live streamed text — the
+                          SSE stream first (fastest), the polled
+                          partial_reply as fallback. The cursor marks
+                          text that is still arriving. Part E G46: the
+                          stream is a live region, so screen readers
+                          hear the reply as it arrives. */}
+                      {(liveText || running.partial_reply) && (
+                        <p
+                          style={{ marginTop: 8, whiteSpace: "pre-wrap" }}
+                          aria-live="polite"
+                          aria-atomic="false"
+                          aria-label="Dot is replying"
+                        >
+                          {liveText || running.partial_reply}
+                          <span className="live-cursor" aria-hidden="true">
+                            ▍
+                          </span>
                         </p>
+                      )}
+                      {/* Part E spec 18: the live tool-call trace —
+                          one quiet line per call as it happens. The
+                          polled run.tool_trace backs up the SSE. */}
+                      {(liveTrace.length > 0 ||
+                        (running.tool_trace?.length ?? 0) > 0) && (
+                        <div
+                          className="trace-live"
+                          aria-label="Steps Dot is taking"
+                        >
+                          {(liveTrace.length > 0
+                            ? liveTrace
+                            : running.tool_trace ?? []
+                          ).map((t, j) => (
+                            <p key={j} className={`trace-line ${t.status}`}>
+                              {t.status === "done"
+                                ? "✓ "
+                                : t.status === "failed"
+                                  ? "✗ "
+                                  : "… "}
+                              {t.label}
+                              {t.status === "failed" && t.error
+                                ? ` — ${t.error}`
+                                : ""}
+                            </p>
+                          ))}
+                        </div>
                       )}
                       <small>
                         {running.status === "queued"
@@ -1032,6 +1469,7 @@ export default function App() {
                 )}
                 <div className="input-row">
                   <textarea
+                    ref={composerRef}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -1059,6 +1497,43 @@ export default function App() {
                   >
                     Send
                   </button>
+                </div>
+                {/* Lane A (3.7): context meter — real usage of this
+                    conversation against the window, from the server.
+                    Part E G25: exact counts (real Qwen tokenizer)
+                    show as a plain number; estimates show ≈. Over 85%
+                    the bar turns amber: older turns are being
+                    summarised, so the chat never hits a hard
+                    "memory full". */}
+                {ctxUsage && conversationId && (
+                  <div
+                    className="ctx-meter"
+                    title={
+                      ctxUsage.truncated
+                        ? `${ctxUsage.dropped_messages} older message(s) summarised to fit the window`
+                        : "Everything in this chat fits the window"
+                    }
+                  >
+                    <div className="ctx-bar" aria-hidden="true">
+                      <span
+                        className={ctxUsage.percent > 85 ? "warn" : ""}
+                        style={{ width: `${Math.min(100, ctxUsage.percent)}%` }}
+                      />
+                    </div>
+                    <span className="ctx-text">
+                      {ctxUsage.exact ? "" : "≈ "}
+                      {ctxUsage.used_tokens_est.toLocaleString()} /{" "}
+                      {ctxUsage.limit_tokens.toLocaleString()} tokens
+                      {ctxUsage.truncated &&
+                        ` · ${ctxUsage.dropped_messages} older summarised`}
+                    </span>
+                  </div>
+                )}
+                <p className="hint">
+                  Files upload as Documents (.txt/.md) — Dot can cite them.
+                  Read-aloud and push-to-talk live in the Voice section.
+                </p>
+                <div className="actions">
                   <button
                     type="button"
                     className="chat-clear"
@@ -1169,6 +1644,7 @@ export default function App() {
           </div>
         )}
       </div>
+      </ErrorBoundary>
       {activityOpen && (
         <Inspector
           audit={audit}

@@ -8,3 +8,6 @@ pytest>=8.0
 # Browser agent: the browser-use driver (local Chrome over CDP).
 # Pinned exactly — 1.0 was a rewrite and releases move fast.
 browser-use==1.0.6
+# Part E G25: the real Qwen tokenizer (HuggingFace `tokenizers`),
+# so context % is counted, not guessed from chars/4.
+tokenizers>=0.21

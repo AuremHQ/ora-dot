@@ -362,9 +362,14 @@ def test_temp_lock_is_pinned_in_the_payload(monkeypatch):
     adapter = OllamaAdapter(Settings(data_dir=Path("/tmp")))
     out = adapter.chat([{"role": "user", "content": "hi"}])
     assert out["content"] == "hi"
-    assert seen["payload"]["options"] == {"temperature": 0, "top_p": 1.0}
+    # Lane A correction: Ollama reads num_ctx ONLY from `options` —
+    # a top-level num_ctx is ignored by the server, so the old
+    # assertion (top-level 8192) was asserting a dead value. The
+    # temp lock itself is unchanged: temperature 0 / top_p 1.0.
+    assert seen["payload"]["options"] == {
+        "temperature": 0, "top_p": 1.0, "num_ctx": 8192}
     assert seen["payload"]["keep_alive"] == "10m"
-    assert seen["payload"]["num_ctx"] == 8192
+    assert "num_ctx" not in seen["payload"]
     assert SAMPLING_OPTIONS == {"temperature": 0, "top_p": 1.0}
 
 
@@ -433,7 +438,9 @@ def test_streaming_yields_first_chunk_promptly(monkeypatch):
     assert chunks[0]["done"] is False
     assert chunks[-1]["content"] == "Hello."
     assert chunks[-1]["done"] is True
-    assert seen["payload"]["options"] == {"temperature": 0, "top_p": 1.0}
+    # Lane A: num_ctx lives in options (see the temp-lock test above).
+    assert seen["payload"]["options"] == {
+        "temperature": 0, "top_p": 1.0, "num_ctx": 8192}
 
 
 def test_streamed_turn_updates_partial_reply(tmp_path):
@@ -490,8 +497,13 @@ def test_history_injected_into_prompt_is_capped(tmp_path):
     adapter = SilentAdapter("capped")
     agent.run_chat(db, settings, adapter, "one more",
                    conversation_id=cid)
-    # System prompt + at most HISTORY_MAX_MESSAGES of history.
-    assert len(adapter.messages) <= 1 + agent.HISTORY_MAX_MESSAGES
+    # System prompt (+ the stored-summary second system message,
+    # when the G26 guard summarised the dropped turns mid-turn) +
+    # at most HISTORY_MAX_MESSAGES of history. The cap is on
+    # history injection, not on system text.
+    history_msgs = [m for m in adapter.messages if m["role"] != "system"]
+    assert len(history_msgs) <= agent.HISTORY_MAX_MESSAGES
+    assert len(adapter.messages) <= 2 + agent.HISTORY_MAX_MESSAGES
     # Storage is NOT capped: all 82 messages are still in the DB
     # (80 seeded + the new question + its answer).
     assert len(agent.get_history(db, cid)) == 82

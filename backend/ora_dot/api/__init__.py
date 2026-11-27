@@ -2,14 +2,15 @@
 + Phase 5 owner setup / device pairing)."""
 
 import asyncio
+import json
 import re
 import time
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
+from .. import access, agent, audit, browser, browser_agent, citations, context, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tokenizer, tools, vault, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -36,25 +37,137 @@ health_router = APIRouter()
 @health_router.get("/api/health")
 def health(request: Request):
     adapter = _adapter(request)
+    settings = _settings(request)
     return {
         "status": "ok",
         "app": "ora-dot",
-        "model": _settings(request).model,
+        "model": settings.model,
         "ollama_available": adapter.is_available(),
-        "ollama_url": _settings(request).ollama_url,
+        "ollama_url": settings.ollama_url,
         "audit_events": audit.count_events(_db(request)),
         # P0: read-only scheduler status for the UI indicator.
-        "scheduler_enabled": bool(_settings(request).scheduler_enabled),
+        "scheduler_enabled": bool(settings.scheduler_enabled),
+        # Lane A (3.6/10.11): the context window the model is asked
+        # for and the GPU-layer choice, so the UI can show them
+        # honestly instead of guessing. Part E G28: the window is
+        # per-model — this is the current model's value.
+        "num_ctx": settings.num_ctx_for(settings.model),
+        "num_gpu": settings.num_gpu,
     }
 
 
 @health_router.get("/api/models")
 def models(request: Request):
     adapter = _adapter(request)
+    settings = _settings(request)
     try:
-        return {"models": adapter.list_models()}
+        out = []
+        for m in adapter.list_models():
+            if not isinstance(m, dict):
+                continue
+            name = m.get("name", "")
+            details = m.get("details") if isinstance(
+                m.get("details"), dict) else {}
+            param_size = details.get("parameter_size")
+            out.append({
+                "name": name,
+                "size": m.get("size"),
+                "modified_at": m.get("modified_at"),
+                "details": m.get("details"),
+                # Part E G28: the context window for THIS model
+                # (8b vs 14b vs 1.7b differ), not one constant.
+                "parameter_size": param_size,
+                "num_ctx": settings.num_ctx_for(name, param_size),
+            })
+        return {"models": out}
     except Exception as e:  # noqa: BLE001 — Ollama down is a normal state
         return {"models": [], "error": str(e)}
+
+
+class ModelSelectRequest(BaseModel):
+    model: str
+
+
+@health_router.post("/api/models/select")
+def select_model(body: ModelSelectRequest, request: Request):
+    """Switch the chat model (10.11 quant picker). The quant is part
+    of the tag itself (qwen3:8b vs qwen3:4b) — the picker lists the
+    models Ollama has installed, and this route only accepts one of
+    those. An unknown name is refused, never silently swapped: a
+    silent model change is on the Do-NOT-build list. The choice is
+    saved as the owner's default model when an owner exists, so it
+    survives a restart; otherwise it lasts for this process only,
+    and the reply says so. Audited, like every change."""
+    name = (body.model or "").strip()
+    adapter = _adapter(request)
+    settings = _settings(request)
+    db = _db(request)
+    try:
+        installed = [m.get("name", "") for m in adapter.list_models()]
+    except Exception as e:  # noqa: BLE001 — Ollama down is a normal state
+        return JSONResponse(
+            {"error": f"cannot list installed models: {e}"}, status_code=502)
+    match = None
+    if name in installed:
+        match = name
+    else:
+        # A bare family name ("qwen3") matches only when exactly one
+        # installed tag belongs to it — never pick silently between
+        # two quants.
+        prefixed = [m for m in installed if m.startswith(name + ":")]
+        if len(prefixed) == 1:
+            match = prefixed[0]
+    if match is None:
+        return JSONResponse(
+            {"error": f"model '{name}' is not installed; "
+                      f"installed: {', '.join(installed) or 'none'}"},
+            status_code=400)
+    settings.model = match
+    adapter.model = match
+    persisted = False
+    owner = pairing.get_owner(db)
+    if owner is not None:
+        persisted = bool(pairing.update_owner(db, default_model=match).get("ok"))
+    audit.log_event(db, actor=access.request_actor(request), kind="chat",
+                    action="select-model", target=match,
+                    detail=f"model switched to {match}"
+                           f" (persisted={persisted})",
+                    status="ok")
+    return {"ok": True, "model": match, "persisted": persisted}
+
+
+@health_router.get("/api/gpu-status")
+def gpu_status(request: Request):
+    """GPU-busy / VRAM indicator (10.9). Everything here is read
+    from the live system, nothing estimated: `busy` is true while
+    any chat run is queued or running (the one-active-run slot);
+    VRAM and the loaded models come from Ollama's /api/ps. When
+    Ollama is down, the answer says so and reports zero VRAM —
+    never a stale or invented number."""
+    adapter = _adapter(request)
+    settings = _settings(request)
+    registry: RunRegistry = request.app.state.runs
+    available = adapter.is_available()
+    # Some adapters (test doubles) have no ps(): the indicator must
+    # degrade to "nothing loaded", never raise — Ollama down is a
+    # normal state and so is a minimal adapter.
+    ps = getattr(adapter, "ps", None)
+    loaded = ps() if (available and callable(ps)) else []
+    vram = sum(int(m.get("size_vram") or 0) for m in loaded
+               if isinstance(m, dict))
+    return {
+        "ollama_available": available,
+        "busy": registry.any_running(),
+        "vram_bytes": vram,
+        "models_loaded": [
+            {"name": m.get("name", ""),
+             "size_vram": int(m.get("size_vram") or 0),
+             "context": m.get("context")}
+            for m in loaded if isinstance(m, dict)],
+        "model": settings.model,
+        "num_ctx": settings.num_ctx_for(settings.model),
+        "num_gpu": settings.num_gpu,
+    }
 
 
 class ChatRequest(BaseModel):
@@ -106,13 +219,26 @@ async def _execute_run(app, run) -> None:
                     skill="browser-agent", actor="browser-agent")
                 registry.start(chat_run, _execute_agent_run(
                     app, handoff_id, handoff_task, chat_run))
+            # Lane A (3.2): this turn dropped older turns from the
+            # prompt — summarise them in the background so the next
+            # turn still knows what the chat was about. Fire-and-
+            # forget on the loop: a failure here never affects the
+            # run that just finished.
+            if getattr(run, "dropped_history", None) and run.conversation_id:
+                try:
+                    asyncio.create_task(context.refresh_summary_if_needed(
+                        db, settings, adapter, run.conversation_id,
+                        list(run.dropped_history)))
+                except Exception:  # noqa: BLE001 — background, never fatal
+                    pass
     except asyncio.CancelledError:
         # Task cancelled (Stop). If the run already completed, the
-        # mark refuses and the completed state stands.
+        # mark refuses and the completed state stands. Lane A (1.15):
+        # the partial reply is kept with the marker, never dropped.
         if run.mark_cancelled():
             if run.user_message_saved and run.conversation_id:
                 agent.save_message(db, run.conversation_id, "assistant",
-                                   agent.CANCELLED_MARKER)
+                                   agent.cancel_note(run.partial_reply))
             audit.log_event(
                 db, actor=run.actor, kind="chat", action="cancel",
                 target=run.conversation_id or run.id,
@@ -154,6 +280,63 @@ async def get_run(run_id: str, request: Request):
     return run.public()
 
 
+@chat_router.get("/api/chat/runs/{run_id}/stream")
+async def stream_run(run_id: str, request: Request):
+    """Server-sent events for one run (lane A, 1.1: true streaming).
+
+    The agent loop already streams tokens into run.partial_reply as
+    they arrive (models.achat_stream); this endpoint relays them to
+    the browser as they appear, instead of the UI polling for the
+    finished reply. Events: {"type": "token", "text": "<new text>"}
+    for each new slice, then {"type": "done", "run": <public>} when
+    the run reaches a terminal state. A run that already finished
+    emits its done event at once; an unknown run is a 404. A
+    `: ping` comment is sent every 15 s so a long generation does
+    not look dead. If the stream drops, the UI keeps polling
+    GET /api/chat/runs/{id} — the stream is a live view, never the
+    only source of the result."""
+    registry: RunRegistry = request.app.state.runs
+    run = registry.get(run_id)
+    if run is None:
+        return JSONResponse({"error": f"run {run_id} not found"}, status_code=404)
+
+    async def _events():
+        sent = ""
+        sent_trace = ""
+        last_ping = time.monotonic()
+        yield ": connected\n\n"
+        while True:
+            current = run.partial_reply or ""
+            if len(current) > len(sent) and current.startswith(sent):
+                delta = current[len(sent):]
+                sent = current
+                yield f"data: {json.dumps({'type': 'token', 'text': delta})}\n\n"
+            elif current != sent:
+                # Partial text was replaced (a new model round started
+                # its own stream) — resend the whole current text so
+                # the UI never shows a stale prefix.
+                sent = current
+                yield f"data: {json.dumps({'type': 'token', 'text': current, 'reset': True})}\n\n"
+            # Part E spec 18: the tool-call trace rides the same
+            # stream — a snapshot whenever it changes, so the UI
+            # shows each call live under the streaming reply.
+            trace_now = list(getattr(run, "tool_trace", []) or [])
+            trace_json = json.dumps(trace_now)
+            if trace_json != sent_trace:
+                sent_trace = trace_json
+                yield f"data: {json.dumps({'type': 'tool', 'trace': trace_now})}\n\n"
+            if run.status in ("done", "cancelled", "error"):
+                yield f"data: {json.dumps({'type': 'done', 'run': run.public()})}\n\n"
+                return
+            if time.monotonic() - last_ping > 15:
+                yield ": ping\n\n"
+                last_ping = time.monotonic()
+            await asyncio.sleep(0.1)
+
+    return StreamingResponse(_events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
 @chat_router.post("/api/chat/runs/{run_id}/stop")
 async def stop_run(run_id: str, request: Request):
     """Stop one run. Idempotent: a second Stop is a no-op that reports
@@ -179,6 +362,7 @@ async def stop_run(run_id: str, request: Request):
     }
 
 
+
 @chat_router.get("/api/conversations")
 def list_conversations(request: Request):
     """House rule 3 (older chats never vanish): every conversation,
@@ -187,13 +371,14 @@ def list_conversations(request: Request):
     on every load. Nothing here deletes anything."""
     db = _db(request)
     rows = db.query(
-        "SELECT c.id, c.title, c.created_at, c.updated_at, "
+        "SELECT c.id, c.title, c.summary, c.created_at, c.updated_at, "
         "COUNT(m.id) AS message_count FROM conversations c "
         "LEFT JOIN messages m ON m.conversation_id = c.id "
         "GROUP BY c.id ORDER BY c.updated_at DESC",
     )
     return {"conversations": [
         {"id": r["id"], "title": r["title"],
+         "summary": r["summary"] or "",
          "created_at": r["created_at"], "updated_at": r["updated_at"],
          "message_count": r["message_count"]} for r in rows]}
 
@@ -201,16 +386,33 @@ def list_conversations(request: Request):
 @chat_router.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str, request: Request):
     db = _db(request)
+    settings = _settings(request)
     row = db.query_one(
-        "SELECT id, title, created_at FROM conversations WHERE id = ?",
+        "SELECT id, title, summary, created_at FROM conversations WHERE id = ?",
         (conversation_id,),
     )
     if row is None:
         return {"error": "conversation not found"}
+    history = agent.get_history(db, conversation_id)
+    summary = row["summary"] or ""
+    # Lane A (3.2/3.7): the stored session summary (what the chat
+    # was about — "pick up where you left off") and the context
+    # usage of this history against the current window, so the meter
+    # can show real numbers without starting a run. Part E G25/G28:
+    # counted with the real tokenizer when it loaded, against the
+    # current model's own window.
+    usage = context.context_usage(
+        "", history, summary,
+        settings.num_ctx_for(settings.model),
+        settings.context_reserve_tokens,
+        counter=tokenizer.get_counter(settings.data_dir, settings.model))
     return {
         "id": row["id"],
         "title": row["title"],
-        "messages": agent.get_history(db, conversation_id),
+        "summary": summary,
+        "message_count": len(history),
+        "messages": history,
+        "context": usage,
     }
 
 

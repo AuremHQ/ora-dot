@@ -82,14 +82,64 @@ class Run:
         # the UI polls it — the user sees the answer forming instead
         # of waiting for the whole turn. Empty until the first chunk.
         self.partial_reply = ""
+        # Lane A (10.1 TTFT): time-to-first-token, measured from the
+        # run's creation (POST /api/chat accepted) to the first
+        # streamed chunk. None until the first token arrives — a
+        # non-streaming adapter never sets it, and the UI then shows
+        # only the full-reply time. total_ms is set when the run
+        # reaches a terminal state. Both are real measurements, never
+        # estimates.
+        self.started_monotonic_ms = _now_ms()
+        self.ttft_ms: float | None = None
+        self.total_ms: float | None = None
+        self.first_token_at: str | None = None
+        # Lane A (3.7): the context usage of this turn's prompt
+        # (estimate — see context.py), set by the agent loop.
+        self.context_usage: dict | None = None
+        # Lane A (3.2): the turns this turn dropped from the prompt,
+        # set by the agent loop; the API layer summarises them in the
+        # background after the run finishes.
+        self.dropped_history: list[dict] = []
+        # Part E spec 18: the tool-call trace for this turn — one
+        # entry per call ({tool, label, status, error}), in order.
+        # The UI shows them live under the streaming reply and as a
+        # collapsed receipt when the turn is done. Entries are plain
+        # verb + target lines; raw args never leave the server.
+        self.tool_trace: list[dict] = []
         self.task: asyncio.Task | None = None
         self._lock = threading.Lock()
 
     def set_partial(self, text: str) -> None:
         """Record streamed text so far (house rule 4). Thread-safe;
-        never blocks generation."""
+        never blocks generation. The first non-empty text also stamps
+        the time-to-first-token (lane A)."""
         with self._lock:
             self.partial_reply = text or ""
+            if self.ttft_ms is None and (text or ""):
+                self.ttft_ms = round(_now_ms() - self.started_monotonic_ms, 1)
+                self.first_token_at = _now_iso()
+
+    # -- tool-call trace (Part E spec 18) --------------------------------
+    def trace_start(self, tool: str, label: str) -> int:
+        """Record a tool call starting. Returns its index, for
+        trace_finish. Thread-safe; never blocks the agent loop."""
+        with self._lock:
+            self.tool_trace.append({
+                "tool": tool,
+                "label": label,
+                "status": "running",
+                "error": None,
+            })
+            return len(self.tool_trace) - 1
+
+    def trace_finish(self, index: int, ok: bool, error: str | None = None) -> None:
+        """Mark a traced call done or failed (failed keeps the plain
+        error, truncated — never a result dump)."""
+        with self._lock:
+            if 0 <= index < len(self.tool_trace):
+                entry = self.tool_trace[index]
+                entry["status"] = "done" if ok else "failed"
+                entry["error"] = (error or "")[:200] if not ok else None
 
     # -- stage ------------------------------------------------------------
     def set_stage(self, stage: str) -> None:
@@ -137,6 +187,8 @@ class Run:
             self.status = "done"
             self.stage = "done"
             self.stage_at["done"] = _now_iso()
+            if self.total_ms is None:
+                self.total_ms = round(_now_ms() - self.started_monotonic_ms, 1)
             return True
 
     def mark_error(self, error: str) -> bool:
@@ -146,6 +198,8 @@ class Run:
             self.error = error
             self.status = "error"
             self.stage = "error"
+            if self.total_ms is None:
+                self.total_ms = round(_now_ms() - self.started_monotonic_ms, 1)
             return True
 
     def mark_cancelled(self) -> bool:
@@ -158,6 +212,8 @@ class Run:
             self.status = "cancelled"
             self.stage = "cancelled"
             self.stage_at["cancelled"] = _now_iso()
+            if self.total_ms is None:
+                self.total_ms = round(_now_ms() - self.started_monotonic_ms, 1)
             if self.stop_requested_at_ms is not None:
                 self.worker_free_ms = _now_ms() - self.stop_requested_at_ms
             return True
@@ -183,7 +239,14 @@ class Run:
                 "result": self.result,
                 "error": self.error,
                 "partial_reply": self.partial_reply,
+                # Lane A (10.1): real measured latencies, ms.
+                "ttft_ms": self.ttft_ms,
+                "total_ms": self.total_ms,
+                "first_token_at": self.first_token_at,
+                "context_usage": self.context_usage,
                 "actions_count": self.actions_count,
+                # Part E spec 18: the tool-call trace so far.
+                "tool_trace": [dict(e) for e in self.tool_trace],
                 "stop_ack_ms": self.stop_ack_ms,
                 "worker_free_ms": self.worker_free_ms,
                 "upstream_closed_ms": self.upstream_closed_ms,
@@ -225,6 +288,14 @@ class RunRegistry:
     def get(self, run_id: str) -> Run | None:
         with self._lock:
             return self._runs.get(run_id)
+
+    def any_running(self) -> bool:
+        """True while any run is queued or running — the GPU-busy
+        signal for the UI indicator (lane A, 10.9). A run that
+        finished, errored or was cancelled does not count."""
+        with self._lock:
+            return any(r.status in ("queued", "running")
+                       for r in self._runs.values())
 
     def slot(self) -> asyncio.Lock:
         """The one-active-run lock. Created lazily inside the event loop."""
