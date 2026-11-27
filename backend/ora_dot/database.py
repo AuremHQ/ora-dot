@@ -37,7 +37,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -401,6 +401,56 @@ CREATE TABLE IF NOT EXISTS vault_logins (
 CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
 
+    @staticmethod
+    def _migrate_v12(conn: sqlite3.Connection) -> None:
+        """Idempotent v12 migration: notifications + model_downloads
+        tables (Dot v2 lane H — desktop toasts 7.8, quiet hours 7.11,
+        resume paused model download 10.10).
+
+        notifications holds one row per toast: kind/title/body, the
+        delivery state (delivered_via: pending/in-app/windows/held),
+        the thread it deep-links to, whether the OS toast may fire
+        for it (os_eligible), whether it breaks through quiet hours
+        (blocker), and the job it belongs to (job_key/job_state) so
+        the UI mutates one toast in place instead of stacking a
+        second. long_task marks the rows that make the permission
+        ask due. model_downloads is the resume state for model
+        pulls: the bytes Ollama already finished survive a pause, a
+        cancel, a crash, or a restart. CREATE TABLE IF NOT EXISTS,
+        so running it twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    read INTEGER NOT NULL DEFAULT 0,
+    delivered_via TEXT NOT NULL DEFAULT 'in-app',
+    suppressed_quiet_hours INTEGER NOT NULL DEFAULT 0,
+    thread_id TEXT NOT NULL DEFAULT '',
+    os_eligible INTEGER NOT NULL DEFAULT 0,
+    blocker INTEGER NOT NULL DEFAULT 0,
+    job_key TEXT NOT NULL DEFAULT '',
+    job_state TEXT NOT NULL DEFAULT 'done',
+    long_task INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_unread
+    ON notifications(read, created_at);
+
+CREATE TABLE IF NOT EXISTS model_downloads (
+    model TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    bytes_completed INTEGER NOT NULL DEFAULT 0,
+    bytes_total INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+""")
+
 
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
@@ -423,6 +473,7 @@ MIGRATIONS = [
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
+    (12, Database._migrate_v12),
 ]
 
 

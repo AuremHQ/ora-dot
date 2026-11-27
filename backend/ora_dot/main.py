@@ -15,10 +15,11 @@ from fastapi.staticfiles import StaticFiles
 from . import browser, pairing, scheduler
 from .access import DeviceAuthMiddleware
 from .api import (
-    approvals_router, audit_router, autopilot_router, browser_agent_router,
-    browser_router,
-    chat_router, citations_router, documents_router, extension_router,
-    health_router, media_router, memory_router, notes_router, pairing_router,
+    approvals_router, audit_router, autopilot_router, backup_router,
+    browser_agent_router, browser_router,
+    chat_router, citations_router, documents_router, downloads_router,
+    extension_router, health_router, media_router, memory_router,
+    notes_router, notifications_router, pairing_router,
     plugins_router, profile_router, setup_router, skills_router,
     tasks_router, tools_router, vault_router, voice_router,
 )
@@ -104,6 +105,9 @@ def create_app() -> FastAPI:
     app.include_router(drop_inbox_router)
     app.include_router(voice_router)
     app.include_router(vault_router)
+    app.include_router(notifications_router)
+    app.include_router(backup_router)
+    app.include_router(downloads_router)
     # Demo invoice portal — a practice site for the browser agent.
     # Loopback only, demo data only; the browser-use driver allow-lists
     # this exact base URL, and the Playwright worker never opens it.

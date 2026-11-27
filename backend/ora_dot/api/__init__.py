@@ -12,9 +12,12 @@ from pydantic import BaseModel
 from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
+from ..backup import backup_router
 from ..config import Settings
 from ..database import Database
+from ..downloads import downloads_router
 from ..models import OllamaAdapter
+from ..notifications import notifications_router
 from ..runs import RunRegistry
 
 

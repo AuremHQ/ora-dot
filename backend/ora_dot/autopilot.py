@@ -377,13 +377,42 @@ class PullError(RuntimeError):
     pass
 
 
+class PullPaused(RuntimeError):
+    """The user paused the pull mid-stream. Carries the bytes
+    reached, so the resume knows where to continue from."""
+
+    def __init__(self, model: str, completed: int, total: int):
+        super().__init__(f"pull of {model} paused at {completed} bytes")
+        self.model = model
+        self.completed = completed
+        self.total = total
+
+
+class PullCancelled(RuntimeError):
+    """The user cancelled the pull mid-stream. Carries the bytes
+    reached — finished layers stay in Ollama, so a later download
+    resumes from them."""
+
+    def __init__(self, model: str, completed: int, total: int):
+        super().__init__(f"pull of {model} cancelled at {completed} bytes")
+        self.model = model
+        self.completed = completed
+        self.total = total
+
+
 def pull_model(base_url: str, name: str, on_progress=None,
-               stream_fn=None, max_attempts: int = 2) -> dict:
+               stream_fn=None, max_attempts: int = 2,
+               control=None) -> dict:
     """Pull `name` from Ollama. Returns progress summary.
 
     `stream_fn` is injectable for tests; by default it streams
     POST {base_url}/api/pull. Retries ONCE on a transport failure.
     A retry never re-downloads finished layers — Ollama resumes them.
+    `control` is an optional callable checked after every progress
+    event: it returns "pause", "cancel", or None. A pause/cancel
+    aborts the stream at once (PullPaused/PullCancelled) — it is
+    never retried, and the persisted progress row keeps the bytes
+    so the resume starts from there.
     """
     import time
 
@@ -424,6 +453,15 @@ def pull_model(base_url: str, name: str, on_progress=None,
                             "completed": completed,
                             "total": total,
                         })
+                    if control is not None:
+                        # Pause/cancel is checked here, after every
+                        # event, so the stream stops within one event
+                        # of the user asking — never at the next retry.
+                        action = control()
+                        if action == "pause":
+                            raise PullPaused(name, completed, total)
+                        if action == "cancel":
+                            raise PullCancelled(name, completed, total)
                     if status == "success":
                         break
             if status != "success":
@@ -524,7 +562,9 @@ from pydantic import BaseModel
 from . import audit
 from .config import Settings
 from .database import Database
+from .downloads import get_download, record_download
 from .models import OllamaAdapter
+from .notifications import notify
 
 autopilot_router = APIRouter()
 
@@ -555,13 +595,179 @@ class DownloadRequest(BaseModel):
     consent: bool = False
 
 
+# ---------------------------------------------------------------------------
+# Resume state (Dot v2 lane H, item 10.10) — one pull attempt with its
+# progress persisted. The `model_downloads` row is the resume state.
+# ---------------------------------------------------------------------------
+
+_PULL_RUNNING: set[str] = set()
+_PULL_CONTROL: dict[str, str] = {}
+
+
+def _run_pull(db: Database, settings: Settings, model: str) -> dict:
+    """One pull attempt with its progress persisted (Dot v2 lane H,
+    item 10.10). The `model_downloads` row is the resume state: the
+    bytes Ollama has already finished survive a pause, a cancel, a
+    crash, or a restart, and the next attempt starts from them —
+    Ollama resumes finished layers server-side, so nothing is
+    re-downloaded. Returns the pull result, or a {"ok": False,
+    "paused"/"cancelled": True, ...} dict when the user stopped it.
+    Raises PullError on a real failure. Progress writes are throttled
+    (1 s / 1 MB) so a chatty pull stream does not hammer SQLite."""
+    import time
+
+    if model in _PULL_RUNNING:
+        raise PullError(f"a download of {model} is already running")
+    previous = get_download(db, model) or {}
+    floor = int(previous.get("bytes_completed") or 0)
+    progress: dict = {"status": "starting", "completed": floor,
+                      "total": int(previous.get("bytes_total") or 0)}
+    last_write = [0.0]
+    last_bytes = [floor]
+
+    def _persist(force: bool = False) -> None:
+        now = time.monotonic()
+        if (not force and now - last_write[0] < 1.0
+                and progress["completed"] - last_bytes[0] < 1024 * 1024):
+            return
+        last_write[0] = now
+        last_bytes[0] = progress["completed"]
+        record_download(db, model, "ollama", "downloading",
+                        bytes_completed=progress["completed"],
+                        bytes_total=progress["total"])
+
+    def _on_progress(p: dict) -> None:
+        # Ollama reports per-layer progress; never let a new attempt
+        # report fewer bytes than the persisted floor — the user must
+        # see the download move forward, never backwards.
+        progress.update(p)
+        progress["completed"] = max(progress["completed"], floor)
+        _persist()
+
+    def _control():
+        return _PULL_CONTROL.pop(model, None)
+
+    record_download(db, model, "ollama", "downloading",
+                    bytes_completed=floor,
+                    bytes_total=progress["total"])
+    # Lane H (spec 6): one toast for this download, mutated in place
+    # ("Downloading…" → "Downloaded") via the shared job_key — never
+    # a second toast for the same job. The start toast is 'working':
+    # it has no auto-dismiss timer until the job finishes.
+    try:
+        notify(db, "download", f"Downloading {model}…",
+               "The model is downloading — this takes a while.",
+               job_key=f"download:{model}", job_state="working")
+    except Exception:
+        pass
+    _PULL_RUNNING.add(model)
+    try:
+        result = pull_model(settings.ollama_url, model,
+                            on_progress=_on_progress, control=_control)
+    except PullPaused as e:
+        record_download(db, model, "ollama", "paused",
+                        bytes_completed=max(e.completed, floor),
+                        bytes_total=e.total)
+        audit.log_event(db, actor="user", kind="autopilot",
+                        action="download", target=model,
+                        detail=f"paused at {max(e.completed, floor)} bytes",
+                        status="paused")
+        try:
+            notify(db, "download", f"Download paused: {model}",
+                   f"Paused at {max(e.completed, floor)} of {e.total} bytes — "
+                   "resume it from Profile.",
+                   job_key=f"download:{model}", job_state="done")
+        except Exception:
+            pass
+        return {"ok": False, "paused": True, "model": model,
+                "bytes_completed": max(e.completed, floor),
+                "bytes_total": e.total}
+    except PullCancelled as e:
+        record_download(db, model, "ollama", "cancelled",
+                        bytes_completed=max(e.completed, floor),
+                        bytes_total=e.total)
+        audit.log_event(db, actor="user", kind="autopilot",
+                        action="download", target=model,
+                        detail=f"cancelled at {max(e.completed, floor)} bytes",
+                        status="cancelled")
+        try:
+            notify(db, "download", f"Download cancelled: {model}",
+                   "Finished layers stay in Ollama — a later download "
+                   "starts from them.",
+                   job_key=f"download:{model}", job_state="done")
+        except Exception:
+            pass
+        return {"ok": False, "cancelled": True, "model": model,
+                "bytes_completed": max(e.completed, floor),
+                "bytes_total": e.total}
+    except PullError:
+        # The job FAILED: never an error in a toast (spec 6) — the
+        # "Downloading…" toast is silently retracted instead, and
+        # the failure is visible where the download was started
+        # (Profile → Model downloads, status "failed") and in the
+        # audit log. The bytes Ollama already finished are kept, so
+        # a later attempt resumes from them.
+        record_download(db, model, "ollama", "failed",
+                        bytes_completed=max(progress["completed"], floor),
+                        bytes_total=progress["total"])
+        audit.log_event(db, actor="user", kind="autopilot",
+                        action="download", target=model,
+                        detail=f"failed at {max(progress['completed'], floor)} "
+                               "bytes",
+                        status="failed")
+        try:
+            from .notifications import retract_notification
+
+            retract_notification(db, f"download:{model}")
+        except Exception:
+            pass
+        raise
+    finally:
+        _PULL_RUNNING.discard(model)
+        _PULL_CONTROL.pop(model, None)
+    _persist(force=True)
+    record_download(db, model, "ollama", "completed",
+                    bytes_completed=result["bytes_completed"],
+                    bytes_total=result["bytes_total"])
+    audit.log_event(db, actor="user", kind="autopilot",
+                    action="download", target=model,
+                    detail=f"pulled in {result['seconds']}s, "
+                           f"{result['attempts']} attempt(s)", status="ok")
+    try:
+        notify(db, "download", f"{model} downloaded",
+               f"The model finished downloading in {result['seconds']}s "
+               "and is ready to use.",
+               os_eligible=True, long_task=True,
+               job_key=f"download:{model}", job_state="done")
+    except Exception:
+        pass
+    result["progress"] = progress
+    return result
+
+
+def _disk_error(model: str) -> str | None:
+    """Low-disk is a 409 (like before this change), not a 502 — the
+    user can free space and retry. Returns the error text, or None
+    when the disk fits."""
+    disk = detect_disk()
+    cand = CATALOG[model]
+    if disk["free_bytes"] < cand["size_bytes"] + DISK_HEADROOM_BYTES:
+        return (
+            f"not enough free disk for {model}: needs "
+            f"{round((cand['size_bytes'] + DISK_HEADROOM_BYTES) / GB, 1)} GB, "
+            f"has {disk['free_gb']} GB free")
+    return None
+
+
 @autopilot_router.post("/api/autopilot/download")
 def download_model_endpoint(body: DownloadRequest, request: Request):
     """Download a catalog model — ONLY with explicit user consent.
 
     The UI must show the size and the free disk (from /api/autopilot/status)
     before asking. The model must be one Autopilot recommends — no
-    arbitrary model names are pulled.
+    arbitrary model names are pulled. A paused or interrupted pull
+    resumes from the persisted progress (GET /api/models/downloads
+    shows the state; POST .../resume restarts it).
     """
     if not body.consent:
         return JSONResponse(
@@ -577,35 +783,97 @@ def download_model_endpoint(body: DownloadRequest, request: Request):
                       f"downloads: {', '.join(CATALOG)}"},
             status_code=400,
         )
-    settings = _settings(request)
-    disk = detect_disk()
-    cand = CATALOG[body.model]
-    if disk["free_bytes"] < cand["size_bytes"] + DISK_HEADROOM_BYTES:
-        return JSONResponse(
-            {"ok": False,
-             "error": f"not enough free disk for {body.model}: needs "
-                      f"{round((cand['size_bytes'] + DISK_HEADROOM_BYTES) / GB, 1)} GB, "
-                      f"has {disk['free_gb']} GB free"},
-            status_code=409,
-        )
-    progress: dict = {"status": "starting", "completed": 0, "total": 0}
-
-    def _on_progress(p: dict) -> None:
-        progress.update(p)
-
+    db = _db(request)
+    if (err := _disk_error(body.model)) is not None:
+        return JSONResponse({"ok": False, "error": err}, status_code=409)
     try:
-        result = pull_model(settings.ollama_url, body.model,
-                            on_progress=_on_progress)
+        result = _run_pull(db, _settings(request), body.model)
     except PullError as e:
-        audit.log_event(_db(request), actor="user", kind="autopilot",
+        audit.log_event(db, actor="user", kind="autopilot",
                         action="download", target=body.model,
                         detail=str(e)[:300], status="fail")
         return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
-    audit.log_event(_db(request), actor="user", kind="autopilot",
-                    action="download", target=body.model,
-                    detail=f"pulled in {result['seconds']}s, "
-                           f"{result['attempts']} attempt(s)", status="ok")
-    result["progress"] = progress
+    if not result.get("ok"):
+        # Paused or cancelled by the user — not an error, not a 502.
+        return result
+    return result
+
+
+@autopilot_router.post("/api/autopilot/download/{model}/pause")
+def pause_download_endpoint(model: str, request: Request):
+    """Pause a running pull. The stream stops within one progress
+    event; the persisted bytes are the resume point."""
+    if model not in CATALOG:
+        return JSONResponse(
+            {"ok": False, "error": f"unknown model {model!r}"},
+            status_code=400,
+        )
+    if model not in _PULL_RUNNING:
+        return JSONResponse(
+            {"ok": False, "error": f"no download of {model} is running"},
+            status_code=409,
+        )
+    _PULL_CONTROL[model] = "pause"
+    return {"ok": True, "model": model, "paused": True}
+
+
+@autopilot_router.post("/api/autopilot/download/{model}/cancel")
+def cancel_download_endpoint(model: str, request: Request):
+    """Cancel a running pull. Finished layers stay in Ollama, so a
+    later download resumes from them."""
+    if model not in CATALOG:
+        return JSONResponse(
+            {"ok": False, "error": f"unknown model {model!r}"},
+            status_code=400,
+        )
+    if model not in _PULL_RUNNING:
+        return JSONResponse(
+            {"ok": False, "error": f"no download of {model} is running"},
+            status_code=409,
+        )
+    _PULL_CONTROL[model] = "cancel"
+    return {"ok": True, "model": model, "cancelled": True}
+
+
+class ResumeRequest(BaseModel):
+    consent: bool = False
+
+
+@autopilot_router.post("/api/autopilot/download/{model}/resume")
+def resume_download_endpoint(model: str, body: ResumeRequest,
+                             request: Request):
+    """Resume a paused, cancelled, failed, or interrupted pull from
+    the persisted bytes. Needs the same explicit consent as a fresh
+    download. A model that is already downloaded reports so."""
+    if not body.consent:
+        return JSONResponse(
+            {"ok": False,
+             "error": "download needs your consent: confirm the model, "
+                      "its size, and the free disk first"},
+            status_code=400,
+        )
+    if model not in CATALOG:
+        return JSONResponse(
+            {"ok": False, "error": f"unknown model {model!r}"},
+            status_code=400,
+        )
+    db = _db(request)
+    row = get_download(db, model)
+    if row is not None and row.get("status") == "completed":
+        return {"ok": True, "model": model, "already": True,
+                "bytes_completed": row.get("bytes_completed"),
+                "bytes_total": row.get("bytes_total")}
+    if (err := _disk_error(model)) is not None:
+        return JSONResponse({"ok": False, "error": err}, status_code=409)
+    try:
+        result = _run_pull(db, _settings(request), model)
+    except PullError as e:
+        audit.log_event(db, actor="user", kind="autopilot",
+                        action="download", target=model,
+                        detail=str(e)[:300], status="fail")
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    if not result.get("ok"):
+        return result
     return result
 
 

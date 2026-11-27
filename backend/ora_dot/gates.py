@@ -190,6 +190,17 @@ def create_approval(db: Database, *, tool: str, args: dict, what: str,
     # contents — the approval record itself holds the exact action.
     audit.log_event(db, actor="gate", kind="approval", action="request",
                     target=tool, detail=f"kind={kind}", status="pending")
+    # Lane H (spec 6): an approval that waits is the one OS
+    # notification — a blocker, OS-eligible, deep-linked to its
+    # thread. It is cleared the moment the approval is decided.
+    try:
+        from .notifications import notify
+
+        notify(db, "approval", "Dot is waiting for your approval", what,
+               thread_id=conversation_id,
+               job_key=f"approval:{row['id']}")
+    except Exception:
+        pass
     return _public(row)
 
 
@@ -504,6 +515,16 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     audit.log_event(db, actor=actor, kind="approval", action="approve",
                     target=row["tool"], detail=f"kind={kind}",
                     status="ok" if result.get("ok") else "failed")
+    # Lane H: the approval is decided — its waiting notification goes.
+    # (The delete first-confirmation path returns before this point,
+    # so the notification correctly survives until the second
+    # confirmation.)
+    try:
+        from .notifications import mark_job_read
+
+        mark_job_read(db, f"approval:{approval_id}")
+    except Exception:
+        pass
     return {"ok": True, "approval": get_approval(db, approval_id),
             "result": result}
 
@@ -521,6 +542,13 @@ def reject(db: Database, approval_id: int, actor: str = "user") -> dict:
     audit.log_event(db, actor=actor, kind="approval", action="reject",
                     target=row["tool"], detail=f"kind={row['kind']}",
                     status="rejected")
+    # Lane H: the approval is decided — its waiting notification goes.
+    try:
+        from .notifications import mark_job_read
+
+        mark_job_read(db, f"approval:{approval_id}")
+    except Exception:
+        pass
     return {"ok": True, "approval": get_approval(db, approval_id)}
 
 

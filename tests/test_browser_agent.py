@@ -379,14 +379,16 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_11_has_vault_logins(tmp_path):
+def test_schema_version_12_has_vault_logins_and_notifications(tmp_path):
+    # v12 (lane H, Dot v2): notifications + model_downloads on top of
     # v11 (Vault pane, Lane A, PR #22): saved logins, ciphertext only.
     # Renumbered from the branch's v7 — P0 took v8, #17 took v9,
-    # #18 took v10. The table lives in _migrate_v11, not _SCHEMA.
+    # #18 took v10. The vault table lives in _migrate_v11, the
+    # notification/download tables in _migrate_v12, not _SCHEMA.
     db, settings = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 11
+    )["version"] == 12
     vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
     for col in ("site", "username", "password_enc",
                 "created_at", "updated_at"):
@@ -394,3 +396,7 @@ def test_schema_version_11_has_vault_logins(tmp_path):
     assert db.query_one(
         "SELECT name FROM sqlite_master WHERE type='index' AND "
         "name='idx_vault_site'") is not None
+    ncols = [r["name"] for r in db.query("PRAGMA table_info(notifications)")]
+    for col in ("thread_id", "os_eligible", "blocker", "job_key",
+                "job_state", "long_task"):
+        assert col in ncols
