@@ -314,6 +314,76 @@ export interface VoiceLastReply {
   conversation_id: string | null;
 }
 
+// Local voice engines (lane E, Nov 26 — v2 items 2.1 / 2.2 / 2.13 /
+// 9.3): probed on the PC by GET /api/voice/engines. `installed` is
+// false with a reason + hint when nothing is installed — local
+// voice is never claimed when it is not. Kokoro is BLOCKED by the
+// Nov 23 spike (onnxruntime crashes on its bit-perfect model).
+export interface VoiceEngines {
+  stt: {
+    engine: string;
+    installed: boolean;
+    model?: string;
+    device?: string | null;
+    reason?: string;
+    hint?: string;
+    local_only: boolean;
+  };
+  tts: {
+    engine: string;
+    installed: boolean;
+    binary?: boolean;
+    voices: Record<string, { voice_id: string; downloaded: boolean }>;
+    reason?: string;
+    hint?: string;
+    local_only: boolean;
+    kokoro: {
+      engine: string;
+      installed: boolean;
+      reason: string;
+      hint: string;
+    };
+  };
+  local_only: boolean;
+  voices_dir: string;
+}
+
+// Echo-guard measurement (lane E, 2.13): synthetic 5 min of Dot-only
+// audio at the calibrated echo gain, next to the spike's measured
+// baseline (8–37 false turns per 5 min with NLMS AEC — verified
+// real from spike_selfconv_161440.json). `synthetic: True` — the
+// live-room re-measurement on the PC is still owed.
+export interface VoiceEcho {
+  minutes: number;
+  frames: number;
+  frames_gated: number;
+  forwarded_while_speaking: number;
+  false_turns_measured: number | null;
+  guard_failed: boolean;
+  synthetic: boolean;
+  spike_baseline_false_turns_per_5min: Record<string, number>;
+  spike_baseline_raw_mic_1min: number;
+  verdict: string;
+}
+
+export interface VoiceTranscribe {
+  ok: boolean;
+  text?: string;
+  language?: string;
+  error?: string;
+  hint?: string;
+  retryable?: boolean;
+  partial_transcript?: string;
+}
+
+export interface VoiceSpeakError {
+  ok: false;
+  error: string;
+  hint: string;
+  retryable: boolean;
+  text_to_read: string;
+}
+
 export const ASR_LANGUAGES = [
   { value: "en-US", label: "English (US)" },
   { value: "en-IN", label: "English (India)" },
@@ -886,9 +956,12 @@ export const api = {
   // Voice pane: three separate settings (ASR language / reply
   // language / voice), the barge-in engine's measured status, and
   // Dot's latest reply for Read aloud. Read-aloud and push-to-talk
-  // themselves run on the browser's speech services — there is no
-  // backend speak/transcribe endpoint because no TTS/ASR engine
-  // runs on the PC yet.
+  // run on the browser's speech services, and — when the PC has
+  // them installed — on LOCAL engines (Piper TTS / faster-whisper
+  // STT, lane E): speakLocal / transcribeLocal below. The pane shows
+  // which is real on this PC via engines(); local voice is never
+  // claimed when no engine is installed. Live conversation is still
+  // Coming Soon (lane I).
   voice: {
     settings: () => req<{ settings: VoiceSettings }>("/api/voice/settings"),
     updateSettings: (patch: Partial<VoiceSettings>) =>
@@ -898,6 +971,39 @@ export const api = {
       ),
     bargeIn: () => req<VoiceBargeIn>("/api/voice/barge-in"),
     lastReply: () => req<VoiceLastReply>("/api/voice/last-reply"),
+    engines: () => req<VoiceEngines>("/api/voice/engines"),
+    echo: () => req<VoiceEcho>("/api/voice/echo"),
+    // Local TTS: returns a playable WAV blob URL on success, or the
+    // plain error + hint (+ the text to read) on failure — the pane
+    // shows the reply text + Retry instead of pretending it spoke.
+    speakLocal: async (
+      text: string,
+      replyLanguage: string,
+    ): Promise<{ ok: true; url: string } | VoiceSpeakError> => {
+      const r = await fetch("/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, reply_language: replyLanguage }),
+      });
+      const type = r.headers.get("content-type") ?? "";
+      if (type.startsWith("audio/")) {
+        const blob = await r.blob();
+        return { ok: true, url: URL.createObjectURL(blob) };
+      }
+      const body = (await r.json()) as VoiceSpeakError;
+      return { ...body, ok: false as const };
+    },
+    // Local STT: raw PCM16 mono 16 kHz (what the pane captures) to
+    // a transcript. Audio is transcribed in memory, never stored.
+    transcribeLocal: (pcm: Blob, language: string) =>
+      fetch(`/api/voice/transcribe?language=${encodeURIComponent(language)}`, {
+        method: "POST",
+        headers: { "Content-Type": "audio/x-pcm16" },
+        body: pcm,
+      }).then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status} on /api/voice/transcribe`);
+        return r.json() as Promise<VoiceTranscribe>;
+      }),
   },
   // Password Vault: saved logins, local only, masked only. Delete is
   // a live delete (v2 rule 4), so it carries both confirmations.

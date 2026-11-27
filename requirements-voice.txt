@@ -1,0 +1,14 @@
+# Optional — local voice engines for Dot (lane E, Nov 26, v2 items
+# 2.1 / 2.2 / 2.7 / 2.14 / 9.3).
+#
+# NOT installed by requirements.txt: these are PC-only (GPU/CPU
+# dependent) and lazily imported — importing ora_dot never pulls
+# them in. Install on the PC only:
+#   pip install -r requirements-voice.txt
+# Then download Piper voices + the whisper model per
+# docs/local-voice-setup.md. Audio never leaves the PC: faster-
+# whisper and Piper run local models; there is no network call in
+# the audio path.
+faster-whisper>=1.0
+piper-tts>=1.2
+sounddevice>=0.5
