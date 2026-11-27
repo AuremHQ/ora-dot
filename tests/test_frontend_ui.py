@@ -156,6 +156,40 @@ def test_voice_is_honestly_live():
     assert "Voice — see the Voice section" not in app
     assert "Voice — Coming Soon" not in app
 
+
+def test_voice_local_engines_honest():
+    """Lane E (Nov 26): local STT/TTS exist when installed, and the
+    pane says so — with the echo-guard measurement and the Kokoro
+    block stated plainly. Live conversation is STILL Coming Soon:
+    single turns only, never a live loop."""
+    voice = read_src("components/VoicePane.tsx")
+    client = read_src("api/client.ts")
+    # Local read-aloud + local PTT controls exist.
+    assert "Speak with local voice" in voice
+    assert "Hold to talk (local)" in voice
+    assert "Listening (local)… release to send" in voice
+    assert "Retry local voice" in voice
+    # The engines section reports what is actually installed.
+    assert "Local voice engines" in voice
+    assert "Kokoro: blocked" in voice
+    # Echo guard: measured, with the spike baseline next to it.
+    assert "Echo guard" in voice
+    assert "8–37" in voice
+    # Silero VAD (Part E G40): the second layer next to the echo guard.
+    assert "Voice activity (VAD)" in voice
+    assert "Silero VAD" in voice
+    # Local audio never leaves the PC and is never stored.
+    assert "never leaves" in voice
+    assert "never stored" in voice
+    # The API surface exists, and live conversation is still not
+    # claimed anywhere.
+    assert "/api/voice/engines" in client
+    assert "/api/voice/speak" in client
+    assert "/api/voice/transcribe" in client
+    assert "/api/voice/echo" in client
+    assert "Live conversation — Live" not in voice
+    assert "Live conversation — Coming Soon" in voice
+
 def test_chat_keeps_stop_and_plain_replies():
     """P1 behaviour must survive the rebuild: real stages, Stop.
     Replies are plain (Teji, 2026-11-26 22:09): NO metadata footer,

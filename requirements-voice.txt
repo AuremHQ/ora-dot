@@ -1,0 +1,21 @@
+# Optional — local voice engines for Dot (lane E, Nov 26, v2 items
+# 2.1 / 2.2 / 2.7 / 2.14 / 9.3; Part E G40/G41).
+#
+# NOT installed by requirements.txt: these are PC-only (GPU/CPU
+# dependent) and lazily imported — importing ora_dot never pulls
+# them in. Install on the PC only:
+#   pip install -r requirements-voice.txt
+# Then download Piper voices + the whisper model + the Silero VAD
+# model per docs/local-voice-setup.md. Audio never leaves the PC:
+# faster-whisper and Piper run local models; there is no network
+# call in the audio path.
+# G41: faster-whisper runs int8 (CPU and CUDA alike).
+faster-whisper>=1.0
+piper-tts>=1.2
+sounddevice>=0.5
+# G40: Silero VAD. sherpa-onnx first — the runtime the Nov 23 spike
+# proved on the PC (VadModel, silero_vad.onnx). onnxruntime is the
+# direct fallback path (same model file). The PC already has
+# onnxruntime 1.24.4 (for Kokoro); sherpa-onnx is the one to add.
+sherpa-onnx>=1.10
+onnxruntime>=1.17
