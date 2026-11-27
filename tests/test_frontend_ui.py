@@ -150,27 +150,40 @@ def test_voice_is_honestly_live():
     assert "Live conversation — Coming Soon" in voice
     assert "Live conversation — Live" not in voice
     assert "no ASR or TTS" in voice
-    # The chat box mic is still unwired — it points at the Voice
-    # section instead of pretending to listen.
-    assert 'title="Voice — see the Voice section"' in app
+    # The chat composer has NO mic button at all (preview match,
+    # Nov 26): no dead control, no "see the Voice section" pointer.
+    assert 'className="mic"' not in app
+    assert "Voice — see the Voice section" not in app
     assert "Voice — Coming Soon" not in app
 
-def test_chat_keeps_stop_and_export():
-    """P1 behaviour must survive the rebuild: real stages, Stop, Export."""
+def test_chat_keeps_stop_and_plain_replies():
+    """P1 behaviour must survive the rebuild: real stages, Stop.
+    Replies are plain (Teji, 2026-11-26 22:09): NO metadata footer,
+    NO export link anywhere in a reply. The composer has suggestion
+    chips + Clear, and the thread always scrolls to the newest."""
     app = read_src("App.tsx")
     assert "Stop" in app
-    assert "Export chat" in app
-    assert "Export this answer" in app
+    assert "Export chat" not in app
+    assert "Export this answer" not in app
+    assert "meta-strip" not in app
+    assert "AnswerMeta" not in app
     assert "stage_label" in app
+    assert "Check unpaid invoices" in app
+    assert "chat-clear" in app
+    assert "scrollHeight" in app
     # No fake percentage anywhere in the chat flow.
     assert "100%" not in all_src_text()
 
 
 def test_uncited_answers_are_marked():
-    """An answer that read nothing must be flagged, not look sourced."""
+    """An answer that read nothing must be flagged, not look sourced.
+    The "No sources" banner text itself is gone (Teji, 2026-11-26
+    22:09 — replies are plain); the uncited state is carried by the
+    .answer.uncited hook + the missing-evidence note."""
     app = read_src("App.tsx")
-    assert "No sources — documents mein nahi mila" in app
+    assert "No sources — documents mein nahi mila" not in app
     assert "uncited" in app
+    assert "Selected documents mein nahi mila" in app
     structured = read_src("components/StructuredAnswer.tsx")
     assert "sourcesFromActions" in structured
     assert "search_documents" in structured
@@ -196,7 +209,11 @@ def test_upload_and_links_present():
     assert "Add link" in docs
     assert "PLANNED — design preview." in docs
     app = read_src("App.tsx")
-    assert "Upload a document (.txt / .md)" in app
+    # The composer "+" button is gone (preview match) — upload is
+    # drag-and-drop onto the thread, plus the Documents pane.
+    assert "Upload a document (.txt / .md)" not in app
+    assert "uploadChatFile" in app
+    assert "onDrop" in app
 
 
 def test_compact_design_tokens():
@@ -206,12 +223,13 @@ def test_compact_design_tokens():
     tokens.css, wired in through main.tsx."""
     tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
     assert "#0b0d11" in tokens  # dark canvas
-    assert "#13161d" in tokens  # dark surface
-    assert "#181c25" in tokens  # dark card
+    assert "#10141b" in tokens  # dark surface (preview panel)
+    assert "#151a23" in tokens  # dark card (preview panel2)
     assert "#4f8cff" in tokens  # dark accent
     assert "#f8fafc" in tokens  # light canvas
     assert "#2563eb" in tokens  # light accent
     assert "#22c55e" in tokens  # ok
+    assert "#4ade80" in tokens  # LIVE green (preview)
     assert "#f59e0b" in tokens  # warn
     assert "#ef4444" in tokens  # danger
     assert "#38bdf8" in tokens  # running
@@ -220,15 +238,15 @@ def test_compact_design_tokens():
 
 def test_collapsible_sidebar_toggle():
     """Collapsible sidebar (Nov 25, rebased onto the compact UI):
-    the toggle lives in Sidebar.tsx, state in the useCompactSidebar
-    hook (224px sidebar <-> 60px rail, Ctrl+B, persisted in
-    localStorage), and the rail keeps the first-letter tiles plus the
-    Approvals pending-count badge. The toggle must not remove any
-    section or the badge — the badge stays visible on its tile when
-    collapsed."""
+    the toggle lives in the TOP BAR (preview match, Nov 26), state
+    in the useCompactSidebar hook (224px sidebar <-> 60px rail,
+    Ctrl+B, persisted in localStorage), and the rail keeps the
+    first-letter tiles plus the Approvals pending-count badge. The
+    toggle must not remove any section or the badge — the badge stays
+    visible on its tile when collapsed."""
     sidebar = read_src("components/Sidebar.tsx")
-    assert 'aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}' in sidebar
-    assert "onToggleCollapse" in sidebar
+    assert "onToggleCollapse" not in sidebar
+    assert "collapse-btn" not in sidebar
     assert "nav-icon" in sidebar
     # Every section still renders its label and its status tag; the
     # Approvals count badge is still rendered (not deleted).
@@ -245,6 +263,8 @@ def test_collapsible_sidebar_toggle():
     app = read_src("App.tsx")
     assert "useCompactSidebar" in app
     assert '" nav-rail"' in app
+    assert "sidebar-toggle" in app
+    assert 'aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}' in app
     tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
     assert "--sidebar-w: 224px" in tokens
     assert "--rail-w: 60px" in tokens
@@ -259,22 +279,24 @@ def test_mobile_sidebar_overlay():
     backdrop closes it. The collapsed desktop rail must not apply
     on small screens even if it was persisted — the drawer always
     renders expanded and its collapse toggle is hidden. The
-    Inspector must not cover the chat on first load at phone width
-    — it starts closed on small screens only."""
+    Inspector starts closed always (preview has no inspector column)
+    — it never covers the chat on first load at any width."""
     app = read_src("App.tsx")
     assert "menu-btn" in app
     assert 'aria-label="Open navigation"' in app
     assert "side-open" in app
     assert 'className="backdrop"' in app
-    # Inspector starts closed below the 768px mobile breakpoint.
-    assert "window.innerWidth >= 768" in app
+    # Inspector starts closed ALWAYS (preview has no inspector
+    # column) — opened from the top-bar Activity button.
+    assert "window.innerWidth >= 768" not in app
+    assert "useState<boolean>(false)" in app
     hook = read_src("hooks/useCompactSidebar.ts")
     assert "MOBILE_WIDTH = 768" in hook
     assert "mobile ? false :" in hook
     css = (SRC / "styles.css").read_text(encoding="utf-8")
     assert "@media (max-width: 767px)" in css
     assert ".app.side-open .side { transform: none; }" in css
-    assert ".collapse-btn { display: none; }" in css
+    assert ".sidebar-toggle { display: none; }" in css
     assert ".inspector {" in css
 
 
@@ -285,6 +307,55 @@ def test_package_json_untouched():
     assert pkg["devDependencies"]["vite"] == "^8.3.8"
     assert pkg["devDependencies"]["@vitejs/plugin-react"] == "^6.0.0"
     assert pkg["dependencies"]["react"] == "^18.3.1"
+
+
+def test_approval_history_hides_raw_selector():
+    """PR #35's no-raw-selector rule also covers History: the pane
+    renders the human line (displayApprovalWhat), never a.what raw."""
+    pane = read_src("components/ApprovalsPane.tsx")
+    assert "displayApprovalWhat" in pane
+    assert "<b>{a.what}</b>" not in pane
+    card = read_src("components/ApprovalCard.tsx")
+    assert "export function displayApprovalWhat" in card
+
+
+def test_preview_match_plain_paper():
+    """Preview-match pass (Nov 26): suggestion chips + Clear in the
+    composer, pill switches in Scheduled/Skills, green Approve +
+    filters in Approvals, plain-paper chat (no card/bubble around
+    messages), top-bar collapse toggle, word theme label."""
+    app = read_src("App.tsx")
+    assert "chat-suggestions" in app
+    assert "chat-chip" in app
+    assert "chat-welcome" in app
+    assert "sidebar-toggle" in app
+    assert '{theme === "dark" ? "Light" : "Dark"}' in app
+    assert "topbar-brand" not in app
+    assert "Scheduler:" not in app
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".chat-chip" in css
+    assert ".sched-switch" in css
+    assert ".sys-switch" in css
+    assert ".btn.approve" in css
+    assert ".appr-filter" in css
+    assert ".voice-record-btn" in css
+    # Plain paper: the user bubble + answer card backgrounds are gone.
+    assert "var(--user-bubble)" not in css
+    assert ".answer.uncited" not in css
+    tasks = read_src("components/ScheduledTasksPane.tsx")
+    assert "sched-switch" in tasks
+    assert 'className="switch"' not in tasks
+    skills = read_src("components/SkillsPane.tsx")
+    assert "sys-switch" in skills
+    # No Enable/Disable TEXT BUTTON anymore — the words survive only
+    # in the switch's title / aria-label, never as button content.
+    assert ">Disable<" not in skills
+    assert ">Enable<" not in skills
+    card = read_src("components/ApprovalCard.tsx")
+    assert "btn approve" in card
+    pane = read_src("components/ApprovalsPane.tsx")
+    assert "appr-filter" in pane
+    assert "Decided" in pane
 
 
 @pytest.mark.skipif(
