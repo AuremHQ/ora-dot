@@ -284,7 +284,27 @@ def test_local_mic_source_reports_missing_package_plainly():
         raise AssertionError("mic started on a VM with no mic")
 
 
-# --- detection + no-network proof (9.3) --------------------------------------
+# --- int8 (Part E G41) + VAD status (G40) -------------------------------
+
+def test_faster_whisper_is_int8_on_cpu_and_cuda():
+    """Part E G41 specifies int8 — on CPU and CUDA alike. The engine
+    is not installed on the VM, so this tests the constructor only
+    (no model load)."""
+    cpu = local_voice.FasterWhisperEngine(device="cpu")
+    assert cpu.compute_type == "int8"
+    assert cpu.describe["compute_type"] == "int8"
+    cuda = local_voice.FasterWhisperEngine(device="cuda")
+    assert cuda.compute_type == "int8"
+    assert cuda.describe["device"] == "cuda"
+
+
+def test_detect_engines_reports_vad_status(tmp_path):
+    status = local_voice.detect_engines(tmp_path)
+    assert "vad" in status
+    assert status["vad"]["engine"] == "silero"
+    # No model on the VM: Silero not installed, energy fallback named.
+    assert status["vad"]["installed"] is False
+    assert status["vad"]["fallback"] == "energy"
 
 def test_detect_engines_honest_on_vm_without_engines(tmp_path):
     status = local_voice.detect_engines(tmp_path)
@@ -359,6 +379,37 @@ def test_api_transcribe_with_fake_engine(tmp_path):
     r = client.post("/api/voice/transcribe?language=hi-IN", content=pcm,
                     headers={"Content-Type": "audio/x-pcm16"})
     assert r.json()["ok"] is True
+
+
+def test_api_transcribe_silence_refused_by_vad_gate(tmp_path):
+    """G40: 1 s of silence never reaches STT — the VAD gate refuses
+    it first. The counting fake proves STT was never called."""
+    calls = {"n": 0}
+
+    class CountingStt(FakeStt):
+        def transcribe(self, pcm, language):
+            calls["n"] += 1
+            return super().transcribe(pcm, language)
+
+    registry = local_voice.EngineRegistry(
+        tmp_path, stt=CountingStt(), tts=FakeTts())
+    local_voice._REGISTRIES[str(tmp_path)] = registry
+    client = _client(tmp_path)
+    silence = constant_frame(0.0) * 50  # 1 s of silence
+    r = client.post("/api/voice/transcribe", content=silence,
+                    headers={"Content-Type": "audio/x-pcm16"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False
+    assert "No speech detected" in body["error"]
+    assert body["retryable"] is True
+    assert calls["n"] == 0
+    # Loud audio still passes the gate to STT.
+    r = client.post("/api/voice/transcribe",
+                    content=constant_frame(0.3) * 50,
+                    headers={"Content-Type": "audio/x-pcm16"})
+    assert r.json()["ok"] is True
+    assert calls["n"] == 1
 
 
 def test_api_transcribe_missing_engine_fails_plainly(tmp_path):

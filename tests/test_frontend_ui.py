@@ -174,6 +174,9 @@ def test_voice_local_engines_honest():
     # Echo guard: measured, with the spike baseline next to it.
     assert "Echo guard" in voice
     assert "8–37" in voice
+    # Silero VAD (Part E G40): the second layer next to the echo guard.
+    assert "Voice activity (VAD)" in voice
+    assert "Silero VAD" in voice
     # Local audio never leaves the PC and is never stored.
     assert "never leaves" in voice
     assert "never stored" in voice

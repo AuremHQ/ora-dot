@@ -12,14 +12,18 @@ Engine picks — from the Nov 23 live-voice spike
 (``ora-dot-live-voice-spike-report.md``), measured on Teji's PC,
 not guessed:
 
-- STT: faster-whisper ``small`` first. The spike bench: whisper
-  small got 9/11 clips' content right vs Nemotron 3.5's 8/11, and
-  whisper always outputs Roman script + digits (Nemotron outputs
-  Devanagari even for English speech and numbers as words, and its
-  streaming mode drops one-word utterances entirely). whisper.cpp
-  is the fallback (same ``small`` model, ``ggml-small.bin`` already
-  on the PC). GPU: faster-whisper uses CUDA when ctranslate2 sees
-  it (RTX 5060 on the PC); CPU otherwise.
+- STT: faster-whisper ``small`` first, **compute_type int8** (Part E
+  G41 — int8 specified, on CPU and CUDA alike). The spike bench:
+  whisper small got 9/11 clips' content right vs Nemotron 3.5's
+  8/11, and whisper always outputs Roman script + digits (Nemotron
+  outputs Devanagari even for English speech and numbers as words,
+  and its streaming mode drops one-word utterances entirely).
+  whisper.cpp is the fallback (same ``small`` model,
+  ``ggml-small.bin`` already on the PC). GPU: faster-whisper uses
+  CUDA when ctranslate2 sees it (RTX 5060 on the PC); CPU otherwise.
+  Int8-vs-float16 accuracy on this workload is UNMEASURED (the spike
+  benched whisper.cpp, not faster-whisper compute types) — if int8
+  ever mishears, the compute type is one line to change.
 - TTS: Piper first. The spike's three TTS engines ALL failed on the
   PC (Magpie v2607 rejected by nemo-speech, Voxi deps missing,
   Kokoro's bit-perfect model crashes onnxruntime 1.24.4 natively) —
@@ -56,6 +60,17 @@ for barge-in. False turns while speaking are 0 by construction;
 of synthetic Dot-only audio at the calibrated echo gain. The
 live-room re-measurement is a PC test-plan item, not a VM claim.
 
+- **Silero VAD (Part E G40):** :mod:`ora_dot.silero_vad` — the same
+  stack the Nov 23 spike used (sherpa-onnx ``VadModel``,
+  ``silero_vad.onnx``, threshold 0.5, 512-sample windows), with a
+  direct-onnxruntime fallback and an energy fallback that is
+  honestly labelled, never called Silero. VAD is the second layer
+  next to the echo guard: the guard keeps Dot's own voice out of
+  STT, VAD keeps non-speech out (PTT endpointing + a transcribe
+  pre-check that refuses audio with no speech in it). The spike's
+  false-turn counts ARE VAD segments on this detector — see the
+  REPORT.md forensic note for what that does and does not prove.
+
 Push-to-talk engine side (2.7): :class:`PushToTalkSession` holds
 mic frames and ends the utterance on bounded silence (2.5 s —
 the spike ruled Smart Turn out and settled on VAD + bounded
@@ -85,6 +100,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from . import silero_vad
 from .voice import BargeInController, pcm16_rms
 from .voice_settings import ASR_LANGUAGES, REPLY_LANGUAGES
 
@@ -356,8 +372,13 @@ class FasterWhisperEngine:
                  compute_type: str | None = None) -> None:
         self.model_name = model
         self.device = device or _best_device()
-        self.compute_type = compute_type or (
-            "float16" if self.device == "cuda" else "int8")
+        # Part E G41: int8 specified, on CPU and CUDA alike.
+        # faster-whisper/ctranslate2 supports int8 on CUDA; it halves
+        # VRAM vs float16. Int8-vs-float16 accuracy on this workload
+        # is UNMEASURED (the spike benched whisper.cpp, not
+        # faster-whisper compute types) — if int8 ever mishears, this
+        # is the one line to change.
+        self.compute_type = compute_type or "int8"
         self._model = None
 
     @property
@@ -610,8 +631,8 @@ def detect_engines(data_dir: str | Path) -> dict:
                          "is downloaded yet.")
         tts["hint"] = ("pip install piper-tts, then download a voice "
                        "— see docs/local-voice-setup.md.")
-    return {"stt": stt, "tts": tts, "local_only": True,
-            "voices_dir": str(voices_dir)}
+    return {"stt": stt, "tts": tts, "vad": silero_vad.vad_status(data_dir),
+            "local_only": True, "voices_dir": str(voices_dir)}
 
 
 @dataclass
@@ -881,6 +902,12 @@ class PushToTalkSession:
     returns the audio for STT plus how the turn ended. Audio is
     NEVER stored — it goes straight to STT (voice recording is a
     different lane's work).
+
+    ``vad`` (Part E G40): a VAD object with ``is_speech(frame)``
+    (see :mod:`ora_dot.silero_vad`). When given, speech/silence is
+    the VAD's call, not the energy threshold's — a loud TV is not
+    speech to Silero. When None, the energy threshold decides
+    (back-compat; ``result()["vad"]`` says which was used).
     """
 
     silence_end_s: float = PTT_SILENCE_END_S
@@ -888,6 +915,7 @@ class PushToTalkSession:
     max_s: float = PTT_MAX_S
     frame_ms: int = 20
     min_rms: float = 0.005
+    vad: object | None = None
     frames: list[bytes] = field(default_factory=list, init=False)
     ended_by: str | None = field(default=None, init=False)
     _speech_frames: int = field(default=0, init=False, repr=False)
@@ -902,6 +930,22 @@ class PushToTalkSession:
     def speech_s(self) -> float:
         return self._speech_frames * self.frame_ms / 1000.0
 
+    @property
+    def vad_name(self) -> str:
+        if self.vad is None:
+            return "energy"
+        return getattr(self.vad, "engine", "unknown")
+
+    def _is_speech_frame(self, mic_frame: bytes) -> bool:
+        if self.vad is not None:
+            try:
+                return bool(self.vad.is_speech(mic_frame))
+            except Exception:
+                # A broken VAD must never kill the turn: fall back
+                # to the energy threshold for this frame.
+                return pcm16_rms(mic_frame) >= self.min_rms
+        return pcm16_rms(mic_frame) >= self.min_rms
+
     def feed(self, mic_frame: bytes) -> str | None:
         """Feed one frame. Returns ``"silence"`` / ``"timeout"``
         the moment the turn ends itself, else None. After the turn
@@ -909,7 +953,7 @@ class PushToTalkSession:
         if self.ended_by is not None:
             return self.ended_by
         self.frames.append(mic_frame)
-        if pcm16_rms(mic_frame) >= self.min_rms:
+        if self._is_speech_frame(mic_frame):
             self._speech_frames += 1
             self._silent_frames = 0
         else:
@@ -946,4 +990,5 @@ class PushToTalkSession:
             "duration_s": round(self.duration_s, 2),
             "speech_s": round(self.speech_s, 2),
             "ended_by": self.ended_by or "release",
+            "vad": self.vad_name,
         }

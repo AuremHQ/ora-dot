@@ -344,6 +344,23 @@ export interface VoiceEngines {
       hint: string;
     };
   };
+  // Silero VAD (Part E G40): the second layer next to the echo
+  // guard — keeps non-speech out of STT. `installed` is false with
+  // a reason + hint when the model is not there; the pane then says
+  // the energy fallback is in use, never "Silero".
+  vad: {
+    engine: string;
+    installed: boolean;
+    runtime: string;
+    model_downloaded: boolean;
+    model_path: string;
+    threshold: number;
+    window_samples: number;
+    reason?: string;
+    hint?: string;
+    fallback?: string;
+    local_only: boolean;
+  };
   local_only: boolean;
   voices_dir: string;
 }

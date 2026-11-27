@@ -42,23 +42,57 @@ pip install -r requirements-voice.txt
 #    (hi_IN-pratham-medium is CC BY-NC-SA 4.0.)
 #
 # 3. STT model — faster-whisper downloads `small` (~488 MB) on
-#    first use. No separate step; needs internet once, then offline.
+#    first use, **int8** (Part E G41 — int8 specified, CPU and CUDA
+#    alike). No separate step; needs internet once, then offline.
+#    Int8-vs-float16 accuracy on this workload is UNMEASURED (the
+#    spike benched whisper.cpp, not faster-whisper compute types).
 #
-# 4. Check the pane: Voice → "Local voice engines" must show
-#    STT installed (faster-whisper, cuda) and TTS installed (Piper
-#    + the downloaded voices). If it says "Not installed", the
-#    reason + fix are shown there — do not guess.
+# 4. Silero VAD model — G40. The model file is ALREADY on the PC in
+#    the spike dir: `C:\Users\tejis\live-voice-spike\silero_vad.onnx`
+#    (~2 MB). Copy it to `<data-dir>\models\silero_vad.onnx`.
+#    (Or download it from the Silero VAD releases,
+#    github.com/snakers4/silero-vad.) The VAD runs on sherpa-onnx
+#    first — the exact stack the Nov 23 spike used (VadModel,
+#    threshold 0.5, 512-sample windows) — with a direct-onnxruntime
+#    fallback. Without the model file, Dot falls back to an energy
+#    threshold and the pane says so; it never claims Silero then.
+#
+# 5. Check the pane: Voice → "Local voice engines" must show
+#    STT installed (faster-whisper int8, cuda) and TTS installed
+#    (Piper + the downloaded voices) and VAD installed (Silero,
+#    sherpa-onnx). If any says "Not installed", the reason + fix
+#    are shown there — do not guess.
 ```
 
 ## Echo-cancel (2.13) — what was verified, what was not
 
-- **The v2 list's "8–37 false turns" is REAL.** Re-read on the VM
-  Nov 26 from `spike_selfconv_161440.json`: Dot's own speech
-  triggered **8 / 37 / 28 false turns per 5 min** (NLMS AEC, gains
-  0.3 / 0.6 / 1.0) and **8 false turns in 1 min** on the raw mic.
-  The parent's "0 false alarms in 60 s" is a different measurement
-  (the 20 s Dot-only AEC probe: 0/468 raw-mic VAD windows) — short
-  bursts are gated by the mic array, continuous Dot speech is not.
+- **The v2 list's "8–37 false turns" EXISTS in real test data — with
+  limits.** Source, verified forensically on the VM Nov 26:
+  `spike_selfconv_161440.json` (in `~/workspace/tmp/ora-dot-spike/pc/`,
+  mtime 2026-11-23 16:14 EST — the exact run time in the spike report
+  §6). It was written by `spike_interrupt.py --mode selfconv`, whose
+  counting code was re-read: Dot's answer loops through the speakers
+  while Silero VAD segments on the mic are counted as false turns
+  (5-min windows, NLMS AEC gains 0.3 / 0.6 / 1.0 → **8 / 37 / 28**;
+  raw mic **8 in 1 min**). The spike report §6 and the V1 interrupt
+  report Phase B ("the spike baseline (8–37 false turns / 5 min)")
+  both cite the same numbers. **Limits, stated plainly:** a single
+  unrepeated run; no raw audio/VAD trace on the VM, so the counts
+  themselves cannot be re-derived here — only the file's provenance,
+  the counting code, and the cross-citations were verified. The
+  "0 false alarms in 60 s" and "5 contaminated" numbers do NOT
+  contradict it — they are different measurements (see below).
+- **"0 false alarms in 60 s"** = V1 report Phase A: the sherpa-onnx
+  KEYWORD spotter on recorded files, 60 s Dot-only audio, threshold
+  0.10 — a keyword detector, not open-mic VAD turns. (A fourth
+  measurement, the 20 s AEC probe: 0/468 raw-mic VAD windows —
+  short bursts are gated by the mic array, continuous Dot speech
+  is not.)
+- **"5 contaminated"** = V1 report Phase B control: 1 min, gates off,
+  5 false turns — but TWO Dot voices were playing at once. The V1
+  report itself says do not quote "5" as a clean number, and that it
+  "directionally confirms the spike baseline (8–37 false turns /
+  5 min)".
 - **No software AEC ships.** The spike proved NLMS AEC makes live
   echo LOUDER (−4 to −10 dB) and AEC3 has no Windows wheel.
   `EchoGuard` gates the mic by playback state instead: while Dot
@@ -74,7 +108,8 @@ pip install -r requirements-voice.txt
 ## PC test plan (after install)
 
 1. **Engines:** Voice pane shows STT `faster-whisper / small / cuda`
-   and TTS `Piper` with `en` + `hi` voices downloaded.
+   and TTS `Piper` with `en` + `hi` voices downloaded, and VAD
+   `Silero (sherpa-onnx)`.
 2. **Read aloud (local):** ask Dot something, "Speak with local
    voice" → Hindi/English reply spoken; audio plays from the PC.
    Kill the network (or unplug) and repeat — it must still work.
@@ -93,6 +128,15 @@ pip install -r requirements-voice.txt
 7. **No-network proof:** with a packet capture or firewall log
    running, do steps 2–3 — no audio upload must appear. (The code
    has no network import in the audio path; this is the live check.)
+8. **VAD (G40):** hold "Hold to talk (local)" in SILENCE for 3 s and
+   release → "No speech detected", no STT call, no fake turn. Then
+   speak a question → transcript as normal. Play TV audio near the
+   mic while holding → the turn should end on silence without
+   sending TV chatter as a question (VAD, not energy, decides).
+9. **Int8 (G41):** ask a question with a number and a name in it
+   ("Bluepeak costs 52,500") and check the transcript digits — int8
+   accuracy on this workload is unmeasured, so any mishearing is
+   filed with the exact audio + transcript, not tuned quietly.
 
 ## Open decisions for Teji
 
@@ -101,6 +145,7 @@ pip install -r requirements-voice.txt
   Piper-only?
 - **Punjabi TTS voice:** none exists in Piper. Accept English/Hindi
   read-aloud for Punjabi replies, or fund/find a pa-IN voice?
-- **Whisper model size:** `small` (~488 MB, spike winner). A `tiny`
-  model would be faster on CPU but was not benched — switch only
-  after a bench, not on a hunch.
+- **Whisper model size:** `small` (~488 MB, spike winner), compute
+  type **int8** (G41, specified). A `tiny` model would be faster on
+  CPU but was not benched — switch only after a bench, not on a
+  hunch. Int8-vs-float16 accuracy is unmeasured — see test step 9.

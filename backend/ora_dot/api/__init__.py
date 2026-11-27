@@ -1589,6 +1589,23 @@ async def transcribe_voice(request: Request):
                 retryable=True)
         else:
             pcm = body
+        # G40: VAD pre-check — audio with no speech in it never
+        # reaches the STT engine (silence / room noise is not a
+        # turn). Only for clips >= 1 s: short clips always go to
+        # STT, so a quiet first word is never rejected by the gate.
+        # On machines without the Silero model this gate is the
+        # energy fallback — it may reject very quiet speech, which
+        # is one more reason to install the model.
+        if len(pcm) >= 32000:
+            vad = local_voice.silero_vad.get_vad(settings.data_dir)
+            found = vad.classify(pcm)
+            if not found.has_speech:
+                raise local_voice.VoiceError(
+                    "No speech detected in this audio",
+                    hint="Hold the button while you speak the whole "
+                         "question, then release — and check the mic "
+                         "is not muted.",
+                    retryable=True)
         whisper_lang = local_voice.resolve_stt_language(
             asr_language, stored["reply_language"])
         registry = local_voice.get_registry(settings.data_dir)

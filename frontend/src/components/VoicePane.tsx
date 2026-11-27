@@ -629,6 +629,12 @@ export default function VoicePane() {
             spike). Piper is the working local voice until Teji approves
             the onnxruntime repair.
           </p>
+          <p className="hint">
+            Voice activity (VAD):{" "}
+            {engines.vad.installed
+              ? `Silero VAD — model downloaded, ${engines.vad.runtime} runtime, threshold ${engines.vad.threshold}. Keeps non-speech out of STT; the echo guard keeps Dot’s own voice out.`
+              : `Not installed — ${engines.vad.reason ?? ""} ${engines.vad.hint ?? ""} Until then the energy fallback decides speech vs silence.`}
+          </p>
           {echo && (
             <p className="hint">
               Echo guard: {echo.false_turns_measured ?? "?"} false turns
