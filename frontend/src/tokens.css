@@ -10,10 +10,12 @@
 
 :root {
   color-scheme: dark;
-  /* Canvas / surface / card (60 / 30 / 10 split). */
+  /* Canvas / surface / card (60 / 30 / 10 split). Preview-matched
+   * Nov 2026: panels one shade darker (#10141b / #151a23), like the
+   * new-screen preview's --panel / --panel2. */
   --canvas: #0b0d11;
-  --surface: #13161d;
-  --card: #181c25;
+  --surface: #10141b;
+  --card: #151a23;
   --side-bg: #0d1015;
   --side-text: #c9d0da;
   --side-active: #1f2632;
@@ -26,9 +28,9 @@
   --accent: #4f8cff;
   --accent-soft: #16233d;
   --on-accent: #ffffff;
-  /* LIVE pill (sidebar) — the real colours, not the preview's. */
+  /* LIVE pill (sidebar) — preview green #4ADE80 (was paler #bbf7d0). */
   --live-bg: #14532d;
-  --live-text: #bbf7d0;
+  --live-text: #4ade80;
   /* Semantic. */
   --ok: #22c55e;
   --warn: #f59e0b;
