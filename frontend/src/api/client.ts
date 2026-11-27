@@ -17,6 +17,27 @@ export interface ChatMessage {
   citations?: Citation[];
   citations_invalid?: string[];
   missing_evidence?: boolean;
+  // Truthfulness fix (Nov 2026): the Browser Agent offer this reply
+  // carries (chat -> pane handoff), and the browser-agent run id a
+  // confirmed handoff started. Set by App from the run result.
+  browser_agent_offer?: { task: string } | null;
+  browser_agent_run_id?: number | null;
+}
+
+// One stored conversation (house rule 3 — older chats never vanish):
+// newest activity first, with its message count.
+export interface ConversationListItem {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface ConversationDetail {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
 }
 
 // One tool call the run actually made: its name, its arguments, and
@@ -47,6 +68,9 @@ export interface ChatRun {
   stage_label: string;
   created_at: string;
   stage_at: Record<string, string>;
+  // House rule 4 (fast replies): text streamed so far in this turn.
+  // Empty until the first chunk arrives; the UI shows it live.
+  partial_reply: string;
   result: {
     reply: string | null;
     conversation_id: string;
@@ -57,6 +81,12 @@ export interface ChatRun {
     citations: Citation[];
     citations_invalid: string[];
     missing_evidence: boolean;
+    browser_agent_offer?: { task: string } | null;
+    browser_agent_run_id?: number | null;
+    browser_agent_task?: string | null;
+    claims_rewritten?: number;
+    claims_reframed?: number;
+    repeated_previous?: boolean;
   } | null;
   error: string | null;
   actions_count: number;
@@ -516,6 +546,17 @@ export const api = {
   chatRun: (run_id: string) => req<ChatRun>(`/api/chat/runs/${run_id}`),
   chatStop: (run_id: string) =>
     req<StopResult>(`/api/chat/runs/${run_id}/stop`, { method: "POST" }),
+  // House rule 3 (older chats never vanish): list every stored
+  // conversation and reopen one — the chat window restores the last
+  // one on load instead of starting blank.
+  conversations: {
+    list: () =>
+      req<{ conversations: ConversationListItem[] }>("/api/conversations"),
+    get: (id: string) =>
+      req<ConversationDetail>(
+        `/api/conversations/${encodeURIComponent(id)}`,
+      ),
+  },
   // P2 citations: verified citations saved for one run (survives a
   // restart), and one passage ID resolved to its real excerpt.
   citations: {

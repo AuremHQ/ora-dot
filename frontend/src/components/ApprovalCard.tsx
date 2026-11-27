@@ -35,6 +35,8 @@ export default function ApprovalCard({
   onApprove,
   onReject,
   onUndo,
+  browserAgentRunId,
+  onSaveSecret,
 }: {
   approval: Approval;
   // P0: the caller gets the credential checkbox value — true only
@@ -43,10 +45,29 @@ export default function ApprovalCard({
   onApprove: (credentialAuthorized: boolean) => void;
   onReject: () => void;
   onUndo: () => void;
+  // House rule 2 (cards in chat): when the card belongs to a
+  // browser-agent run, a password box is offered ON this card, in
+  // the chat window itself. The value goes to the existing run-only
+  // secret endpoint (memory only, never stored, never logged).
+  // Both props are optional: panes without a run show no box.
+  browserAgentRunId?: number | null;
+  onSaveSecret?: (
+    runId: number,
+    name: string,
+    value: string,
+  ) => Promise<string>;
 }) {
   // P0: credential authorisation lives on the card, not in the
   // model: unchecked by default, shown only for a browser_fill.
   const [allowCreds, setAllowCreds] = useState(false);
+  const [secretValue, setSecretValue] = useState("");
+  const [secretNote, setSecretNote] = useState("");
+  const isCredentialStep =
+    approval.tool === "browser_fill" &&
+    typeof approval.args?.allow_credentials === "boolean" &&
+    approval.args.allow_credentials;
+  const showSecretBox =
+    isCredentialStep && browserAgentRunId != null && !!onSaveSecret;
   const isBrowserTool =
     approval.tool === "browser_click" ||
     approval.tool === "browser_fill" ||
@@ -209,6 +230,41 @@ export default function ApprovalCard({
           Unchecked: the fill runs without credentials and a login
           field will be refused.
         </label>
+      )}
+      {showSecretBox && (
+        <div style={{ marginTop: 8 }}>
+          <p className="note">
+            This step fills a password. Type it here — it is kept in
+            memory for this run only, never stored, never logged. Send
+            it, then approve the card above.
+          </p>
+          <div className="actions" style={{ gap: 8 }}>
+            <input
+              type="password"
+              value={secretValue}
+              onChange={(e) => setSecretValue(e.target.value)}
+              placeholder="Password for this step"
+              aria-label="Password for this step"
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={!secretValue}
+              onClick={async () => {
+                const note = await onSaveSecret!(
+                  browserAgentRunId!,
+                  "password",
+                  secretValue,
+                );
+                setSecretNote(note);
+                setSecretValue("");
+              }}
+            >
+              Save for this run only
+            </button>
+          </div>
+          {secretNote && <p className="note">{secretNote}</p>}
+        </div>
       )}
       <div className="actions">
         <button
