@@ -5,6 +5,12 @@ export interface ChatMessage {
   role: string;
   content: string;
   skill?: string;
+  // The chat run id that produced this assistant message (client-side
+  // only, set by App when the run finishes). In-thread approval cards
+  // attach to their triggering turn through it; messages restored
+  // from the server have no run id, so their approvals fall back to
+  // the end of the thread / the dock.
+  run_id?: string;
   // Client-side time the assistant reply arrived (for the answer
   // meta strip). Set by App when the run finishes; never from the
   // server.
@@ -185,6 +191,9 @@ export interface ChatRun {
     citations: Citation[];
     citations_invalid: string[];
     missing_evidence: boolean;
+    // Approvals this run opened (with their diffs) — the in-thread
+    // cards render from these at once, without waiting for the poll.
+    pending_approvals?: Approval[];
     browser_agent_offer?: { task: string } | null;
     browser_agent_run_id?: number | null;
     browser_agent_task?: string | null;
@@ -521,10 +530,23 @@ export const REPLY_UTTERANCE_LANG: Record<string, string> = {
 // Dot v2 — one approval record (the exact action card). Field names
 // match gates._public on the server. `remaining` is client-side only:
 // seconds left in the 60-second Undo window, counted down in App.
+// `diff` is the unified diff for a file write (spec 19) — null when
+// it cannot be computed. `grantable` + `grant_scope` say whether the
+// card may offer "don't ask this kind again" and what exact target
+// that grant would cover. `deny_reason` is client-side only: the
+// reason the user typed when denying, shown on the collapsed card.
 export interface ApprovalFile {
   path: string;
   size_bytes: number;
   exists: boolean;
+}
+
+export interface ApprovalDiff {
+  text: string;
+  added: number;
+  removed: number;
+  truncated: boolean;
+  total_lines: number;
 }
 
 export interface Approval {
@@ -547,10 +569,15 @@ export interface Approval {
   confirmations_required: number;
   source: string;
   run_id: string | null;
+  conversation_id: string | null;
   undo_until: string | null;
   undoable: boolean;
   created_at: string;
   remaining?: number;
+  diff?: ApprovalDiff | null;
+  grantable?: boolean;
+  grant_scope?: string | null;
+  deny_reason?: string;
 }
 
 export interface ApprovalResult {
@@ -559,6 +586,17 @@ export interface ApprovalResult {
   result?: unknown;
   error?: string;
   note?: string;
+  grant_created?: boolean;
+}
+
+// One standing "don't ask this kind again" grant: an exact tool +
+// exact target that runs without a card until revoked (Approvals
+// pane). Never a delete, shell, browser/GUI, or credential step.
+export interface StandingGrant {
+  tool: string;
+  target: string;
+  label: string;
+  created_at: string;
 }
 
 // Dot v2 — one scheduled task (rule 5: creating it IS the one-time
@@ -1092,22 +1130,48 @@ export const api = {
       ),
     get: (id: number) =>
       req<{ approval: Approval }>(`/api/approvals/${id}`),
-    approve: (id: number, credentialAuthorized = false) =>
+    approve: (id: number, credentialAuthorized = false, dontAskAgain = false) =>
       req<ApprovalResult>(`/api/approvals/${id}/approve`, {
         method: "POST",
         // P0: the user's explicit credential checkbox. Only ever
         // true when the user ticked it on the card — never from the
         // model. Defaults to false (no body field sent as true).
+        // dont_ask_again is the user's explicit "Approve + don't ask
+        // this kind again" — a standing grant for this exact tool +
+        // target, only when the execution succeeds and the tool is
+        // grantable (never deletes, shell, browser/GUI, credentials).
         body: JSON.stringify({
           credential_authorized: credentialAuthorized,
+          dont_ask_again: dontAskAgain,
         }),
       }),
-    reject: (id: number) =>
+    reject: (id: number, reason?: string) =>
       req<ApprovalResult>(`/api/approvals/${id}/reject`, {
         method: "POST",
+        // Deny with reason (spec 1): the user's own words, optional.
+        // Stored in the audit log; shown on the collapsed card.
+        body: JSON.stringify({ reason: reason ?? null }),
       }),
     undo: (id: number) =>
       req<ApprovalResult>(`/api/approvals/${id}/undo`, { method: "POST" }),
+    grants: () => req<{ grants: StandingGrant[] }>("/api/approvals/grants"),
+    revokeGrant: (tool: string, target: string) =>
+      req<{ ok: boolean; error?: string }>(
+        `/api/approvals/grants?tool=${encodeURIComponent(tool)}&target=${encodeURIComponent(target)}`,
+        { method: "DELETE" },
+      ),
+  },
+  // File cards (spec 5b): one download endpoint for every file Dot
+  // produces — Drop Inbox exports, browser downloads, media outputs.
+  // downloadUrl is a plain link (the desktop cookie authenticates
+  // it); info returns name + size for a card that only knows a path.
+  files: {
+    downloadUrl: (path: string) =>
+      `/api/files/download?path=${encodeURIComponent(path)}`,
+    info: (path: string) =>
+      req<{ name: string; path: string; size_bytes: number; exists: boolean }>(
+        `/api/files/info?path=${encodeURIComponent(path)}`,
+      ),
   },
   // Dot v2 scheduled tasks (rule 5): creating a task IS the one-time
   // approval — the full definition is shown first, then it runs

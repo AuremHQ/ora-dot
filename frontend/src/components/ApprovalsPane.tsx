@@ -1,11 +1,16 @@
-import { useState } from "react";
-import { formatBytes, type Approval } from "../api/client";
+import { useEffect, useState } from "react";
+import { api, formatBytes, type Approval, type StandingGrant } from "../api/client";
 import ApprovalCard, { displayApprovalWhat } from "./ApprovalCard";
 
 /** Approvals — LIVE (Dot v2). The list comes from the server
  * (GET /api/approvals): pending cards first, then history. A delete
  * card shows its exact files and needs two confirmations; an approved
- * change shows its 60-second Undo countdown. Nothing here is a demo. */
+ * change shows its 60-second Undo countdown. Nothing here is a demo.
+ *
+ * Standing grants ("don't ask this kind again", spec 1) are listed
+ * below with a Revoke button each: a grant covers one exact tool +
+ * target, never deletes, and revoking it makes that action ask for
+ * approval again. */
 export default function ApprovalsPane({
   approvals,
   loading,
@@ -16,10 +21,38 @@ export default function ApprovalsPane({
   approvals: Approval[];
   loading: boolean;
   // P0: the credential checkbox value rides with the approval.
-  onApprove: (id: number, credentialAuthorized: boolean) => void;
-  onReject: (id: number) => void;
+  onApprove: (
+    id: number,
+    credentialAuthorized: boolean,
+    dontAskAgain?: boolean,
+  ) => void;
+  onReject: (id: number, reason?: string) => void;
   onUndo: (id: number) => void;
 }) {
+  const [grants, setGrants] = useState<StandingGrant[]>([]);
+  const [grantsError, setGrantsError] = useState("");
+  useEffect(() => {
+    api.approvals
+      .grants()
+      .then((r) => setGrants(r.grants))
+      .catch(() => setGrantsError("Could not load standing grants."));
+  }, []);
+  async function revokeGrant(grant: StandingGrant) {
+    try {
+      const r = await api.approvals.revokeGrant(grant.tool, grant.target);
+      if (!r.ok) {
+        setGrantsError(r.error || "Could not revoke the grant.");
+        return;
+      }
+      setGrants((prev) =>
+        prev.filter(
+          (g) => !(g.tool === grant.tool && g.target === grant.target),
+        ),
+      );
+    } catch (e) {
+      setGrantsError(String(e));
+    }
+  }
   const [filter, setFilter] = useState<"all" | "pending" | "decided">("all");
   const waiting = approvals.filter(
     (a) => a.status === "pending" || a.status === "awaiting_second",
@@ -68,13 +101,43 @@ export default function ApprovalsPane({
           <ApprovalCard
             key={a.id}
             approval={a}
-            onApprove={(credentialAuthorized) =>
-              onApprove(a.id, credentialAuthorized)
+            onApprove={(credentialAuthorized, dontAskAgain) =>
+              onApprove(a.id, credentialAuthorized, dontAskAgain)
             }
-            onReject={() => onReject(a.id)}
+            onReject={(reason) => onReject(a.id, reason)}
             onUndo={() => onUndo(a.id)}
           />
         ))}
+      <h3 style={{ marginTop: 20, marginBottom: 8, fontSize: 15 }}>
+        Don&apos;t ask again
+      </h3>
+      {grantsError && <p className="error">{grantsError}</p>}
+      {grants.length === 0 ? (
+        <p className="hint">
+          No standing grants — Dot asks before every change. A grant is
+          created only when you tap &ldquo;Approve + don&apos;t ask this
+          kind again&rdquo; on a card, and it covers one exact file,
+          document, or note — never deletes.
+        </p>
+      ) : (
+        grants.map((g) => (
+          <div key={`${g.tool}:${g.target}`} className="card">
+            <b>{g.label}</b>
+            <small>
+              {g.tool} · {g.target}
+            </small>
+            <div className="actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => revokeGrant(g)}
+              >
+                Revoke — ask again
+              </button>
+            </div>
+          </div>
+        ))
+      )}
       {showHistory && (
         <>
           <h3 style={{ marginTop: 20, marginBottom: 8, fontSize: 15 }}>History</h3>

@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import audit
+from . import audit, diffs
 from .database import Database
 
 UNDO_WINDOW_SECONDS = 60
@@ -131,7 +131,202 @@ def _col(row, name: str, default=None):
     return default if value is None else value
 
 
-def _public(row) -> dict:
+# --- "don't ask this kind again" (spec 1) ----------------------------------
+# A standing grant lets one exact change run without a card next
+# time — the user tapped "Approve + don't ask this kind again" on
+# its card. Scope is deliberately NARROW: one tool + one exact
+# target (one file path, one document, one note). Deletes, shell,
+# browser/GUI actions, and credential steps can NEVER earn a grant:
+# the permission model (delete = confirm twice, deny always wins)
+# outranks convenience. Media jobs are one-off creations with no
+# stable target, so they are not grantable either.
+#
+# Grants live in the preferences table (no migration — the table
+# already exists): key ``standing_approval_grants``, JSON list of
+# {"tool", "target", "label", "created_at"}. The label is stored at
+# creation so the Approvals pane can list grants without recomputing
+# paths. Revocation is a delete of that entry.
+GRANTABLE_TOOLS = {"write_file", "save_document", "save_note"}
+_GRANTS_KEY = "standing_approval_grants"
+
+
+def standing_grant_target(tool: str, args: dict, settings) -> str | None:
+    """The exact target a grant would cover, or None if ungrantable."""
+    if tool not in GRANTABLE_TOOLS or settings is None:
+        return None
+    if tool == "write_file":
+        try:
+            path = Path(str(args.get("path", "")))
+            if not path.is_absolute():
+                path = Path(settings.workdir) / path
+            return str(path.resolve())
+        except (OSError, ValueError):
+            return None
+    if tool == "save_document":
+        doc_id = args.get("id")
+        if doc_id is None:
+            return None
+        try:
+            return f"document:{int(doc_id)}"
+        except (TypeError, ValueError):
+            return None
+    if tool == "save_note":
+        note_id = args.get("id")
+        if note_id is None:
+            return None
+        try:
+            return f"note:{int(note_id)}"
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def standing_grant_scope(tool: str, args: dict, settings) -> str | None:
+    """Human words for the grant's scope, for the card's note."""
+    target = standing_grant_target(tool, args, settings)
+    if target is None:
+        return None
+    if tool == "write_file":
+        return f"edits to {Path(target).name}"
+    if tool == "save_document":
+        title = str(args.get("title", "")).strip()
+        return f"saves to document {title!r}" if title else f"saves to {target}"
+    if tool == "save_note":
+        title = str(args.get("title", "")).strip()
+        return f"saves to note {title!r}" if title else f"saves to {target}"
+    return target
+
+
+def _read_grants(db: Database) -> list:
+    row = db.query_one(
+        "SELECT value FROM preferences WHERE key = ?", (_GRANTS_KEY,))
+    if row is None:
+        return []
+    try:
+        grants = json.loads(row["value"])
+    except (TypeError, ValueError):
+        return []
+    return grants if isinstance(grants, list) else []
+
+
+def _write_grants(db: Database, grants: list) -> None:
+    db.execute(
+        "INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+        "updated_at = excluded.updated_at",
+        (_GRANTS_KEY, json.dumps(grants, default=str), _iso(_now())),
+    )
+
+
+def has_standing_grant(db: Database, tool: str, args: dict,
+                       settings) -> bool:
+    """True only when a stored grant covers this exact tool + target."""
+    target = standing_grant_target(tool, args, settings)
+    if target is None:
+        return False
+    return any(g.get("tool") == tool and g.get("target") == target
+               for g in _read_grants(db) if isinstance(g, dict))
+
+
+def add_standing_grant(db: Database, tool: str, args: dict,
+                       settings) -> bool:
+    """Store a grant for this exact tool + target. False if ungrantable."""
+    target = standing_grant_target(tool, args, settings)
+    if target is None:
+        return False
+    grants = _read_grants(db)
+    if any(g.get("tool") == tool and g.get("target") == target
+           for g in grants if isinstance(g, dict)):
+        return True
+    grants.append({
+        "tool": tool,
+        "target": target,
+        "label": standing_grant_scope(tool, args, settings) or target,
+        "created_at": _iso(_now()),
+    })
+    _write_grants(db, grants)
+    return True
+
+
+def list_standing_grants(db: Database) -> list:
+    return [g for g in _read_grants(db) if isinstance(g, dict)]
+
+
+def revoke_standing_grant(db: Database, tool: str, target: str) -> bool:
+    grants = _read_grants(db)
+    kept = [g for g in grants
+            if not (isinstance(g, dict) and g.get("tool") == tool
+                    and g.get("target") == target)]
+    if len(kept) == len(grants):
+        return False
+    _write_grants(db, kept)
+    return True
+
+
+def _approval_diff(row, settings) -> dict | None:
+    """The unified diff for a file-write approval (spec 19).
+
+    Old text comes from the pre-execution snapshot when there is one
+    (executed / undone / expired — frozen at approve time, so the
+    receipt diff never changes even if the file moves on). While the
+    approval is still pending there is no snapshot yet, so the diff
+    is against what is on disk right now (``settings`` needed to
+    resolve a relative path the same way _snapshot_before does). A
+    file that does not exist yet diffs against empty. Returns None
+    when the old text cannot be read (binary / unreadable file, or
+    no settings) — the card says so honestly instead of inventing a
+    diff. Document / note saves only get a diff once the snapshot
+    exists; while pending the card shows the new content's shape,
+    not a diff it cannot compute.
+    """
+    tool = row["tool"]
+    try:
+        args = json.loads(row["args_json"] or "{}")
+    except (TypeError, ValueError):
+        return None
+    old = None
+    have_old = False
+    try:
+        snapshot = json.loads(_col(row, "undo_data_json") or "null")
+    except (TypeError, ValueError):
+        snapshot = None
+    if isinstance(snapshot, dict):
+        if snapshot.get("kind") == "file":
+            old = snapshot.get("content")
+            have_old = True
+        elif snapshot.get("kind") == "document":
+            old = snapshot.get("content")
+            have_old = True
+        elif snapshot.get("kind") == "note":
+            old = snapshot.get("body")
+            have_old = True
+    if tool == "write_file":
+        new = str(args.get("content", ""))
+        path = str(args.get("path", ""))
+        if not have_old:
+            if settings is None:
+                return None
+            try:
+                p = Path(path)
+                if not p.is_absolute():
+                    p = Path(settings.workdir) / p
+                p = p.resolve()
+                old = p.read_text(encoding="utf-8") if p.is_file() else None
+            except (OSError, UnicodeDecodeError):
+                return None
+        return diffs.unified_diff(old, new, path)
+    if tool == "save_document" and have_old:
+        return diffs.unified_diff(
+            old, str(args.get("content", "")),
+            str(args.get("title", "document")))
+    if tool == "save_note" and have_old:
+        return diffs.unified_diff(
+            old, str(args.get("body", "")),
+            str(args.get("title", "note")))
+    return None
+
+
+def _public(row, settings=None) -> dict:
     files = json.loads(row["files_json"] or "[]")
     result = None
     raw_result = _col(row, "result_json")
@@ -140,11 +335,18 @@ def _public(row) -> dict:
             result = json.loads(raw_result)
         except (TypeError, ValueError):
             result = None
+    args = json.loads(row["args_json"] or "{}")
+    grant_target = None
+    grant_scope = None
+    if settings is not None:
+        grant_target = standing_grant_target(row["tool"], args, settings)
+        if grant_target is not None:
+            grant_scope = standing_grant_scope(row["tool"], args, settings)
     return {
         "id": row["id"],
         "kind": row["kind"],
         "tool": row["tool"],
-        "args": json.loads(row["args_json"] or "{}"),
+        "args": args,
         "what": row["what"],
         "why": row["why"],
         "files": files,
@@ -154,6 +356,7 @@ def _public(row) -> dict:
         "confirmations_required": row["confirmations_required"],
         "source": row["source"],
         "run_id": row["run_id"],
+        "conversation_id": _col(row, "conversation_id"),
         "undo_until": row["undo_until"],
         "undoable": bool(row["undo_data_json"]),
         "created_at": row["created_at"],
@@ -165,13 +368,26 @@ def _public(row) -> dict:
         # credential on the approval card (checkbox). Never set by
         # the model.
         "credential_authorized": bool(_col(row, "credential_authorized", 0)),
+        # In-thread approval (spec 19): the unified diff for a file
+        # write / patch, or None when it cannot be computed (see
+        # _approval_diff). The card shows the +/− summary; Details
+        # shows the full diff; the decided card keeps it as receipt.
+        "diff": _approval_diff(row, settings),
+        # "Don't ask this kind again" (spec 1): True only when this
+        # exact action could earn a standing grant — a file write to
+        # one path, a save to one document/note. Never for deletes,
+        # shell, browser/GUI, or credential steps. The scope text
+        # names the exact target the grant would cover.
+        "grantable": grant_target is not None,
+        "grant_scope": grant_scope,
     }
 
 
 def create_approval(db: Database, *, tool: str, args: dict, what: str,
                     why: str, files: list, kind: str, source: str,
                     run_id: str | None = None,
-                    conversation_id: str | None = None) -> dict:
+                    conversation_id: str | None = None,
+                    settings=None) -> dict:
     """Open a pending approval — the exact action card the user sees."""
     confirmations_required = 2 if kind == "delete" else 1
     db.execute(
@@ -190,32 +406,34 @@ def create_approval(db: Database, *, tool: str, args: dict, what: str,
     # contents — the approval record itself holds the exact action.
     audit.log_event(db, actor="gate", kind="approval", action="request",
                     target=tool, detail=f"kind={kind}", status="pending")
-    return _public(row)
+    return _public(row, settings)
 
 
-def get_approval(db: Database, approval_id: int) -> dict | None:
+def get_approval(db: Database, approval_id: int, settings=None) -> dict | None:
     row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
-    return _public(row) if row else None
+    return _public(row, settings) if row else None
 
 
-def list_approvals(db: Database, status: str | None = None) -> list[dict]:
+def list_approvals(db: Database, status: str | None = None,
+                   settings=None) -> list[dict]:
     if status:
         rows = db.query(
             "SELECT * FROM approvals WHERE status = ? ORDER BY id DESC",
             (status,))
     else:
         rows = db.query("SELECT * FROM approvals ORDER BY id DESC")
-    return [_public(r) for r in rows]
+    return [_public(r, settings) for r in rows]
 
 
-def pending_approvals(db: Database) -> list[dict]:
+def pending_approvals(db: Database, settings=None) -> list[dict]:
     rows = db.query(
         "SELECT * FROM approvals WHERE status IN ('pending', "
         "'awaiting_second') ORDER BY id ASC")
-    return [_public(r) for r in rows]
+    return [_public(r, settings) for r in rows]
 
 
-def find_executed(db: Database, run_id: str, tool: str, args: dict) -> dict | None:
+def find_executed(db: Database, run_id: str, tool: str, args: dict,
+                  settings=None) -> dict | None:
     """An identical action already approved+executed SUCCESSFULLY in
     this run — return it so the caller can reuse the result, not
     re-run it.
@@ -240,7 +458,7 @@ def find_executed(db: Database, run_id: str, tool: str, args: dict) -> dict | No
         except (TypeError, ValueError):
             continue
         if got == want:
-            return _public(row)
+            return _public(row, settings)
     return None
 
 
@@ -426,14 +644,16 @@ def describe_tool_call(tool: str, args: dict,
 # --- approve / reject / undo -----------------------------------------------
 
 def approve(db: Database, settings, approval_id: int, actor: str = "user",
-            executor=None, credential_authorized: bool = False) -> dict:
+            executor=None, credential_authorized: bool = False,
+            dont_ask_again: bool = False) -> dict:
     """Approve one pending approval.
 
     Change: executes at once, opens the 60-second Undo window when the
     action can be undone. Delete: the FIRST approval only records
     confirmation 1 — the action runs only on the SECOND approval.
     ``executor`` runs the approved tool call; it takes (tool, args) and
-    returns the tool result dict. Returns {"ok", "approval", "result"}.
+    returns the tool result dict. Returns {"ok", "approval", "result",
+    "grant_created"}.
 
     P0: the ACTUAL outcome is recorded on the row (result_ok,
     result_json) — a failed execution is still status 'executed'
@@ -447,6 +667,13 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     set; otherwise the flag is forced off before execution, whatever
     the model put in the stored args. The flag and the credential
     value never reach the database or the audit log.
+
+    ``dont_ask_again`` is the user's explicit "Approve + don't ask
+    this kind again" on the card. It creates a standing grant ONLY
+    when the execution succeeded AND the tool is grantable (one file
+    / one document / one note — never deletes, shell, browser/GUI,
+    or credential steps; see standing_grant_target). The grant is
+    reported back as ``grant_created`` so the card can say so.
     """
     row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
     if row is None:
@@ -465,8 +692,8 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
         audit.log_event(db, actor=actor, kind="approval",
                         action="confirm-1-of-2", target=row["tool"],
                         detail=f"kind={kind}", status="pending")
-        return {"ok": True, "approval": get_approval(db, approval_id),
-                "result": None,
+        return {"ok": True, "approval": get_approval(db, approval_id, settings),
+                "result": None, "grant_created": False,
                 "note": "First confirmation recorded — confirm once more "
                         "to delete."}
     # Execute now. Snapshot first, for Undo (file writes only).
@@ -504,11 +731,27 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     audit.log_event(db, actor=actor, kind="approval", action="approve",
                     target=row["tool"], detail=f"kind={kind}",
                     status="ok" if result.get("ok") else "failed")
-    return {"ok": True, "approval": get_approval(db, approval_id),
-            "result": result}
+    # "Don't ask this kind again": only on a SUCCESSFUL execution of
+    # a grantable tool. A failed write earns no standing grant.
+    grant_created = False
+    if dont_ask_again and result.get("ok"):
+        grant_created = add_standing_grant(db, row["tool"], args, settings)
+        if grant_created:
+            audit.log_event(db, actor=actor, kind="approval",
+                            action="standing-grant", target=row["tool"],
+                            detail=f"kind={kind}", status="ok")
+    return {"ok": True, "approval": get_approval(db, approval_id, settings),
+            "result": result, "grant_created": grant_created}
 
 
-def reject(db: Database, approval_id: int, actor: str = "user") -> dict:
+def reject(db: Database, approval_id: int, actor: str = "user",
+           reason: str | None = None, settings=None) -> dict:
+    """Reject one pending approval. ``reason`` is the user's own words
+    from the card's "Deny with reason" — it is stored in the audit
+    log (local only, truncated to 200 chars) so the refusal is on
+    the record, and returned on the approval as ``deny_reason`` for
+    the collapsed card this session. A reason is optional; an empty
+    reason still rejects."""
     row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
     if row is None:
         return {"ok": False, "error": f"approval {approval_id} not found"}
@@ -518,10 +761,17 @@ def reject(db: Database, approval_id: int, actor: str = "user") -> dict:
     db.execute(
         "UPDATE approvals SET status = 'rejected', decided_at = ? WHERE id = ?",
         (_iso(_now()), approval_id))
+    clean_reason = (reason or "").strip()
+    detail = f"kind={row['kind']}"
+    if clean_reason:
+        detail += f" reason={clean_reason[:200]}"
     audit.log_event(db, actor=actor, kind="approval", action="reject",
-                    target=row["tool"], detail=f"kind={row['kind']}",
+                    target=row["tool"], detail=detail,
                     status="rejected")
-    return {"ok": True, "approval": get_approval(db, approval_id)}
+    approval = get_approval(db, approval_id, settings)
+    if approval is not None and clean_reason:
+        approval["deny_reason"] = clean_reason
+    return {"ok": True, "approval": approval}
 
 
 def undo(db: Database, settings, approval_id: int, actor: str = "user") -> dict:
@@ -557,7 +807,7 @@ def undo(db: Database, settings, approval_id: int, actor: str = "user") -> dict:
                (approval_id,))
     audit.log_event(db, actor=actor, kind="approval", action="undo",
                     target=row["tool"], detail=f"kind={row['kind']}", status="ok")
-    return {"ok": True, "approval": get_approval(db, approval_id)}
+    return {"ok": True, "approval": get_approval(db, approval_id, settings)}
 
 
 def _snapshot_before(db, settings, tool: str, args: dict) -> dict | None:

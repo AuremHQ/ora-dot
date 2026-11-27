@@ -1,9 +1,41 @@
-import { useState } from "react";
-import { formatBytes, type Approval } from "../api/client";
+import { useEffect, useRef, useState } from "react";
+import { formatBytes, type Approval, type ApprovalDiff } from "../api/client";
 
 /** The real approval card — Permission Model v2 (2026-11-24),
  * restyled to the compact design system (Nov 2026): 3px amber left
  * bar (red for a delete), bold action line, collapsible Details.
+ *
+ * Spec 1 (in-thread card): the card renders inline at the turn that
+ * triggered it (App.tsx); the bottom dock is only the fallback for
+ * approvals arriving in another section. One card, one decision.
+ * The TITLE is the action itself ("Write notes.txt (42 bytes)"),
+ * never "Are you sure?". Scope is on the card; details sit behind
+ * Details. Buttons: Approve / Approve + don't ask this kind /
+ * Deny with reason. After the decision the card collapses to one
+ * line + Undo if reversible.
+ *
+ * THE INPUT GUARD (the dangerous failure): ChatGPT Desktop steals
+ * focus for approval cards and auto-focuses Approve, so a keystroke
+ * already in progress can authorise an action. Dot never does that:
+ * this card NEVER steals focus and NEVER auto-focuses Approve (no
+ * autoFocus anywhere, no focus call on mount), and every Approve
+ * activation inside INPUT_GUARD_MS of the card appearing is ignored
+ * — a keystroke in flight cannot land on Approve. The guard is
+ * per-approval-id: polling refreshes the same card without
+ * re-arming it, a new approval re-arms it.
+ *
+ * G47 — focus trap + Esc: once the user Tabs INTO the card, Tab
+ * cycles inside it (the trap only engages after focus is already
+ * in the card — it never pulls focus in). Esc leaves the card and
+ * returns focus to the composer (App's onEscape); it never
+ * approves, denies, or dismisses the decision itself.
+ *
+ * Spec 19 — diff / edit review: every file write shows a unified
+ * diff (summary line on the card, full diff behind Details) and
+ * the decided card keeps the diff as its receipt. Per-file accept
+ * for multi-file edits falls out of the design: each write_file
+ * call is its own approval, so each file gets its own card and its
+ * own Approve — there is no accept-everything button at all.
  *
  * pending → Approve runs a change at once and opens a 60-second Undo
  * window (when the action can be undone). A delete needs TWO separate
@@ -23,6 +55,11 @@ import { formatBytes, type Approval } from "../api/client";
  * tool + source only. No screenshot exists: the browser agent
  * captures none, so none is shown or faked. */
 
+/** Milliseconds after a card appears during which Approve cannot
+ * fire — a keystroke already in progress must not authorise an
+ * action. Exported for the frontend tests. */
+export const INPUT_GUARD_MS = 300;
+
 export type ApprovalStatus = Approval["status"];
 
 export function formatCountdown(seconds: number): string {
@@ -30,6 +67,47 @@ export function formatCountdown(seconds: number): string {
   return `00:${String(s).padStart(2, "0")}`;
 }
 
+/** The file a diff is about: write_file → path; saves → title. */
+function diffTarget(approval: Approval): string {
+  if (approval.tool === "write_file") return String(approval.args.path ?? "");
+  return String(
+    approval.args.title ?? approval.args.path ?? approval.tool,
+  );
+}
+
+function DiffView({ diff, target }: { diff: ApprovalDiff; target: string }) {
+  const lines = diff.text.split("\n");
+  return (
+    <details className="approval-details">
+      <summary>
+        See changes (+{diff.added} −{diff.removed}
+        {diff.truncated
+          ? ` · ${diff.total_lines} lines, showing first ${lines.length}`
+          : ""}
+        )
+      </summary>
+      <pre className="diff-view" aria-label={`Changes for ${target}`}>
+        {lines.map((line, i) => (
+          <span
+            key={i}
+            className={
+              line.startsWith("+") && !line.startsWith("+++")
+                ? "diff-add"
+                : line.startsWith("-") && !line.startsWith("---")
+                  ? "diff-del"
+                  : line.startsWith("@@")
+                    ? "diff-hunk"
+                    : undefined
+            }
+          >
+            {line}
+            {"\n"}
+          </span>
+        ))}
+      </pre>
+    </details>
+  );
+}
 /** Human line for an approval — a raw CSS selector is never shown.
  * When the browser did not observe the element, the API's `what`
  * embeds the selector — render a human line instead. (Observed
@@ -55,16 +133,25 @@ export default function ApprovalCard({
   onApprove,
   onReject,
   onUndo,
+  onEscape,
   browserAgentRunId,
   onSaveSecret,
 }: {
   approval: Approval;
   // P0: the caller gets the credential checkbox value — true only
   // when the user ticked "allow using my login for this step" on
-  // this card. The model never sets it.
-  onApprove: (credentialAuthorized: boolean) => void;
-  onReject: () => void;
+  // this card. The model never sets it. dontAskAgain is the user's
+  // explicit "don't ask this kind again" — a standing grant for
+  // this exact tool + target, only when the card offers it
+  // (approval.grantable) and the execution succeeds.
+  onApprove: (credentialAuthorized: boolean, dontAskAgain?: boolean) => void;
+  // Deny with reason (spec 1): the reason is the user's own words,
+  // optional — an empty reason still denies.
+  onReject: (reason?: string) => void;
   onUndo: () => void;
+  // G47: Esc leaves the card (focus back to the composer). It never
+  // decides the approval.
+  onEscape?: () => void;
   // House rule 2 (cards in chat): when the card belongs to a
   // browser-agent run, a password box is offered ON this card, in
   // the chat window itself. The value goes to the existing run-only
@@ -80,6 +167,54 @@ export default function ApprovalCard({
   // P0: credential authorisation lives on the card, not in the
   // model: unchecked by default, shown only for a browser_fill.
   const [allowCreds, setAllowCreds] = useState(false);
+  // Deny-with-reason flow: Deny opens the reason field; Confirm
+  // deny sends it (empty is fine); Back closes the field.
+  const [denyOpen, setDenyOpen] = useState(false);
+  const [denyReason, setDenyReason] = useState("");
+  // Input guard: Approve cannot fire within INPUT_GUARD_MS of this
+  // approval appearing. Re-armed when a different approval takes
+  // this card's place (polling the same approval does not re-arm).
+  // The effect runs before any user interaction can reach the card,
+  // so the guard is always armed in time.
+  const mountedAt = useRef(Date.now());
+  useEffect(() => {
+    mountedAt.current = Date.now();
+    setDenyOpen(false);
+    setDenyReason("");
+  }, [approval.id]);
+  const guardPassed = () =>
+    Date.now() - mountedAt.current >= INPUT_GUARD_MS;
+  const cardRef = useRef<HTMLElement | null>(null);
+
+  // G47: Tab cycles inside the card once focus is already in it;
+  // Esc leaves the card. Neither ever pulls focus in.
+  function onCardKeyDown(e: React.KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      if (onEscape) onEscape();
+      else (document.activeElement as HTMLElement | null)?.blur();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const root = cardRef.current;
+    if (!root) return;
+    const focusables = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), input:not([disabled]), a[href]",
+      ),
+    ).filter((el) => el.offsetParent !== null);
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
   const [secretValue, setSecretValue] = useState("");
   const [secretNote, setSecretNote] = useState("");
   const isCredentialStep =
@@ -101,11 +236,20 @@ export default function ApprovalCard({
   // none.)
   const displayWhat = displayApprovalWhat(approval);
   const tone = approval.kind === "delete" ? " approval-delete" : "";
+  const diff = approval.diff ?? null;
+  const diffSummary = diff
+    ? ` (+${diff.added} −${diff.removed})`
+    : "";
+  const target = diffTarget(approval);
+
+  // Decided cards collapse to one line (spec 1) — the diff stays
+  // behind Details as the receipt (spec 19).
   if (approval.status === "rejected") {
     return (
       <article className={`approval${tone}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
-          Rejected — nothing was saved.
+          Denied — {displayWhat}
+          {approval.deny_reason ? ` — ${approval.deny_reason}` : ""}
         </p>
       </article>
     );
@@ -114,8 +258,10 @@ export default function ApprovalCard({
     return (
       <article className={`approval${tone}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
-          Undone — the action was stopped before it was final.
+          Undone — {displayWhat}
+          {diffSummary}
         </p>
+        {diff && <DiffView diff={diff} target={target} />}
       </article>
     );
   }
@@ -123,8 +269,9 @@ export default function ApprovalCard({
     return (
       <article className={`approval${tone}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
-          Undo time is over — the action is final.
+          Undo time is over — {displayWhat} is final.
         </p>
+        {diff && <DiffView diff={diff} target={target} />}
       </article>
     );
   }
@@ -132,42 +279,47 @@ export default function ApprovalCard({
     if (approval.undoable && (approval.remaining ?? 0) > 0) {
       return (
         <article className={`approval${tone}`} aria-label="Approval">
-          <h4>Approved</h4>
-          <p className="approval-action">{displayWhat}</p>
-          <div className="actions">
+          <div className="approval-decided">
+            <span>
+              Approved — {displayWhat}
+              {diffSummary} · Undo{" "}
+              <span className="countdown">
+                {formatCountdown(approval.remaining ?? 0)}
+              </span>
+            </span>
             <button type="button" className="btn" onClick={onUndo}>
               Undo
             </button>
           </div>
-          <p className="note">
-            Undo ke liye bacha samay:{" "}
-            <span className="countdown">
-              {formatCountdown(approval.remaining ?? 0)}
-            </span>
-          </p>
+          {diff && <DiffView diff={diff} target={target} />}
         </article>
       );
     }
     return (
       <article className={`approval${tone}`} aria-label="Approval">
-        <h4>Approved — done</h4>
-        <p className="approval-action">{displayWhat}</p>
-        <p className="note">
+        <p style={{ margin: 0, fontSize: 14 }}>
+          Approved — {displayWhat}
+          {diffSummary} ·{" "}
           {approval.undoable
             ? "Undo time is over — the action is final."
             : "This action cannot be undone (deletes, shell, and browser/GUI actions have no Undo)."}
         </p>
+        {diff && <DiffView diff={diff} target={target} />}
       </article>
     );
   }
   if (approval.status === "awaiting_second") {
     return (
-      <article className={`approval${tone}`} aria-label="Approval">
+      <article
+        className={`approval${tone}`}
+        aria-label="Approval"
+        ref={cardRef}
+        onKeyDown={onCardKeyDown}
+      >
         <div className="approval-head">
-          <h4>Ek aur baar confirm karo — delete</h4>
+          <h4 className="approval-action">{displayWhat}</h4>
           <span className="tag undo-tag">Cannot be undone</span>
         </div>
-        <p className="approval-action">{displayWhat}</p>
         <p>
           <strong>Kyun:</strong> {approval.why}
         </p>
@@ -176,36 +328,63 @@ export default function ApprovalCard({
           Pehli confirmation mil gayi. Pakka delete kar dun? Ye wapas nahi
           hoga.
         </p>
-        <div className="actions">
-          <button
-            type="button"
-            className="btn danger"
-            onClick={() => onApprove(false)}
-          >
-            Pakka delete kar do (2 of 2)
-          </button>
-          <button type="button" className="btn" onClick={onReject}>
-            Cancel
-          </button>
-        </div>
+        {denyOpen ? (
+          <DenyReason
+            reason={denyReason}
+            onChange={setDenyReason}
+            onConfirm={() => onReject(denyReason)}
+            onBack={() => setDenyOpen(false)}
+          />
+        ) : (
+          <div className="actions">
+            <button
+              type="button"
+              className="btn danger"
+              onClick={() => {
+                if (guardPassed()) onApprove(false);
+              }}
+            >
+              Pakka delete kar do (2 of 2)
+            </button>
+            <button type="button" className="btn" onClick={() => setDenyOpen(true)}>
+              Deny
+            </button>
+          </div>
+        )}
       </article>
     );
   }
   return (
-    <article className={`approval${tone}`} aria-label="Approval">
+    <article
+      className={`approval${tone}`}
+      aria-label="Approval"
+      ref={cardRef}
+      onKeyDown={onCardKeyDown}
+    >
       <div className="approval-head">
-        <h4>Dot ko approval chahiye</h4>
+        <h4 className="approval-action">{displayWhat}</h4>
         <span className="tag undo-tag">
           {approval.kind === "delete"
             ? "Cannot be undone"
             : "60s Undo available"}
         </span>
       </div>
-      <p className="approval-action">{displayWhat}</p>
+      {diff && (
+        <p className="diff-summary">
+          Changes: +{diff.added} −{diff.removed} {target}
+        </p>
+      )}
       <p>
         <strong>Kyun:</strong> {approval.why}
       </p>
       <FileList approval={approval} />
+      {diff && <DiffView diff={diff} target={target} />}
+      {approval.tool === "write_file" && !diff && (
+        <p className="note">
+          The changes could not be shown — the current file could not
+          be read. Approve only if you trust this step.
+        </p>
+      )}
       {isBrowserTool && (
         <details className="approval-details">
           <summary>Details</summary>
@@ -281,26 +460,97 @@ export default function ApprovalCard({
           {secretNote && <p className="note">{secretNote}</p>}
         </div>
       )}
-      <div className="actions">
-        <button
-          type="button"
-          className={approval.kind === "delete" ? "btn danger" : "btn approve"}
-          onClick={() => onApprove(allowCreds)}
-        >
-          {approval.kind === "delete"
-            ? "Confirm delete (1 of 2)"
-            : "Approve"}
-        </button>
-        <button type="button" className="btn" onClick={onReject}>
-          Cancel
-        </button>
-      </div>
+      {denyOpen ? (
+        <DenyReason
+          reason={denyReason}
+          onChange={setDenyReason}
+          onConfirm={() => onReject(denyReason)}
+          onBack={() => setDenyOpen(false)}
+        />
+      ) : (
+        <>
+          <div className="actions">
+            <button
+              type="button"
+              className={
+                approval.kind === "delete" ? "btn danger" : "btn approve"
+              }
+              onClick={() => {
+                if (guardPassed()) onApprove(allowCreds);
+              }}
+            >
+              {approval.kind === "delete"
+                ? "Confirm delete (1 of 2)"
+                : "Approve"}
+            </button>
+            {approval.grantable && approval.kind !== "delete" && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  if (guardPassed()) onApprove(allowCreds, true);
+                }}
+              >
+                Approve + don&apos;t ask this kind again
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => setDenyOpen(true)}>
+              Deny
+            </button>
+          </div>
+          {approval.grantable && approval.kind !== "delete" && (
+            <p className="note">
+              &ldquo;Don&apos;t ask this kind again&rdquo; covers only{" "}
+              {approval.grant_scope ?? "this action"} — never deletes.
+              Revoke it in Approvals.
+            </p>
+          )}
+        </>
+      )}
       <p className="note">
         {approval.kind === "delete"
           ? "Delete ke liye do baar confirm karna hoga. Ye wapas nahi hoga."
           : "Approve ke baad 1 minute tak Undo milega. Countdown tabhi shuru hoga."}
       </p>
     </article>
+  );
+}
+
+/** Deny with reason (spec 1): the reason is optional — Confirm deny
+ * sends whatever is typed (possibly nothing); Back closes the field
+ * without denying. */
+function DenyReason({
+  reason,
+  onChange,
+  onConfirm,
+  onBack,
+}: {
+  reason: string;
+  onChange: (value: string) => void;
+  onConfirm: () => void;
+  onBack: () => void;
+}) {
+  return (
+    <div>
+      <label className="deny-reason">
+        Why not? (optional)
+        <input
+          type="text"
+          value={reason}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="e.g. wrong file"
+          aria-label="Reason for denying"
+        />
+      </label>
+      <div className="actions">
+        <button type="button" className="btn primary" onClick={onConfirm}>
+          Confirm deny
+        </button>
+        <button type="button" className="btn" onClick={onBack}>
+          Back
+        </button>
+      </div>
+    </div>
   );
 }
 

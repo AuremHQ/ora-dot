@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type MediaResult } from "../api/client";
+import FileCard from "./FileCard";
 
 /** Media Studio — LIVE (Phase 2, wired to /api/media/*).
  *
@@ -20,14 +21,33 @@ function JobResult({ label, result }: { label: string; result: MediaResult }) {
       </p>
     );
   }
+  if (!result.path) {
+    return (
+      <p className="hint">
+        <b>{label} done.</b>
+        {result.width && result.height
+          ? ` (${result.width}x${result.height})`
+          : ""}
+        {result.format ? ` — ${result.format}` : ""}
+      </p>
+    );
+  }
+  // Spec 5b: a media output is a file card (name, size, Download,
+  // Open) — not a bare path as text.
   return (
-    <p className="hint">
-      <b>{label} done.</b> Output: {result.path}
-      {result.width && result.height
-        ? ` (${result.width}x${result.height})`
-        : ""}
-      {result.format ? ` — ${result.format}` : ""}
-    </p>
+    <div>
+      <p className="hint">
+        <b>{label} done.</b>
+        {result.width && result.height
+          ? ` (${result.width}x${result.height})`
+          : ""}
+        {result.format ? ` — ${result.format}` : ""}
+      </p>
+      <FileCard
+        name={result.path.split(/[\\/]/).pop() || result.path}
+        path={result.path}
+      />
+    </div>
   );
 }
 

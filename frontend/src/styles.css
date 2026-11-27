@@ -337,6 +337,72 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .countdown { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--warn); }
 .approval-dock { padding: 0 28px 18px; }
 
+/* In-thread approval (spec 1): the card sits at its turn, inside
+ * the thread column — same card, no dock styling. */
+.in-thread-approval { margin: 10px 0; }
+/* Decided card, collapsed to one line (spec 1): the verdict + Undo
+ * share the line; the diff stays behind Details as the receipt. */
+.approval-decided {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+/* Diff view (spec 19): unified diff in a scrollable block. Added
+ * lines green, removed lines red, hunk headers muted — colour is
+ * never the only signal (the +/- prefix is the text). */
+.diff-summary { font-size: 13px; font-weight: 600; }
+.diff-view {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin: 8px 0 0;
+  max-height: 320px;
+  overflow: auto;
+}
+.diff-add { color: var(--success, #22c55e); }
+.diff-del { color: var(--danger); }
+.diff-hunk { color: var(--muted); font-weight: 700; }
+/* Deny with reason (spec 1): the reason field on the card. */
+.deny-reason { display: block; font-size: 14px; margin: 8px 0; line-height: 1.5; }
+.deny-reason input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 10px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+/* File card (spec 5b): one pattern for every file Dot produces. */
+.file-card {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin: 10px 0;
+}
+.file-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+}
+.file-card-head b { word-break: break-all; }
+.file-card-head span { color: var(--muted); white-space: nowrap; }
+
 /* Approvals filter pills (preview: All / Pending / Decided). */
 .appr-filters { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .appr-filter {
