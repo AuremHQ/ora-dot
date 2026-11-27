@@ -77,8 +77,19 @@ class Run:
         self.stop_calls = 0
         self.actions_count = 0
         self.user_message_saved = False
+        # House rule 4 (fast replies): the text streamed so far in
+        # this turn. The agent loop updates it as chunks arrive, and
+        # the UI polls it — the user sees the answer forming instead
+        # of waiting for the whole turn. Empty until the first chunk.
+        self.partial_reply = ""
         self.task: asyncio.Task | None = None
         self._lock = threading.Lock()
+
+    def set_partial(self, text: str) -> None:
+        """Record streamed text so far (house rule 4). Thread-safe;
+        never blocks generation."""
+        with self._lock:
+            self.partial_reply = text or ""
 
     # -- stage ------------------------------------------------------------
     def set_stage(self, stage: str) -> None:
@@ -171,6 +182,7 @@ class Run:
                 "stage_at": dict(self.stage_at),
                 "result": self.result,
                 "error": self.error,
+                "partial_reply": self.partial_reply,
                 "actions_count": self.actions_count,
                 "stop_ack_ms": self.stop_ack_ms,
                 "worker_free_ms": self.worker_free_ms,

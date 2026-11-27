@@ -93,6 +93,19 @@ async def _execute_run(app, run) -> None:
                 run.mark_cancelled()
             else:
                 run.mark_done(result)
+            # D-3 handoff: the turn created a browser-agent run row
+            # on the user's explicit confirmation — start its drive
+            # now, under the same one-active-run slot rules as a
+            # pane-started run. The chat reply already names the run.
+            handoff_id = result.get("browser_agent_run_id")
+            if handoff_id and result.get("status") != "cancelled":
+                handoff_task = (result.get("browser_agent_task")
+                                or run.message)
+                chat_run = registry.create(
+                    message=handoff_task, conversation_id=None,
+                    skill="browser-agent", actor="browser-agent")
+                registry.start(chat_run, _execute_agent_run(
+                    app, handoff_id, handoff_task, chat_run))
     except asyncio.CancelledError:
         # Task cancelled (Stop). If the run already completed, the
         # mark refuses and the completed state stands.
@@ -164,6 +177,25 @@ async def stop_run(run_id: str, request: Request):
         "ack_ms": ack_ms,
         "run": run.public(),
     }
+
+
+@chat_router.get("/api/conversations")
+def list_conversations(request: Request):
+    """House rule 3 (older chats never vanish): every conversation,
+    newest activity first, with its message count — so the chat
+    window can list and reopen older chats instead of starting blank
+    on every load. Nothing here deletes anything."""
+    db = _db(request)
+    rows = db.query(
+        "SELECT c.id, c.title, c.created_at, c.updated_at, "
+        "COUNT(m.id) AS message_count FROM conversations c "
+        "LEFT JOIN messages m ON m.conversation_id = c.id "
+        "GROUP BY c.id ORDER BY c.updated_at DESC",
+    )
+    return {"conversations": [
+        {"id": r["id"], "title": r["title"],
+         "created_at": r["created_at"], "updated_at": r["updated_at"],
+         "message_count": r["message_count"]} for r in rows]}
 
 
 @chat_router.get("/api/conversations/{conversation_id}")
