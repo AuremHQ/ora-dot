@@ -338,6 +338,7 @@ async def run_chat_async(
     actor: str = "ora-dot",
     run: Run | None = None,
     gate: gates.Gate | None = None,
+    system_addendum: str | None = None,
     persist: bool = True,
 ) -> dict:
     """Async chat turn. Returns
@@ -519,6 +520,13 @@ async def run_chat_async(
             "(follow these unless they conflict with the rules above):\n"
             + instructions[:2000]
         )
+    # Live voice (lane I, 2.10): voice turns go through this same
+    # agent path, so the approved memory and saved instructions above
+    # already apply to voice exactly as to text. The addendum only
+    # adds the spoken style (short, speakable, reply language) — it
+    # never replaces the instructions and never changes sampling.
+    if system_addendum:
+        system_prompt += "\n\n" + system_addendum
 
     history = get_history(db, cid) if persist else []
     # Lane A (3.5/3.6): the prompt is budgeted to the context window
@@ -921,6 +929,7 @@ def run_chat(
     skill_registry: dict | None = None,
     actor: str = "ora-dot",
     gate: gates.Gate | None = None,
+    system_addendum: str | None = None,
     persist: bool = True,
 ) -> dict:
     """Run one chat turn. Returns
@@ -938,7 +947,8 @@ def run_chat(
         return asyncio.run(run_chat_async(
             db, settings, adapter, message, conversation_id,
             skill_name=skill_name, skill_registry=skill_registry,
-            actor=actor, gate=gate, persist=persist,
+            actor=actor, gate=gate, system_addendum=system_addendum,
+            persist=persist,
         ))
     # Already inside a running loop (should not happen for sync
     # callers): run the loop on a worker thread instead.
@@ -950,6 +960,7 @@ def run_chat(
             run_chat_async(
                 db, settings, adapter, message, conversation_id,
                 skill_name=skill_name, skill_registry=skill_registry,
-                actor=actor, gate=gate, persist=persist,
+                actor=actor, gate=gate, system_addendum=system_addendum,
+                persist=persist,
             ),
         ).result()

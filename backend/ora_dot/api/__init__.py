@@ -2,16 +2,20 @@
 + Phase 5 owner setup / device pairing)."""
 
 import asyncio
+import base64
 import json
 import re
 import time
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, chat_history, citations, context, documents, gates, gui, local_voice, media, memory, notes, pairing, plugin_loader, profile, projects, prompts, scheduler, skills, tokenizer, tools, vault, voice_settings
-from ..voice import BargeInController, measure_barge_in_latency
+from .. import access, agent, audit, browser, browser_agent, chat_history, citations, context, documents, gates, gui, live_voice, local_voice, media, memory, notes, pairing, plugin_loader, profile, projects, prompts, scheduler, skills, tokenizer, tools, vault, voice_settings
+from ..live_voice import (
+    EngineUnavailable, LiveVoiceHub, LiveVoiceSession, get_engines,
+)
+from ..voice import BargeInController, NullDetector, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
 from ..database import Database
@@ -182,9 +186,13 @@ class ChatRequest(BaseModel):
 chat_router = APIRouter()
 
 
-async def _execute_run(app, run) -> None:
+async def _execute_run(app, run, system_addendum: str | None = None) -> None:
     """Worker task for one chat run. Runs the agent loop under the
     one-active-run slot, then records the terminal state.
+
+    ``system_addendum`` (live voice only) is appended to the agent's
+    system prompt — spoken style, reply language. Text chat passes
+    None and behaves exactly as before.
 
     The terminal state is set INSIDE the slot block on purpose: if a
     stop lands in the same instant the reply finishes, the pending
@@ -204,6 +212,7 @@ async def _execute_run(app, run) -> None:
                 skill_name=run.skill,
                 skill_registry=app.state.skills,
                 actor=run.actor, run=run,
+                system_addendum=system_addendum,
                 persist=run.persist,
             )
             if result.get("status") == "cancelled":
@@ -2063,16 +2072,20 @@ def get_voice_barge_in(request: Request):
     audio + stop-callback wall time. Physical silence on a live mic
     is NOT measured here and is NOT claimed — that needs the live-mic
     demo with Teji at the mic, which is still owed.
+    ``live_mic`` / ``live_conversation`` are True only while a live
+    voice session is actually open (lane I) — with no session they
+    stay False, as before.
     """
     controller = BargeInController()
     latency = measure_barge_in_latency(reps=10)
     gate = controller.gate
+    live = len(_live_hub(request).active()) > 0
     return {
         "available": True,
         "engine": "two-stage energy-gated barge-in (voice.py, draft PR #15)",
         "state": controller.state,
-        "live_mic": False,
-        "live_conversation": False,
+        "live_mic": live,
+        "live_conversation": live,
         "gate": {
             "margin_db": gate.margin_db,
             "consecutive_frames": gate.consecutive,
@@ -2082,7 +2095,10 @@ def get_voice_barge_in(request: Request):
         "latency": latency.as_dict(),
         "note": ("Engine measured on synthetic audio only. Live "
                  "conversation needs a working ASR + TTS engine on the "
-                 "PC and a live-mic test — not wired yet."),
+                 "PC and a live-mic test — not wired yet."
+                 if not live else
+                 "A live voice session is open: mic frames are being "
+                 "gated by this engine right now."),
     }
 
 
@@ -2097,6 +2113,357 @@ def get_voice_last_reply(request: Request):
     if row is None:
         return {"reply": None, "conversation_id": None}
     return {"reply": row["content"], "conversation_id": row["conversation_id"]}
+
+
+# --- Live conversation (lane I — Dot v2 2.3, 2.4, 2.8, 2.10) -----------
+# The full-duplex loop: mic PCM in over a WebSocket, STT -> the same
+# agent turn as text chat -> TTS audio out, with the two-stage
+# barge-in gate live while Dot speaks. The engines are lane E's
+# local ones (live_voice.register_engines); until they exist the
+# status says so plainly and start is refused — audio is never sent
+# to a cloud service instead. Sessions live in memory only; the chat
+# history is the durable record.
+
+def _live_hub_from_app(app) -> LiveVoiceHub:
+    hub = getattr(app.state, "live_voice_hub", None)
+    if hub is None:
+        hub = LiveVoiceHub()
+        app.state.live_voice_hub = hub
+    return hub
+
+
+def _live_hub(request: Request) -> LiveVoiceHub:
+    return _live_hub_from_app(request.app)
+
+
+def _ws_authorized(websocket: WebSocket, settings, data_dir) -> bool:
+    """The desktop token check for the live-voice WebSocket.
+
+    BaseHTTPMiddleware never sees websocket handshakes, so the check
+    runs here, with the same rules as the HTTP routes: loopback (or
+    the public URL) host, plus the desktop token from the header, the
+    Bearer token, the desktop cookie the browser sends on a
+    same-origin handshake — or, for non-browser clients, the ?token=
+    query parameter. The token value is never logged. The test client
+    (host "testserver") counts as the desktop, like the HTTP routes.
+    """
+    if not access._host_allowed(websocket, settings):  # noqa: SLF001
+        return False
+    host, _port = access._split_host(  # noqa: SLF001
+        websocket.headers.get("host", ""))
+    if host == access.TEST_HOST:
+        # The test client counts as the desktop, like the HTTP
+        # routes (see access.py) — no token needed in tests.
+        return True
+    token = access.desktop_token_of(websocket)
+    if not token:
+        token = websocket.query_params.get("token")
+    if not token:
+        return False
+    expected = access.get_or_create_desktop_token(data_dir)
+    return access.verify_desktop_token(token, expected)
+
+
+@voice_router.get("/api/voice/latency")
+def get_voice_latency(request: Request):
+    """Published voice latency (v2 2.8): the real numbers.
+
+    ``barge_in`` — onset -> stop-issued decision latency, measured
+    on synthetic PCM at request time (same as /api/voice/barge-in).
+    ``turns`` — utterance-end -> first-audio p50/p95 from the stored
+    turns (voice_latency_turns), with the engine that produced them.
+    ``spike_reference`` — the Nov 23 PC spike numbers, labelled as
+    the old path's baseline, never this build's numbers. When no
+    turn has ever been measured, p95 is null and the response says
+    so instead of inventing one.
+    """
+    db = _db(request)
+    latency = measure_barge_in_latency(reps=10)
+    turns = live_voice.load_turn_stats(db)
+    return {
+        "barge_in": latency.as_dict(),
+        "turns": turns,
+        "first_useful_audio_target_ms": live_voice.FIRST_AUDIO_TARGET_MS,
+        "spike_reference": live_voice.SPIKE_REFERENCE,
+        "measured_with": turns.get("engine") or "no turns measured yet",
+        "note": ("No voice turn has been measured on this PC yet — "
+                 "p95 is null, never filled in from another machine's "
+                 "numbers.") if turns["count"] == 0 else
+                "p95 is from the stored turns on this PC.",
+    }
+
+
+@voice_router.get("/api/voice/live/status")
+def get_live_voice_status(request: Request):
+    """Can Dot hold a live spoken conversation right now? The honest
+    answer: only when a local STT + TTS engine is installed. The
+    pane enables Start from this, and shows the reason when not."""
+    stt, tts = get_engines()
+    available = live_voice.engines_available()
+    return {
+        "engine_available": available,
+        "stt": stt.engine_name,
+        "tts": tts.engine_name,
+        "sessions": _live_hub(request).active(),
+        "sample_rate": live_voice.SAMPLE_RATE,
+        "note": ("Live conversation is ready — local engines "
+                 "installed, audio stays on this PC."
+                 if available else
+                 "No local speech engine is installed yet — live "
+                 "conversation needs whisper.cpp STT + Piper TTS "
+                 "(lane E). Read-aloud and push-to-talk still work "
+                 "in the Voice pane."),
+    }
+
+
+@voice_router.websocket("/api/voice/live")
+async def live_voice_socket(websocket: WebSocket):
+    """The live audio socket. One conversation per connection.
+
+    The browser sends mic PCM16 mono 16 kHz as binary frames (or
+    {"type": "mic", "data_b64": ...} text frames) and receives JSON
+    events: hello / state / transcript / reply_text / audio
+    (base64 PCM) / stopped (barge-in) / confirm_result / resumed /
+    turn_latency / error. Send {"type": "stop"} to end cleanly.
+    A live turn runs the same agent loop as text chat, under the
+    one-active-run slot, with the voice addendum — so approvals,
+    Stop, and the audit trail behave exactly as in text chat.
+    """
+    app = websocket.app
+    settings = app.state.settings
+    db: Database = app.state.db
+    data_dir = db.path.parent if getattr(db, "path", None) is not None \
+        else settings.data_dir
+    if not _ws_authorized(websocket, settings, data_dir):
+        await websocket.close(code=1008)
+        audit.log_event(db, actor="auth", kind="auth", action="denied",
+                        target="/api/voice/live",
+                        detail="live voice socket without a valid token",
+                        status="denied")
+        return
+    await websocket.accept()
+    stt, tts = get_engines()
+    registry: RunRegistry = app.state.runs
+    voice_cfg = voice_settings.get_voice_settings(db)
+    hub = _live_hub_from_app(app)
+
+    # The barge-in stop: cancel the in-flight agent run for this
+    # session, if one is running. The registry owns the task, so a
+    # stop here is the same real Stop as the chat Stop button.
+    session_holder: dict[str, LiveVoiceSession | None] = {"s": None}
+
+    def _stop_run() -> None:
+        session = session_holder["s"]
+        if session is not None and session.active_run_id:
+            registry.request_stop(session.active_run_id)
+
+    session = LiveVoiceSession(
+        stt, tts, settings=voice_cfg,
+        # Composer live voice (spec 15): the open chat conversation,
+        # so spoken turns are saved to the same thread the user sees.
+        conversation_id=(
+            websocket.query_params.get("conversation_id") or None),
+        on_stop_run=_stop_run)
+    session_holder["s"] = session
+    session.attach_db(db)
+    hub.create(session)
+    session.start()
+    audit.log_event(db, actor="desktop", kind="voice", action="live_start",
+                    target=session.id,
+                    detail=f"stt={stt.engine_name} tts={tts.engine_name}",
+                    status="ok" if live_voice.engines_available()
+                    else "failed")
+    if not live_voice.engines_available():
+        await websocket.send_json({
+            "type": "hello",
+            "session_id": session.id,
+            "state": session.state,
+            "engine_available": False,
+            "error": "No local speech engine is installed yet — live "
+                     "conversation needs whisper.cpp STT + Piper TTS "
+                     "(lane E). Read-aloud and push-to-talk still work.",
+        })
+        await websocket.close(code=1000)
+        hub.remove(session.id)
+        return
+    await websocket.send_json({
+        "type": "hello",
+        "session_id": session.id,
+        "state": session.state,
+        "conversation_id": session.conversation_id,
+        "engine_available": True,
+        "stt": stt.engine_name,
+        "tts": tts.engine_name,
+    })
+
+    async def _run_chat_fn(transcript, conversation_id, addendum):
+        run = registry.create(
+            message=transcript, conversation_id=conversation_id,
+            skill=None, actor="desktop")
+        session.active_run_id = run.id
+        registry.start(
+            run, _execute_run(app, run, system_addendum=addendum))
+        try:
+            await run.task
+        except asyncio.CancelledError:
+            return {"reply": None, "status": "cancelled",
+                    "conversation_id": run.conversation_id}
+        result = run.result or {}
+        return {"reply": result.get("reply"), "status": run.status,
+                "conversation_id": run.conversation_id}
+
+    async def _transcribe(audio: bytes, purpose: str) -> str | None:
+        """STT in a worker thread (it blocks on the engine). None
+        means it failed — the caller reports it honestly."""
+        t0 = time.monotonic()
+        try:
+            text = await asyncio.to_thread(
+                stt.transcribe, audio, 16000,
+                voice_cfg.get("asr_language", "en-IN"))
+        except EngineUnavailable as e:
+            session.failures += 1
+            await session.events.put({
+                "type": "error", "code": "stt_unavailable",
+                "detail": str(e), "state": session.state})
+            return None
+        except Exception as e:  # noqa: BLE001 — STT must never kill
+            session.failures += 1  # the socket; report and listen on.
+            await session.events.put({
+                "type": "error", "code": "stt_failed",
+                "detail": f"Could not understand that ({e}) — try again.",
+                "state": session.state})
+            return None
+        if purpose == "turn":
+            session._last_stt_ms = (time.monotonic() - t0) * 1000.0  # noqa: SLF001
+        return (text or "").strip()
+
+    async def _turn_from_audio(audio: bytes, utterance_end_ms: float):
+        text = await _transcribe(audio, "turn")
+        if not text:
+            if text == "":
+                await session.events.put({
+                    "type": "error", "code": "stt_empty",
+                    "detail": "Heard something but got no words — "
+                              "try again.",
+                    "state": session.state})
+            return
+        if not session.start_turn(text, _run_chat_fn, utterance_end_ms):
+            await session.events.put({
+                "type": "error", "code": "turn_busy",
+                "detail": "Dot is still answering — try again in a "
+                          "moment.",
+                "state": session.state})
+
+    async def _confirm_from_audio(audio: bytes):
+        """Stage 2 after a barge-in: transcribe what the user said
+        while Dot was silent, then confirm or resume."""
+        t0 = time.monotonic()
+        text = await _transcribe(audio, "confirm")
+        if text is None:
+            # STT failed: resume Dot rather than hang in confirming.
+            result = session.confirm(detector=NullDetector())
+        else:
+            result = session.confirm(transcript=text)
+        await session.events.put({
+            "type": "confirm_result",
+            "confirmed": bool(result.get("confirmed")),
+            "state": session.state,
+            "transcript": text,
+        })
+        if result.get("confirmed") and text:
+            # The confirmed interrupt IS the next turn: run it on
+            # the transcript, not by re-transcribing. Its STT time
+            # is the confirm transcription just done.
+            session._last_stt_ms = (time.monotonic() - t0) * 1000.0  # noqa: SLF001
+            if not session.start_turn(text, _run_chat_fn,
+                                      time.monotonic() * 1000.0):
+                await session.events.put({
+                    "type": "error", "code": "turn_busy",
+                    "detail": "Dot is still answering — try again in "
+                              "a moment.",
+                    "state": session.state})
+        elif not result.get("confirmed"):
+            await session.events.put({"type": "resumed",
+                                      "state": session.state})
+            session.start_replay()
+
+    async def _sender():
+        while True:
+            event = await session.events.get()
+            await websocket.send_json(event)
+
+    sender = asyncio.create_task(_sender())
+    pending: set[asyncio.Task] = set()
+    confirm_deadline: asyncio.Task | None = None
+
+    async def _confirm_fallback():
+        """If the user says nothing (or keeps talking) after a
+        barge-in, confirm with whatever was buffered after 3.5 s —
+        the session must never hang in confirming."""
+        await asyncio.sleep(3.5)
+        if session.state == "confirming":
+            await _confirm_from_audio(session.confirm_audio())
+
+    async def _on_frame(frame: bytes):
+        nonlocal confirm_deadline
+        for event in session.feed_mic(frame):
+            if event["type"] == "utterance":
+                task = asyncio.create_task(_turn_from_audio(
+                    event["audio"], time.monotonic() * 1000.0))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+            elif event["type"] == "stopped":
+                await session.events.put(event)
+                if confirm_deadline is None or confirm_deadline.done():
+                    confirm_deadline = asyncio.create_task(
+                        _confirm_fallback())
+            elif event["type"] == "confirm_ready":
+                if confirm_deadline is not None:
+                    confirm_deadline.cancel()
+                task = asyncio.create_task(
+                    _confirm_from_audio(event["audio"]))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+            else:
+                await session.events.put(event)
+
+    try:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                break
+            if message.get("bytes") is not None:
+                await _on_frame(message["bytes"])
+                continue
+            text = message.get("text") or ""
+            if not text:
+                continue
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            mtype = data.get("type")
+            if mtype == "mic" and data.get("data_b64"):
+                try:
+                    await _on_frame(base64.b64decode(data["data_b64"]))
+                except ValueError:
+                    continue
+            elif mtype == "stop":
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        sender.cancel()
+        if confirm_deadline is not None:
+            confirm_deadline.cancel()
+        for task in pending:
+            task.cancel()
+        hub.remove(session.id)
+        audit.log_event(db, actor="desktop", kind="voice",
+                        action="live_stop", target=session.id,
+                        detail=f"turns={len(session.turns)} "
+                               f"failures={session.failures}",
+                        status="ok")
 
 
 @voice_router.get("/api/voice/engines")

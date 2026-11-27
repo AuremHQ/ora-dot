@@ -128,9 +128,12 @@ def test_vault_pane_is_live_and_masked_only():
 
 def test_voice_is_honestly_live():
     """Voice went LIVE (Lane B, Nov 25): read-aloud + push-to-talk are
-    built on the browser's speech services, and live conversation is
-    still honestly disabled with "Coming Soon". Nothing may pretend
-    live conversation works."""
+    built on the browser's speech services. Live conversation's loop
+    is wired (lane I, Nov 26: WebSocket mic -> agent turn -> TTS
+    audio, barge-in live) but honestly gated — Start stays disabled
+    until a local STT + TTS engine is installed, and no audio is
+    ever sent to a cloud service instead. Nothing may pretend live
+    conversation works without an engine."""
     app = read_src("App.tsx")
     voice = read_src("components/VoicePane.tsx")
     # Read-aloud is real: speaks Dot's latest reply, with a Stop.
@@ -146,22 +149,97 @@ def test_voice_is_honestly_live():
     assert "ASR language" in voice
     assert "Reply language" in voice
     assert "Voice — the read-aloud voice" in voice
-    # Live conversation is still honestly disabled — never live.
-    assert "Live conversation — Coming Soon" in voice
-    assert "Live conversation — Live" not in voice
-    assert "no ASR or TTS" in voice
-    # The chat composer has NO mic button at all (preview match,
-    # Nov 26): no dead control, no "see the Voice section" pointer.
-    assert 'className="mic"' not in app
+    # Live conversation: the loop is wired, and honestly gated on a
+    # local engine — the old "Coming Soon" box is gone, and Start is
+    # disabled without an engine (never a fake live button).
+    assert "Live conversation — Coming Soon" not in voice
+    assert "Start live conversation" in voice
+    assert "engine_available" in voice
+    # The pane shows the backend's honest reason ("Not available
+    # yet: <note>") when no engine is installed — the note text
+    # itself ("No local speech engine…") lives in the API response
+    # and is asserted in test_live_voice_loop.py.
+    assert "Not available yet" in voice
+    # The loop itself lives in the shared hook (also used by the
+    # composer, spec 15) — the WS URL and WebSocket live there, not
+    # in the pane.
+    hook = read_src("hooks/useLiveVoice.ts")
+    assert "/api/voice/live" in hook
+    assert "WebSocket" in hook
+    assert "conversation_id" in hook
+    # The published latency is shown, honestly (p95 null until a
+    # real turn is measured).
+    assert "Voice latency on this PC" in voice
+    assert "no voice turn measured yet" in voice
+    # The chat composer now HAS voice (spec 15, Nov 26) — the old
+    # "no mic button at all" rule is superseded on purpose: a small
+    # line-icon mic (dictation) + filled waveform (live voice) live
+    # in the composer, and the dead "Coming Soon" pointer is gone.
+    assert "ComposerVoice" in app
     assert "Voice — see the Voice section" not in app
     assert "Voice — Coming Soon" not in app
+    assert "Live conversation — Coming Soon" not in app
+
+
+def test_composer_voice_spec_15():
+    """Presentation guide spec 15 (Week 4): the mic lives INSIDE
+    the chat page, in the composer — small line-icon mic for
+    dictation + filled waveform for live voice, never a full-screen
+    orb as default. Spoken replies appear as TEXT in the thread,
+    the user can interrupt Dot, and End / Mute / Type instead are
+    always visible while live. Mic on only when tapped."""
+    composer = read_src("components/ComposerVoice.tsx")
+    app = read_src("App.tsx")
+    hook = read_src("hooks/useLiveVoice.ts")
+    # Two inline-SVG buttons (no emoji icons): line-icon mic for
+    # dictation, filled waveform bars for live voice.
+    assert '"Dictate"' in composer
+    assert '"Stop dictation"' in composer
+    assert 'aria-label="Live voice"' in composer
+    assert "<svg" in composer
+    # Dictation: tap to toggle; the transcript lands in the input
+    # box (App appends it), it is never auto-sent.
+    assert "SpeechRecognition" in composer
+    assert "onDictated" in composer
+    assert "setInput" in app
+    # STT language chip next to the mic (hi-IN / pa-IN included).
+    assert "stt-chip" in composer
+    assert "ASR_LANGUAGES" in composer
+    # Live voice: the shared loop, started only on tap; the button
+    # stays disabled without a local engine.
+    assert "useLiveVoice" in composer
+    assert "live.start()" in composer
+    assert "engine_available" in composer
+    # While live: state + level meter + End / Mute / Type instead
+    # always visible; Type instead ends live and focuses the input.
+    assert "End" in composer
+    assert "Mute" in composer
+    assert "Type instead" in composer
+    assert "level-meter" in composer
+    assert "onTypeInstead" in composer
+    assert "inputRef.current?.focus()" in app
+    # Spoken turns land in the thread as text: user transcript +
+    # Dot's reply both appended to chat, and the reply carries the
+    # open conversation id (backend: reply_text.conversation_id).
+    assert "onVoiceUser" in composer
+    assert "onVoiceReply" in composer
+    assert 'role: "user"' in app
+    assert 'role: "assistant"' in app
+    assert "conversation_id" in hook
+    # While live, the text composer is disabled — the voice turn
+    # owns the one-active-run slot.
+    assert "liveVoiceActive" in app
+    # No dead "Coming Soon" anywhere in the composer voice UI.
+    assert "Coming Soon" not in composer
+    assert "Coming Soon" not in app
 
 
 def test_voice_local_engines_honest():
     """Lane E (Nov 26): local STT/TTS exist when installed, and the
     pane says so — with the echo-guard measurement and the Kokoro
-    block stated plainly. Live conversation is STILL Coming Soon:
-    single turns only, never a live loop."""
+    block stated plainly. Live conversation's loop is wired (lane I,
+    Nov 26): the pane's live section starts only when a local engine
+    is installed — single turns still work the same either way."""
     voice = read_src("components/VoicePane.tsx")
     client = read_src("api/client.ts")
     # Local read-aloud + local PTT controls exist.
@@ -181,14 +259,17 @@ def test_voice_local_engines_honest():
     # Local audio never leaves the PC and is never stored.
     assert "never leaves" in voice
     assert "never stored" in voice
-    # The API surface exists, and live conversation is still not
-    # claimed anywhere.
+    # The API surface exists, and the live loop is wired (lane I) —
+    # honestly gated on a local engine, never claimed without one.
     assert "/api/voice/engines" in client
     assert "/api/voice/speak" in client
     assert "/api/voice/transcribe" in client
     assert "/api/voice/echo" in client
     assert "Live conversation — Live" not in voice
-    assert "Live conversation — Coming Soon" in voice
+    # The old "Coming Soon" box is gone (lane I): the live section
+    # is real now — Start stays disabled without an engine instead.
+    assert "Live conversation — Coming Soon" not in voice
+    assert "Start live conversation" in voice
 
 def test_chat_keeps_stop_and_plain_replies():
     """P1 behaviour must survive the rebuild: real stages, Stop.
