@@ -7,6 +7,7 @@ import {
   type DropInboxStatus,
   type DraftScore,
 } from "../api/client";
+import FileCard from "./FileCard";
 
 /** Drop Inbox — one user-chosen local folder, read-only.
  *
@@ -37,6 +38,10 @@ export default function DropInboxPane() {
     commit_after: string;
   } | null>(null);
   const [exportNote, setExportNote] = useState("");
+  // The committed export as a file card (spec 5b): name, size,
+  // [Download] [Open] — the destination path as text alone is not
+  // a download. Cleared when a new export is staged.
+  const [exportedFile, setExportedFile] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -183,6 +188,7 @@ export default function DropInboxPane() {
         setExportNote(
           `Exported to ${r.destination} — exported, not sent. Send it yourself.`,
         );
+        if (r.destination) setExportedFile(r.destination);
         setPendingExport(null);
         setApproved(null);
         refresh();
@@ -386,6 +392,12 @@ export default function DropInboxPane() {
         </div>
       )}
       {exportNote && <p className="hint">{exportNote}</p>}
+      {exportedFile && (
+        <FileCard
+          name={exportedFile.split(/[\\/]/).pop() || exportedFile}
+          path={exportedFile}
+        />
+      )}
     </div>
   );
 }

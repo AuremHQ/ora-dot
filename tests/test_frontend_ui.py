@@ -371,3 +371,152 @@ def test_frontend_build_passes():
         timeout=300,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+# --- Lane M: approval card into the thread + diff + file card (Nov 2026) ---
+
+def test_in_thread_approval_card():
+    """Spec 1: the approval card renders inline at the turn that
+    triggered it; the bottom dock is only the fallback for approvals
+    arriving in another section. The run id stamped on the assistant
+    message is what attaches a card to its turn; approvals the run
+    opened arrive with the run result, not only via the poll."""
+    app = read_src("App.tsx")
+    assert "inThreadForRun(m.run_id)" in app
+    assert "inThreadForRun(running.run_id)" in app
+    assert "fallbackInThread" in app
+    assert "run_id: s.run_id" in app
+    assert "pending_approvals" in app
+    assert "in-thread-approval" in app
+    # The dock stays — as the fallback, excluding cards already
+    # rendered in the thread.
+    assert "approval-dock" in app
+    assert "firstWaiting" in app
+    assert "!inThreadIds.has(a.id)" in app
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".in-thread-approval" in css
+
+
+def test_approval_input_guard():
+    """Spec 1, the dangerous failure: the card never steals focus
+    and never auto-focuses Approve; every Approve activation inside
+    300 ms of the card appearing is ignored."""
+    card = read_src("components/ApprovalCard.tsx")
+    assert "INPUT_GUARD_MS = 300" in card
+    assert "guardPassed()" in card
+    # No autoFocus prop anywhere (the word appears only in the
+    # header comment explaining the rule).
+    assert "autoFocus=" not in card and "autoFocus}" not in card
+    # The only .focus() calls are the trap's, inside the Tab handler:
+    # they move focus between buttons the user already tabbed into —
+    # never a focus grab on mount.
+    assert card.count(".focus()") == 2
+    assert "onCardKeyDown" in card
+    # The guard gates every Approve path, including the delete
+    # second-confirmation and "don't ask again".
+    assert card.count("if (guardPassed())") >= 3
+    app = read_src("App.tsx")
+    assert "autoFocus" not in app or "setupName" in app  # setup only
+
+
+def test_approval_diff_view():
+    """Spec 19: every file write shows a unified diff — summary on
+    the card, full diff behind Details, and the decided card keeps
+    the diff as its receipt. Per-file accept falls out of the design
+    (one card per write_file call); there is no Accept-all button."""
+    card = read_src("components/ApprovalCard.tsx")
+    assert "DiffView" in card
+    assert "diff-summary" in card
+    assert "See changes" in card
+    assert "diff-view" in card
+    assert "diff-add" in card and "diff-del" in card
+    assert "Accept all" not in card
+    client = read_src("api/client.ts")
+    assert "ApprovalDiff" in client
+    assert "diff?: ApprovalDiff | null" in client
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".diff-view" in css
+    assert ".diff-add" in css
+    assert ".diff-del" in css
+
+
+def test_approval_deny_with_reason_and_dont_ask():
+    """Spec 1 buttons: Approve / Approve + don't ask this kind /
+    Deny with reason. The grant covers one exact target only, is
+    revocable in the Approvals pane, and is never offered for
+    deletes."""
+    card = read_src("components/ApprovalCard.tsx")
+    assert "Approve + don&apos;t ask this kind again" in card
+    assert "grant_scope" in card
+    assert "Revoke it in Approvals" in card
+    assert "Deny" in card
+    assert "Why not? (optional)" in card
+    assert "Confirm deny" in card
+    assert 'approval.kind !== "delete"' in card
+    client = read_src("api/client.ts")
+    assert "dont_ask_again" in client
+    assert "reason" in client
+    assert "StandingGrant" in client
+    assert "/api/approvals/grants" in client
+    pane = read_src("components/ApprovalsPane.tsx")
+    assert "Don&apos;t ask again" in pane
+    assert "Revoke — ask again" in pane
+
+
+def test_file_card_one_pattern():
+    """Spec 5b: ONE file-card pattern for Drop Inbox export, browser
+    downloads, and media outputs. Never auto-downloads: the file only
+    downloads when Download is tapped, and a failure shows Retry.
+    NOTE (rebase onto main 88cb8558): the chat-export leg is GONE —
+    #45 removed the Export buttons and its test forbids them, so the
+    App.tsx staging (exportCards/stageExportCard) was dropped with
+    the buttons. FileCard itself + its three pane usages survive."""
+    assert (SRC / "components" / "FileCard.tsx").exists()
+    file_card = read_src("components/FileCard.tsx")
+    assert "Download" in file_card
+    assert "Open" in file_card
+    assert "Retry" in file_card
+    assert "Saved to Downloads" in file_card
+    assert "size unknown" in file_card
+    app = read_src("App.tsx")
+    assert "downloadText" not in app  # staging replaced auto-download
+    assert "FileCard" in read_src("components/DropInboxPane.tsx")
+    assert "FileCard" in read_src("components/BrowserAgentPane.tsx")
+    assert "FileCard" in read_src("components/StudioPane.tsx")
+    client = read_src("api/client.ts")
+    assert "/api/files/download" in client
+    assert "/api/files/info" in client
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".file-card" in css
+
+
+def test_focus_trap_esc_ctrl_z():
+    """G47: focus trap + Esc on cards; Ctrl+Z undoes the last Dot
+    write. Esc never decides the approval — it leaves the card and
+    returns focus to the composer. Ctrl+Z never fires while typing
+    (native text undo keeps working there)."""
+    card = read_src("components/ApprovalCard.tsx")
+    assert "onEscape" in card
+    assert '"Escape"' in card
+    assert '"Tab"' in card
+    assert "onCardKeyDown" in card
+    app = read_src("App.tsx")
+    assert "composerRef" in app
+    assert "onEscape={() => composerRef.current?.focus()}" in app
+    assert 'e.key.toLowerCase() !== "z"' in app
+    assert "isContentEditable" in app
+    assert "handleUndo(last.id)" in app
+
+
+def test_files_api_router_registered():
+    """The file-card download endpoint exists server-side and is
+    wired into the app."""
+    api_files = (ROOT / "backend" / "ora_dot" / "api" / "files.py")
+    assert api_files.exists()
+    text = api_files.read_text(encoding="utf-8")
+    assert "/api/files/download" in text
+    assert "/api/files/info" in text
+    assert "never downloadable" in text
+    main = (ROOT / "backend" / "ora_dot" / "main.py").read_text(
+        encoding="utf-8")
+    assert "files_router" in main

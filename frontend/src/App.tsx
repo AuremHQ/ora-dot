@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type Approval,
@@ -110,6 +110,12 @@ export default function App() {
   const [pendingFile, setPendingFile] = useState("");
   const [chatDragging, setChatDragging] = useState(false);
   const chatDragDepth = useRef(0);
+  // Composer focus target: Esc on an approval card returns focus
+  // here (G47) — the card never steals focus, Esc just leaves it.
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  // Deny reasons live on the approval objects themselves (see
+  // handleReject + loadApprovals): the durable record is the audit
+  // log; the card shows the session's display copy.
   // Plain-paper chat: the thread always stays scrolled to the
   // newest message (Teji, 2026-11-26 22:13) — on every new message,
   // unconditionally, not only when already near the bottom.
@@ -200,6 +206,11 @@ export default function App() {
         setApprovals((prev) =>
           r.approvals.map((a) => {
             const old = prev.find((p) => p.id === a.id);
+            // Keep the client-side deny reason the user typed: the
+            // server stores it in the audit log, not on the row.
+            const deny_reason = old?.deny_reason;
+            const withReason =
+              deny_reason !== undefined ? { ...a, deny_reason } : a;
             // Keep the live countdown when the poll returns the same
             // executed approval; start it from undo_until otherwise.
             if (
@@ -208,7 +219,7 @@ export default function App() {
               a.undo_until
             ) {
               if (old?.remaining !== undefined && old.status === "executed") {
-                return { ...a, remaining: old.remaining };
+                return { ...withReason, remaining: old.remaining };
               }
               const left = Math.max(
                 0,
@@ -216,9 +227,9 @@ export default function App() {
                   (new Date(a.undo_until).getTime() - Date.now()) / 1000,
                 ),
               );
-              return { ...a, remaining: left };
+              return { ...withReason, remaining: left };
             }
-            return a;
+            return withReason;
           }),
         );
         setApprovalsLoading(false);
@@ -291,8 +302,23 @@ export default function App() {
                 browser_agent_offer: s.result!.browser_agent_offer ?? null,
                 browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
                 received_at: new Date().toISOString(),
+                // In-thread approvals attach to their triggering
+                // turn through this run id (spec 1).
+                run_id: s.run_id,
               },
             ]);
+            // Approvals this run opened arrive with the result —
+            // merge them now so the card renders under its turn
+            // without waiting for the 3-second poll.
+            if (s.result.pending_approvals?.length) {
+              setApprovals((prev) => {
+                const known = new Set(prev.map((a) => a.id));
+                const fresh = (s.result!.pending_approvals as Approval[]).filter(
+                  (a) => !known.has(a.id),
+                );
+                return fresh.length > 0 ? [...prev, ...fresh] : prev;
+              });
+            }
             if (s.result.conversation_id) {
               setConversationId(s.result.conversation_id);
             }
@@ -349,10 +375,52 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
-  async function handleApprove(id: number, credentialAuthorized = false,
-                               autoResumeBrowserAgent = false) {
+  // G47: Ctrl+Z (Cmd+Z on Mac) undoes Dot's last file write — the
+  // most recently executed, still-undoable approval inside its
+  // 60-second window. Never fires while the user is typing: an
+  // input / textarea / select / contenteditable keeps its native
+  // text undo. When nothing is undoable, the key does nothing.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
+      if (e.key.toLowerCase() !== "z") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const last = [...approvals].reverse().find(
+        (a) =>
+          a.status === "executed" &&
+          a.undoable &&
+          (a.remaining ?? 0) > 0,
+      );
+      if (last) {
+        e.preventDefault();
+        handleUndo(last.id);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [approvals]);
+
+  async function handleApprove(
+    id: number,
+    credentialAuthorized = false,
+    dontAskAgain = false,
+    autoResumeBrowserAgent = false,
+  ) {
     try {
-      const res = await api.approvals.approve(id, credentialAuthorized);
+      const res = await api.approvals.approve(
+        id,
+        credentialAuthorized,
+        dontAskAgain,
+      );
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not approve.");
         return;
@@ -408,15 +476,20 @@ export default function App() {
     }
   }
 
-  async function handleReject(id: number) {
+  async function handleReject(id: number, reason?: string) {
     try {
-      const res = await api.approvals.reject(id);
+      const res = await api.approvals.reject(id, reason);
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not reject.");
         return;
       }
+      const clean = (reason ?? "").trim();
       setApprovals((prev) =>
-        prev.map((a) => (a.id === id ? res.approval! : a)),
+        prev.map((a) =>
+          a.id === id
+            ? { ...res.approval!, deny_reason: clean || undefined }
+            : a,
+        ),
       );
       loadAudit();
     } catch (e) {
@@ -618,8 +691,39 @@ export default function App() {
   // out. When Ollama IS down, chat is disabled and says so — no
   // invented reply, no wasted run.
   const ollamaDown = health !== null && !health.ollama_available;
+  // Spec 1 — in-thread approvals. A card belongs to the turn whose
+  // run id it carries: the assistant message App stamped with that
+  // run id when the run finished, or the turn still running. A
+  // pending chat approval with no matching turn (reloaded chat,
+  // cancelled run) falls back to the end of the thread. Everything
+  // else — browser-agent steps, scheduled runs, other conversations
+  // — stays in the bottom dock (firstWaiting below).
+  const turnRunIds = new Set(
+    chat.map((m) => m.run_id).filter((id): id is string => Boolean(id)),
+  );
+  const inThreadForRun = (runId: string | undefined) =>
+    runId ? approvals.filter((a) => a.run_id === runId) : [];
+  const fallbackInThread = approvals.filter(
+    (a) =>
+      (a.status === "pending" || a.status === "awaiting_second") &&
+      a.source === "chat" &&
+      (!a.run_id ||
+        (!turnRunIds.has(a.run_id) && running?.run_id !== a.run_id)),
+  );
+  const inThreadIds = new Set([
+    ...approvals
+      .filter(
+        (a) =>
+          a.run_id &&
+          (turnRunIds.has(a.run_id) || running?.run_id === a.run_id),
+      )
+      .map((a) => a.id),
+    ...fallbackInThread.map((a) => a.id),
+  ]);
   const firstWaiting = approvals.find(
-    (a) => a.status === "pending" || a.status === "awaiting_second",
+    (a) =>
+      (a.status === "pending" || a.status === "awaiting_second") &&
+      !inThreadIds.has(a.id),
   );
   const headerTitle =
     SECTIONS.find((s) => s.id === section)?.label ?? "Chat";
@@ -845,8 +949,8 @@ export default function App() {
                       {m.content}
                     </div>
                   ) : (
+                    <Fragment key={i}>
                     <div
-                      key={i}
                       className={`answer${
                         sourcesFromActions(m.actions).length === 0 &&
                         (m.citations?.length ?? 0) === 0
@@ -947,9 +1051,24 @@ export default function App() {
                         </p>
                       )}
                     </div>
+                    {inThreadForRun(m.run_id).map((a) => (
+                      <div key={a.id} className="in-thread-approval">
+                        <ApprovalCard
+                          approval={a}
+                          onApprove={(credentialAuthorized, dontAskAgain) =>
+                            handleApprove(a.id, credentialAuthorized, dontAskAgain)
+                          }
+                          onReject={(reason) => handleReject(a.id, reason)}
+                          onUndo={() => handleUndo(a.id)}
+                          onEscape={() => composerRef.current?.focus()}
+                        />
+                      </div>
+                    ))}
+                    </Fragment>
                   ),
                 )}
                 {running && (
+                  <>
                   <div className="running">
                     <div className="step">
                       <b>{running.stage_label || running.stage}</b>
@@ -982,7 +1101,34 @@ export default function App() {
                       Stop
                     </button>
                   </div>
+                  {inThreadForRun(running.run_id).map((a) => (
+                    <div key={a.id} className="in-thread-approval">
+                      <ApprovalCard
+                        approval={a}
+                        onApprove={(credentialAuthorized, dontAskAgain) =>
+                          handleApprove(a.id, credentialAuthorized, dontAskAgain)
+                        }
+                        onReject={(reason) => handleReject(a.id, reason)}
+                        onUndo={() => handleUndo(a.id)}
+                        onEscape={() => composerRef.current?.focus()}
+                      />
+                    </div>
+                  ))}
+                  </>
                 )}
+                {fallbackInThread.map((a) => (
+                  <div key={a.id} className="in-thread-approval">
+                    <ApprovalCard
+                      approval={a}
+                      onApprove={(credentialAuthorized, dontAskAgain) =>
+                        handleApprove(a.id, credentialAuthorized, dontAskAgain)
+                      }
+                      onReject={(reason) => handleReject(a.id, reason)}
+                      onUndo={() => handleUndo(a.id)}
+                      onEscape={() => composerRef.current?.focus()}
+                    />
+                  </div>
+                ))}
               </div>
             </div>
             <div className="composer-wrap">
@@ -1032,6 +1178,7 @@ export default function App() {
                 )}
                 <div className="input-row">
                   <textarea
+                    ref={composerRef}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -1154,11 +1301,17 @@ export default function App() {
           <div className="approval-dock">
             <ApprovalCard
               approval={firstWaiting}
-              onApprove={(credentialAuthorized) =>
-                handleApprove(firstWaiting.id, credentialAuthorized, true)
+              onApprove={(credentialAuthorized, dontAskAgain) =>
+                handleApprove(
+                  firstWaiting.id,
+                  credentialAuthorized,
+                  dontAskAgain,
+                  true,
+                )
               }
-              onReject={() => handleReject(firstWaiting.id)}
+              onReject={(reason) => handleReject(firstWaiting.id, reason)}
               onUndo={() => handleUndo(firstWaiting.id)}
+              onEscape={() => composerRef.current?.focus()}
               browserAgentRunId={
                 firstWaiting.run_id?.startsWith("browser-agent-")
                   ? Number(firstWaiting.run_id.replace("browser-agent-", "")) || null

@@ -795,12 +795,34 @@ approvals_router = APIRouter()
 
 @approvals_router.get("/api/approvals")
 def list_approvals_endpoint(status: str | None = None, request: Request = None):
-    return {"approvals": gates.list_approvals(_db(request), status)}
+    return {"approvals": gates.list_approvals(
+        _db(request), status, _settings(request))}
+
+
+@approvals_router.get("/api/approvals/grants")
+def list_grants_endpoint(request: Request):
+    """Standing "don't ask again" grants, for the Approvals pane's
+    revoke list. Each entry names the exact tool + target it covers.
+    NOTE: this route must stay above /api/approvals/{approval_id} —
+    FastAPI matches in registration order, and "grants" would
+    otherwise be read as an approval id."""
+    return {"grants": gates.list_standing_grants(_db(request))}
+
+
+@approvals_router.delete("/api/approvals/grants")
+def revoke_grant_endpoint(tool: str, target: str, request: Request):
+    """Revoke one standing grant. After this, the exact action asks
+    for approval again."""
+    revoked = gates.revoke_standing_grant(_db(request), tool, target)
+    if not revoked:
+        return JSONResponse(
+            {"error": "no such standing grant"}, status_code=404)
+    return {"ok": True}
 
 
 @approvals_router.get("/api/approvals/{approval_id}")
 def get_approval_endpoint(approval_id: int, request: Request):
-    found = gates.get_approval(_db(request), approval_id)
+    found = gates.get_approval(_db(request), approval_id, _settings(request))
     if found is None:
         return JSONResponse(
             {"error": f"approval {approval_id} not found"}, status_code=404)
@@ -821,8 +843,13 @@ class ApproveRequest(BaseModel):
     """POST /api/approvals/{id}/approve body. credential_authorized
     is the user's explicit checkbox on the approval card — True only
     when the user ticked "allow using my login for this step". It is
-    never set by the model; a missing body means False."""
+    never set by the model; a missing body means False.
+    dont_ask_again is the user's explicit "Approve + don't ask this
+    kind again" — it stores a standing grant for this exact tool +
+    target, only when the execution succeeds and the tool is
+    grantable (never deletes, shell, browser/GUI, credentials)."""
     credential_authorized: bool = False
+    dont_ask_again: bool = False
 
 
 @approvals_router.post("/api/approvals/{approval_id}/approve")
@@ -835,13 +862,25 @@ def approve_approval_endpoint(approval_id: int, request: Request,
         db, settings, approval_id, actor=actor,
         executor=_approval_executor(db, settings, actor),
         credential_authorized=bool(
-            body.credential_authorized) if body else False)
+            body.credential_authorized) if body else False,
+        dont_ask_again=bool(body.dont_ask_again) if body else False)
+
+
+class RejectRequest(BaseModel):
+    """POST /api/approvals/{id}/reject body. reason is the user's own
+    words from "Deny with reason" — optional, stored in the audit
+    log (local only) so the refusal is on the record."""
+    reason: str | None = None
 
 
 @approvals_router.post("/api/approvals/{approval_id}/reject")
-def reject_approval_endpoint(approval_id: int, request: Request):
-    return gates.reject(_db(request), approval_id,
-                        actor=access.request_actor(request))
+def reject_approval_endpoint(approval_id: int, request: Request,
+                             body: RejectRequest | None = None):
+    return gates.reject(
+        _db(request), approval_id,
+        actor=access.request_actor(request),
+        reason=body.reason if body else None,
+        settings=_settings(request))
 
 
 @approvals_router.post("/api/approvals/{approval_id}/undo")

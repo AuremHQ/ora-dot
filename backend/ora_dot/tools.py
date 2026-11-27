@@ -894,8 +894,24 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
             # (find_executed only returns result_ok rows) — the model
             # re-calls it, the gate opens a fresh approval, and the
             # user can retry.
-            done = gates.find_executed(db, gate.run_id or "", name, args or {})
-            if done is not None:
+            done = gates.find_executed(db, gate.run_id or "", name,
+                                       args or {}, settings)
+            if gates.has_standing_grant(db, name, args or {}, settings):
+                # "Don't ask this kind again": the user granted this
+                # exact tool + target a standing approval on an
+                # earlier card (one file / one document / one note —
+                # never deletes, shell, browser/GUI, or credentials).
+                # It runs at once; the audit trail says so, and the
+                # result carries the flag so the reply can be honest
+                # about why no card appeared.
+                try:
+                    result = handler(db, settings, args or {})
+                except Exception as e:  # noqa: BLE001 — tool errors are data
+                    result = {"ok": False, "error": str(e)}
+                result = dict(result) if isinstance(result, dict) else {
+                    "ok": False, "error": "bad tool result"}
+                result["standing_grant"] = True
+            elif done is not None:
                 stored = done.get("result") if isinstance(done, dict) else None
                 if isinstance(stored, dict) and stored.get("ok"):
                     result = dict(stored)
@@ -931,7 +947,8 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                     db, tool=name, args=args or {}, what=what, why=why,
                     files=files, kind=kind, source=gate.origin,
                     run_id=gate.run_id,
-                    conversation_id=gate.conversation_id)
+                    conversation_id=gate.conversation_id,
+                    settings=settings)
                 result = {"ok": False,
                           "error": "needs approval — the user must approve "
                                    "this exact action first",
