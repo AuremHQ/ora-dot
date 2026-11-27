@@ -380,18 +380,49 @@ export interface ApprovalResult {
 
 // Dot v2 — one scheduled task (rule 5: creating it IS the one-time
 // approval; it then runs silently, zero prompts at run time).
+// v2 scheduler extras: weekly / cron / once kinds, and task_type
+// 'digest' for the morning briefing.
 export interface ScheduledTask {
   id: number;
   name: string;
   instruction: string;
-  schedule_kind: "daily" | "interval";
+  schedule_kind: "daily" | "weekly" | "cron" | "interval" | "once";
   schedule_value: string;
+  task_type: "task" | "digest";
   enabled: boolean;
   created_at: string;
   updated_at: string;
   last_run_at: string | null;
   last_status: string | null;
   last_detail: string;
+}
+
+// v2 item 7.10 — a scheduled run's output waits here as a reviewable
+// draft. held_actions are the things the run wanted to publish and
+// did not (browser_click / browser_fill, held by the gate).
+export interface ScheduledDraft {
+  id: number;
+  task_id: number;
+  title: string;
+  content: string;
+  actions: { tool: string; ok: boolean }[];
+  held_actions: { tool: string; what: string }[];
+  status: "pending" | "reviewed" | "dismissed";
+  run_at: string;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+// v2 item 7.3 — Windows Task Scheduler status (supported: false on
+// non-Windows, with the reason in plain words).
+export interface WindowsSchedulerStatus {
+  ok: boolean;
+  supported: boolean;
+  reason?: string;
+  enabled_tasks: number;
+  windows_tasks: string[];
+  install_dir?: string;
+  error?: string;
 }
 
 // Browser agent (v2 item 6): one multi-step web task in the real
@@ -735,6 +766,53 @@ export const api = {
         `/api/tasks/${id}/run`,
         { method: "POST" },
       ),
+    // v2 item 7.5 — plain words become a real task ("remind me
+    // tomorrow at 9"). When the words name no time the server
+    // answers ok:false with examples, in plain words.
+    fromText: (text: string) =>
+      req<{ ok: boolean; task?: ScheduledTask; error?: string }>(
+        "/api/tasks/from-text",
+        { method: "POST", body: JSON.stringify({ text }) },
+      ),
+    // v2 item 7.4 — the morning briefing, one digest task.
+    createDigest: (time: string, days: string) =>
+      req<{ ok: boolean; task?: ScheduledTask; created?: boolean; error?: string }>(
+        "/api/tasks/digest",
+        { method: "POST", body: JSON.stringify({ time, days }) },
+      ),
+  },
+  // v2 item 7.10 — scheduled output waits as a reviewable draft.
+  drafts: {
+    list: (status?: string) =>
+      req<{ drafts: ScheduledDraft[] }>(
+        status ? `/api/drafts?status=${status}` : "/api/drafts",
+      ),
+    listForTask: (taskId: number) =>
+      req<{ drafts: ScheduledDraft[] }>(`/api/tasks/${taskId}/drafts`),
+    review: (id: number) =>
+      req<{ ok: boolean; draft?: ScheduledDraft; error?: string }>(
+        `/api/drafts/${id}/review`,
+        { method: "POST" },
+      ),
+    dismiss: (id: number) =>
+      req<{ ok: boolean; draft?: ScheduledDraft; error?: string }>(
+        `/api/drafts/${id}/dismiss`,
+        { method: "POST" },
+      ),
+  },
+  // v2 item 7.3 — Windows Task Scheduler: fire with the app closed
+  // or the PC asleep. Honest "not supported" on non-Windows.
+  windowsScheduler: {
+    status: () => req<WindowsSchedulerStatus>("/api/scheduler/windows-status"),
+    sync: () =>
+      req<{
+        ok: boolean;
+        registered?: string[];
+        already_registered?: string[];
+        removed?: string[];
+        errors?: string[];
+        error?: string;
+      }>("/api/scheduler/windows-sync", { method: "POST" }),
   },
   // Dot v2 Chrome extension: status + one gated action entry point.
   // The extension reads the od_desktop cookie and sends it as the

@@ -37,7 +37,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -186,13 +186,17 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 -- scheduled_tasks: rule 5 — a task approved once at scheduling time
 -- runs on its schedule with zero prompts. last_* say plainly what
--- happened on the last run.
+-- happened on the last run. task_type is 'task' or 'digest' (v12):
+-- a digest is the morning briefing, whose run waits as a draft.
+-- schedule_kind is 'daily', 'weekly', 'cron', 'interval' or 'once'
+-- (v2: weekly / cron / once added; times are the PC's local time).
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     instruction TEXT NOT NULL,
     schedule_kind TEXT NOT NULL,
     schedule_value TEXT NOT NULL,
+    task_type TEXT NOT NULL DEFAULT 'task',
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -200,6 +204,29 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     last_status TEXT,
     last_detail TEXT NOT NULL DEFAULT ''
 );
+
+-- scheduled_drafts (v12): a scheduled run's output waits here as a
+-- reviewable draft — Dot never publishes or sends on its own (7.10).
+-- content is the run's reply; actions_json is what ran (tool + ok);
+-- held_json is what the run wanted to publish and did NOT
+-- (browser_click / browser_fill, held by the gate). status is
+-- 'pending', 'reviewed' or 'dismissed'; a dismissed draft's held
+-- actions die with it and never run later.
+CREATE TABLE IF NOT EXISTS scheduled_drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES scheduled_tasks(id),
+    title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    actions_json TEXT NOT NULL DEFAULT '[]',
+    held_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    run_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drafts_status ON scheduled_drafts(status, id);
+CREATE INDEX IF NOT EXISTS idx_drafts_task ON scheduled_drafts(task_id, id);
 
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, id);
 CREATE INDEX IF NOT EXISTS idx_tasks_enabled ON scheduled_tasks(enabled, id);
@@ -358,6 +385,43 @@ CREATE INDEX IF NOT EXISTS idx_drop_inbox_version ON drop_inbox_items(filename, 
 
 
     @staticmethod
+    def _migrate_v12(conn: sqlite3.Connection) -> None:
+        """Idempotent v12 migration: scheduler extras (v2 items
+        7.2/7.4/7.10).
+
+        - scheduled_tasks.task_type ('task' | 'digest') for the
+          morning briefing. ALTER TABLE ... ADD COLUMN only when
+          missing, so a v11 database gets it on open.
+        - scheduled_drafts table (reviewable output of scheduled
+          runs). CREATE TABLE / CREATE INDEX IF NOT EXISTS, so
+          running it twice (or on a fresh database) is safe.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(scheduled_tasks)")}
+        if "task_type" not in existing:
+            conn.execute(
+                "ALTER TABLE scheduled_tasks ADD COLUMN task_type "
+                "TEXT NOT NULL DEFAULT 'task'")
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS scheduled_drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES scheduled_tasks(id),
+    title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    actions_json TEXT NOT NULL DEFAULT '[]',
+    held_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    run_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drafts_status ON scheduled_drafts(status, id);
+CREATE INDEX IF NOT EXISTS idx_drafts_task ON scheduled_drafts(task_id, id);
+""")
+
+
+    @staticmethod
     def _migrate_v10(conn: sqlite3.Connection) -> None:
         """Idempotent v10 migration: Voice pane settings table (PR #18).
 
@@ -414,8 +478,8 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 #   an existing entry, and never reuse a version. v7 was claimed by
 #   three PRs at once (#17/#18/#22), so P0 skipped to v8; the next
 #   migrations take v9, v10, v11 in merge order (#17→v9, #18→v10,
-#   #22→v11). SCHEMA_VERSION must stay equal to the highest version
-#   in this list.
+#   #22→v11), then v12 (scheduler extras). SCHEMA_VERSION must stay
+#   equal to the highest version in this list.
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 MIGRATIONS = [
@@ -423,6 +487,7 @@ MIGRATIONS = [
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
+    (12, Database._migrate_v12),
 ]
 
 

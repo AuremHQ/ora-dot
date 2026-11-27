@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, reminders, scheduler, skills, tools, vault, voice_settings, windows_scheduler
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -891,6 +891,104 @@ async def run_task_now_endpoint(task_id: int, request: Request):
         actor=access.request_actor(request))
     return {"ok": True, "task": scheduler.get_task(db, task_id),
             "result": result}
+
+
+class TaskFromText(BaseModel):
+    text: str
+
+
+@tasks_router.post("/api/tasks/from-text")
+def create_task_from_text_endpoint(body: TaskFromText, request: Request):
+    """Natural-language reminder (v2 item 7.5): "remind me tomorrow
+    at 9" becomes a real scheduled task. When the words name no time,
+    the answer says so plainly, with examples — it never invents a
+    schedule."""
+    parsed = reminders.parse_reminder(body.text)
+    if parsed is None:
+        # A validation failure, not a server error: like
+        # create_task's own {"ok": False, "error"} shape, this is a
+        # plain 200 so the message (with examples) reaches the user
+        # instead of a bare HTTP status.
+        return {"ok": False,
+                "error": "I could not find a time in that — try one of "
+                         "these: " + "; ".join(reminders.REMINDER_EXAMPLES)}
+    return scheduler.create_task(
+        _db(request), name=parsed["name"],
+        instruction=parsed["instruction"],
+        schedule_kind=parsed["schedule_kind"],
+        schedule_value=parsed["schedule_value"],
+        task_type=parsed["task_type"])
+
+
+class DigestCreate(BaseModel):
+    time: str = "08:00"
+    days: str = "weekdays"
+
+
+@tasks_router.post("/api/tasks/digest")
+def create_digest_endpoint(body: DigestCreate, request: Request):
+    """The morning briefing (v2 item 7.4): one digest task, created
+    once. Its run waits as a draft for the user to read. A second
+    call returns the existing briefing instead of a duplicate."""
+    return scheduler.create_digest_task(
+        _db(request), time=body.time, days=body.days)
+
+
+# --- Dot v2 scheduler extras: drafts + Windows wake (7.3 / 7.10) ---------
+# Drafts are the reviewable output of scheduled runs — the run's
+# reply plus anything it wanted to publish and did not. The Windows
+# routes register real Scheduled Tasks so due tasks fire with the
+# app closed or the PC asleep; on non-Windows they answer honestly
+# instead of failing.
+
+scheduler_router = APIRouter()
+
+
+@scheduler_router.get("/api/drafts")
+def list_drafts_endpoint(request: Request, status: str | None = None):
+    return {"drafts": scheduler.list_drafts(_db(request), status=status)}
+
+
+@scheduler_router.get("/api/tasks/{task_id}/drafts")
+def list_task_drafts_endpoint(task_id: int, request: Request):
+    if scheduler.get_task(_db(request), task_id) is None:
+        return JSONResponse(
+            {"error": f"task {task_id} not found"}, status_code=404)
+    return {"drafts": scheduler.list_drafts(_db(request), task_id=task_id)}
+
+
+@scheduler_router.post("/api/drafts/{draft_id}/review")
+def review_draft_endpoint(draft_id: int, request: Request):
+    return scheduler.review_draft(_db(request), draft_id)
+
+
+@scheduler_router.post("/api/drafts/{draft_id}/dismiss")
+def dismiss_draft_endpoint(draft_id: int, request: Request):
+    return scheduler.dismiss_draft(_db(request), draft_id)
+
+
+@scheduler_router.get("/api/scheduler/windows-status")
+def windows_status_endpoint(request: Request):
+    return windows_scheduler.windows_status(_db(request))
+
+
+@scheduler_router.post("/api/scheduler/windows-sync")
+def windows_sync_endpoint(request: Request):
+    """Register the Windows tasks for the enabled Dot tasks (plus the
+    15-minute sweeper), and remove Windows tasks whose Dot task is
+    gone or disabled. On non-Windows this answers "not supported"
+    instead of failing."""
+    return windows_scheduler.sync_windows_tasks(_db(request))
+
+
+@scheduler_router.delete("/api/scheduler/windows-tasks/{task_id}")
+def windows_unregister_endpoint(task_id: int, request: Request):
+    task = scheduler.get_task(_db(request), task_id)
+    if task is None:
+        return JSONResponse(
+            {"error": f"task {task_id} not found"}, status_code=404)
+    return windows_scheduler.unregister_task(
+        windows_scheduler.windows_task_name(task_id))
 
 
 # --- Dot v2: Chrome extension ----------------------------------------------
