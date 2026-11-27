@@ -37,6 +37,10 @@
   them); saved_prompts is the prompt library (title + body).
   conversations.temporary (v13) marks a temporary / incognito chat,
   which is never written to the database at all.
+- conversations flags + messages_fts (v14): pin / archive / trash /
+  branch columns on conversations, and an FTS5 full-text index over
+  messages (search across all history). FTS is best-effort: a SQLite
+  without FTS5 still runs, and search falls back to LIKE.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -46,7 +50,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -431,6 +435,7 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 
 
     @staticmethod
+    @staticmethod
     def _migrate_v13(conn: sqlite3.Connection) -> None:
         """Idempotent v13 migration: chat table-stakes (Dot v2 lane B).
 
@@ -476,6 +481,92 @@ CREATE TABLE IF NOT EXISTS saved_prompts (
             "ON conversations(project_id, updated_at DESC)")
 
 
+    @staticmethod
+    def _migrate_v14(conn: sqlite3.Connection) -> None:
+        """Idempotent v14 migration: chat search + pin / archive /
+        trash + branching (Lane C, Dot v2 items 1.5/1.8/1.9).
+
+        conversations gains four columns: pinned, archived, trashed
+        (all INTEGER 0/1, default 0) and parent_id (the conversation
+        a branch came from, NULL otherwise). Trash is recoverable by
+        design — nothing here deletes a row.
+
+        messages_fts is an FTS5 index over message content AND
+        conversation titles (G24 — search must be a real full-text
+        index, not LIKE %q%, and must find a chat by its title as
+        well as by its messages). It is kept in sync by three
+        triggers (insert / delete / update) and backfilled from
+        existing messages. Renaming a conversation re-indexes its
+        titles — see chat_history.set_flags. FTS5 is required for
+        search: if this SQLite was built without it, the DDL raises
+        and is caught here so startup never fails over search, and
+        chat_history.search_conversations then returns a plain error
+        instead of silently scanning with LIKE. The backfill only
+        indexes rows not already indexed, so running it twice is safe.
+        If the table exists from the pre-G24 shape (no title column)
+        it is rebuilt — that shape never shipped, so no real index
+        is lost.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(conversations)")}
+        for column, ddl in (
+            ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+            ("archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("trashed", "INTEGER NOT NULL DEFAULT 0"),
+            ("parent_id", "TEXT"),
+        ):
+            if column not in existing:
+                conn.execute(
+                    f"ALTER TABLE conversations ADD COLUMN {column} {ddl}")
+        try:
+            fts_cols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(messages_fts)")}
+            if fts_cols and "title" not in fts_cols:
+                conn.execute("DROP TABLE messages_fts")
+                for trigger in ("messages_fts_insert",
+                                "messages_fts_delete",
+                                "messages_fts_update"):
+                    conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            conn.execute("""
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    content, title, conversation_id UNINDEXED, role UNINDEXED,
+    created_at UNINDEXED, tokenize='porter unicode61'
+);
+""")
+            conn.executescript("""
+CREATE TRIGGER IF NOT EXISTS messages_fts_insert
+AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, content, title, conversation_id, role, created_at)
+  VALUES (new.id, new.content,
+          (SELECT title FROM conversations WHERE id = new.conversation_id),
+          new.conversation_id, new.role, new.created_at);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_delete
+AFTER DELETE ON messages BEGIN
+  DELETE FROM messages_fts WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_update
+AFTER UPDATE ON messages BEGIN
+  DELETE FROM messages_fts WHERE rowid = old.id;
+  INSERT INTO messages_fts(rowid, content, title, conversation_id, role, created_at)
+  VALUES (new.id, new.content,
+          (SELECT title FROM conversations WHERE id = new.conversation_id),
+          new.conversation_id, new.role, new.created_at);
+END;
+""")
+            conn.execute("""
+INSERT INTO messages_fts(rowid, content, title, conversation_id, role, created_at)
+SELECT m.id, m.content, c.title, m.conversation_id, m.role, m.created_at
+FROM messages m JOIN conversations c ON c.id = m.conversation_id
+WHERE NOT EXISTS (SELECT 1 FROM messages_fts WHERE rowid = m.id)
+""")
+        except sqlite3.Error:
+            # No FTS5 in this SQLite build — search reports it plainly.
+            pass
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -489,7 +580,9 @@ CREATE TABLE IF NOT EXISTS saved_prompts (
 #   three PRs at once (#17/#18/#22), so P0 skipped to v8; the next
 #   migrations take v9, v10, v11 in merge order (#17→v9, #18→v10,
 #   #22→v11). SCHEMA_VERSION must stay equal to the highest version
-#   in this list.
+#   in this list. v12 is lane A (session summary), v13 is lane B
+#   (projects / saved prompts), v14 is Lane C (chat search +
+#   pin/archive/trash + branch, Dot v2 items 1.5/1.8/1.9).
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 MIGRATIONS = [
@@ -499,6 +592,7 @@ MIGRATIONS = [
     (11, Database._migrate_v11),
     (12, Database._migrate_v12),
     (13, Database._migrate_v13),
+    (14, Database._migrate_v14),
 ]
 
 

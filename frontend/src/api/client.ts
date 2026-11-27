@@ -57,6 +57,12 @@ export interface ConversationDetail {
   title: string;
   project_id: number | null;
   temporary: boolean;
+  // Lane C (rebase): pin / archive / trash flags + branch parent,
+  // so the history panel can show state without a second fetch.
+  pinned: boolean;
+  archived: boolean;
+  trashed: boolean;
+  parent_id: string | null;
   // Lane A (3.2/3.7): the stored session summary, the message count,
   // and the context usage of this history against the current
   // window (estimates — see ContextUsage).
@@ -223,6 +229,15 @@ export interface ConversationRow {
   created_at: string;
   updated_at: string;
   message_count: number;
+  // Lane A (3.2): the stored session summary, so the list can show
+  // what each chat was about without reopening it.
+  summary?: string;
+  // Lane C (rebase dedup): pin / archive / trash flags + branch
+  // parent — the single list endpoint returns these for every row.
+  pinned: boolean;
+  archived: boolean;
+  trashed: boolean;
+  parent_id: string | null;
 }
 
 export interface Project {
@@ -651,6 +666,48 @@ export interface BuiltinPlugin {
   description: string;
 }
 
+// One full-text search hit: a short snippet around the match, never
+// the whole message. The hit itself is wrapped in [brackets] by
+// SQLite; the panel marks it without injecting HTML. `field` says
+// where the hit was — "title" (the chat's title matched) or
+// "content" (a message matched). One row per conversation.
+export interface SearchMatch {
+  conversation_id: string;
+  title: string;
+  role: string;
+  created_at: string;
+  snippet: string;
+  field: "title" | "content";
+  rank: number;
+}
+
+// One chat in an import preview: what the user ticks before Confirm.
+export interface ImportPreviewConversation {
+  title: string;
+  created_at: string;
+  message_count: number;
+  first_message: string;
+}
+
+export interface ImportPreview {
+  ok: boolean;
+  format?: "chatgpt" | "claude" | "gemini";
+  filename?: string;
+  conversations?: ImportPreviewConversation[];
+  total_messages?: number;
+  skipped?: number;
+  warnings?: string[];
+  error?: string;
+}
+
+export interface ImportResult {
+  ok: boolean;
+  imported?: number;
+  messages?: number;
+  conversation_ids?: string[];
+  error?: string;
+}
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -752,10 +809,19 @@ export const api = {
   // Conversations (Dot v2 chat table-stakes): list, reopen, move to
   // a project, edit one of your messages + re-run, regenerate.
   conversations: {
-    list: (project_id?: number | null) =>
-      req<{ conversations: ConversationRow[] }>(
-        project_id ? `/api/conversations?project_id=${project_id}` : "/api/conversations",
-      ),
+    // List: project_id filters to one project (Projects bar);
+    // state filters by Lane C history state (active default —
+    // not archived, not trashed — pinned, archived, trash, all).
+    // Either, both, or neither may be given.
+    list: (project_id?: number | null, state?: string) => {
+      const params = new URLSearchParams();
+      if (project_id) params.set("project_id", String(project_id));
+      if (state) params.set("state", state);
+      const query = params.toString();
+      return req<{ conversations: ConversationRow[] }>(
+        query ? `/api/conversations?${query}` : "/api/conversations",
+      );
+    },
     get: (id: string) =>
       req<ConversationDetail>(
         `/api/conversations/${encodeURIComponent(id)}`,
@@ -774,6 +840,54 @@ export const api = {
         `/api/conversations/${encodeURIComponent(id)}/messages/${message_id}/edit`,
         { method: "POST", body: JSON.stringify({ content }) },
       ),
+    // Lane C — chat history: search / pin / archive / trash /
+    // restore / delete-forever / branch / import. Delete forever
+    // needs the chat in trash first plus two confirmations (the
+    // panel arms, then confirms); import previews first and writes
+    // nothing until Confirm.
+    search: (q: string, includeTrashed = false) =>
+      req<{ ok: boolean; matches: SearchMatch[]; error?: string }>(
+        `/api/conversations/search?q=${encodeURIComponent(q)}` +
+          (includeTrashed ? "&include_trashed=true" : ""),
+      ),
+    patch: (id: string, patch: { pinned?: boolean; archived?: boolean; title?: string }) =>
+      req<{ ok: boolean; conversation?: ConversationRow; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}`,
+        { method: "PATCH", body: JSON.stringify(patch) },
+      ),
+    trash: (id: string) =>
+      req<{ ok: boolean; conversation?: ConversationRow; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}/trash`,
+        { method: "POST" },
+      ),
+    restore: (id: string) =>
+      req<{ ok: boolean; conversation?: ConversationRow; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}/restore`,
+        { method: "POST" },
+      ),
+    remove: (id: string, confirm: boolean, confirmAgain: boolean) =>
+      req<{ ok: boolean; deleted?: string; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again: confirmAgain }),
+        },
+      ),
+    branch: (id: string, messageId: number) =>
+      req<{ ok: boolean; conversation?: ConversationRow; message_count?: number; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}/branch`,
+        { method: "POST", body: JSON.stringify({ message_id: messageId }) },
+      ),
+    importPreview: (filename: string, content: string) =>
+      req<ImportPreview>("/api/conversations/import/preview", {
+        method: "POST",
+        body: JSON.stringify({ filename, content }),
+      }),
+    importConfirm: (filename: string, content: string, selected?: number[]) =>
+      req<ImportResult>("/api/conversations/import/confirm", {
+        method: "POST",
+        body: JSON.stringify({ filename, content, selected }),
+      }),
   },
   // Projects: folders for conversations. Deleting one never deletes
   // a chat — its conversations are unassigned.

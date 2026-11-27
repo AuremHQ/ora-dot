@@ -6,8 +6,10 @@ project never deletes a chat: its conversations are unassigned
 first (project_id -> NULL) and stay exactly where they were.
 
 Listing conversations is here too: newest activity first, with the
-message count, optionally filtered to one project. Temporary
-(incognito) chats are never stored, so they never appear here.
+message count, optionally filtered to one project and by history
+state (active / pinned / archived / trash / all — Lane C rebase
+dedup). Temporary (incognito) chats are never stored, so they
+never appear here.
 """
 
 from . import audit
@@ -89,23 +91,50 @@ def delete_project(db: Database, project_id: int) -> dict:
     return {"ok": True, "project": row_to_dict(row)}
 
 
-def list_conversations(db: Database, project_id: int | None = None) -> list[dict]:
+def list_conversations(db: Database, project_id: int | None = None,
+                       state: str = "active") -> list[dict]:
+    """List conversations, newest activity first, with the message
+    count, optionally filtered to one project — and, since the Lane C
+    rebase dedup, by history state (the single GET /api/conversations
+    endpoint serves both callers; Lane C's own list endpoint was
+    dropped, never a second route). state: active (default — not
+    archived, not trashed) | pinned | archived | trash | all. Rows
+    also carry Lane C's pinned / archived / trashed / parent_id
+    flags (booleans) plus lane A's summary, so the history panel
+    and the Projects bar read the same rows. Pinned chats come
+    first, then newest first. An unknown state raises ValueError
+    (the endpoint turns it into a 400, never a silent empty list)."""
+    where = {
+        "all": "1 = 1",
+        "active": "c.trashed = 0 AND c.archived = 0",
+        "pinned": "c.trashed = 0 AND c.pinned = 1",
+        "archived": "c.trashed = 0 AND c.archived = 1",
+        "trash": "c.trashed = 1",
+    }.get(state)
+    if where is None:
+        raise ValueError(f"unknown conversation state: {state}")
+    select = (
+        "SELECT c.id, c.title, c.summary, c.project_id, c.temporary, "
+        "c.pinned, c.archived, c.trashed, c.parent_id, "
+        "c.created_at, c.updated_at, COUNT(m.id) AS message_count "
+        "FROM conversations c LEFT JOIN messages m "
+        "ON m.conversation_id = c.id ")
     if project_id is None:
-        rows = db.query(
-            "SELECT c.id, c.title, c.summary, c.project_id, c.temporary, "
-            "c.created_at, c.updated_at, COUNT(m.id) AS message_count "
-            "FROM conversations c LEFT JOIN messages m "
-            "ON m.conversation_id = c.id "
-            "GROUP BY c.id ORDER BY c.updated_at DESC")
+        rows = db.query(select + f"WHERE {where} "
+                        "GROUP BY c.id ORDER BY c.pinned DESC, "
+                        "c.updated_at DESC")
     else:
-        rows = db.query(
-            "SELECT c.id, c.title, c.summary, c.project_id, c.temporary, "
-            "c.created_at, c.updated_at, COUNT(m.id) AS message_count "
-            "FROM conversations c LEFT JOIN messages m "
-            "ON m.conversation_id = c.id WHERE c.project_id = ? "
-            "GROUP BY c.id ORDER BY c.updated_at DESC",
-            (project_id,))
-    return [row_to_dict(r) for r in rows]
+        rows = db.query(select + f"WHERE c.project_id = ? AND {where} "
+                        "GROUP BY c.id ORDER BY c.pinned DESC, "
+                        "c.updated_at DESC",
+                        (project_id,))
+    out = []
+    for r in rows:
+        d = row_to_dict(r)
+        for key in ("pinned", "archived", "trashed"):
+            d[key] = bool(d[key])
+        out.append(d)
+    return out
 
 
 def set_conversation_project(db: Database, conversation_id: str,

@@ -22,6 +22,7 @@ import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import ChatExportMenu from "./components/ChatExportMenu";
+import ChatHistoryPanel from "./components/ChatHistoryPanel";
 import CitedSourcesPane from "./components/CitedSourcesPane";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
@@ -103,6 +104,11 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  // Lane C — past chats / search / import panel (open from the
+  // composer actions). Branching a chat runs through handleBranch
+  // below; only messages loaded from the server carry an id.
+  const [histOpen, setHistOpen] = useState(false);
+  const [branchBusy, setBranchBusy] = useState(false);
   // Browser Agent prefill from a chat handoff offer.
   const [browserAgentTask, setBrowserAgentTask] = useState("");
   const [browserAgentRunId, setBrowserAgentRunId] = useState<number | null>(null);
@@ -1063,6 +1069,52 @@ export default function App() {
     });
   }
 
+  // Lane C — open a past conversation: the server returns the
+  // messages WITH their database ids, so each one can branch.
+  async function openConversation(id: string) {
+    try {
+      const d = await api.conversations.get(id);
+      setChat(
+        d.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+        })),
+      );
+      setConversationId(d.id);
+      // Lane A (3.2): reopening a chat with a stored summary shows
+      // the "picking up where you left off" note once — same as
+      // loadConversation below.
+      if (d.summary) setResumeSummary(d.summary);
+      setResumeDismissed(false);
+      setEditingId(null);
+      setAttachments([]);
+      setError("");
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // Lane C — branch the open conversation from one message: the new
+  // chat holds the messages up to and including that message, and
+  // opens at once. The original is untouched.
+  async function handleBranch(messageId: number) {
+    if (!conversationId || branchBusy) return;
+    setBranchBusy(true);
+    try {
+      const r = await api.conversations.branch(conversationId, messageId);
+      if (!r.ok || !r.conversation) {
+        setError(r.error || "Could not branch this chat.");
+        return;
+      }
+      await openConversation(r.conversation.id);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBranchBusy(false);
+    }
+  }
+
   function revokeThumb(a: Attachment) {
     if (a.thumbUrl) URL.revokeObjectURL(a.thumbUrl);
   }
@@ -1422,6 +1474,13 @@ export default function App() {
                 New chat
               </button>
             </div>
+            {histOpen && (
+              <ChatHistoryPanel
+                openConversationId={conversationId}
+                onOpenConversation={openConversation}
+                onNewChat={newChat}
+              />
+            )}
             <div
               ref={threadRef}
               className={`thread dropzone${chatDragging ? " dragging" : ""}`}
@@ -1550,6 +1609,17 @@ export default function App() {
                             >
                               Edit
                             </button>
+                            {m.id != null && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => handleBranch(m.id as number)}
+                                disabled={branchBusy}
+                                title="Continue this chat separately from this message"
+                              >
+                                Branch from here
+                              </button>
+                            )}
                           </div>
                         </>
                       )}
@@ -1746,6 +1816,17 @@ export default function App() {
                         >
                           Regenerate
                         </button>
+                        {m.id != null && (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => handleBranch(m.id as number)}
+                            disabled={branchBusy}
+                            title="Continue this chat separately from this message"
+                          >
+                            Branch from here
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -2025,6 +2106,14 @@ export default function App() {
                     input={input}
                     onInsert={(text) => setInput(text)}
                   />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setHistOpen((v) => !v)}
+                    aria-expanded={histOpen}
+                  >
+                    {histOpen ? "Hide past chats" : "Past chats"}
+                  </button>
                   <button
                     type="button"
                     className={`btn btn-sm temp-toggle${temporary ? " on" : ""}`}
