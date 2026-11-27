@@ -521,6 +521,50 @@ export interface VoiceLastReply {
   conversation_id: string | null;
 }
 
+// Published voice latency (lane I, v2 2.8): barge-in decision latency
+// measured on synthetic audio, plus utterance-end -> first-audio
+// p50/p95 from the turns stored on this PC. p95 is null until a real
+// turn has been measured — never filled in from another machine.
+export interface VoiceLatency {
+  barge_in: {
+    decision_audio_ms: number;
+    stop_callback_wall_ms: number;
+    onset_to_stop_ms: number;
+    frames_to_trip: number;
+    reps: number;
+    median_wall_ms: number;
+    p95_wall_ms: number;
+    target_ms: number;
+    target_met_decision_only: boolean;
+    note: string;
+  };
+  turns: {
+    count: number;
+    target_ms: number;
+    target_met_count: number;
+    p50_total_ms: number | null;
+    p95_total_ms: number | null;
+    p50_tts_first_ms: number | null;
+    p95_tts_first_ms: number | null;
+    engine: string | null;
+  };
+  first_useful_audio_target_ms: number;
+  measured_with: string;
+  note: string;
+}
+
+// Live conversation status (lane I, v2 2.3): whether Dot can hold a
+// spoken conversation right now — only when a local STT + TTS engine
+// is installed. Audio stays on the PC either way.
+export interface VoiceLiveStatus {
+  engine_available: boolean;
+  stt: string;
+  tts: string;
+  sessions: Array<{ session_id: string; state: string }>;
+  sample_rate: number;
+  note: string;
+}
+
 // Local voice engines (lane E, Nov 26 — v2 items 2.1 / 2.2 / 2.13 /
 // 9.3): probed on the PC by GET /api/voice/engines. `installed` is
 // false with a reason + hint when nothing is installed — local
@@ -1479,6 +1523,12 @@ export const api = {
       ),
     bargeIn: () => req<VoiceBargeIn>("/api/voice/barge-in"),
     lastReply: () => req<VoiceLastReply>("/api/voice/last-reply"),
+    // Live conversation (lane I): the published latency numbers and
+    // whether the local engines are installed. The audio itself flows
+    // over the /api/voice/live WebSocket (see VoicePane).
+    latency: () => req<VoiceLatency>("/api/voice/latency"),
+    liveStatus: () => req<VoiceLiveStatus>("/api/voice/live/status"),
+
     engines: () => req<VoiceEngines>("/api/voice/engines"),
     echo: () => req<VoiceEcho>("/api/voice/echo"),
     // Local TTS: returns a playable WAV blob URL on success, or the

@@ -1302,3 +1302,83 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   font-size: 12px;
   padding: 8px 14px;
 }
+
+/* Voice in the composer (spec 15): small inline mic + waveform
+ * buttons under the input row. No full-screen orb, no emoji icons —
+ * inline SVG only. Pulsing dot + level meter while live. */
+.composer-voice { margin-top: 8px; }
+.composer-voice-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.composer-voice-live {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.stt-chip {
+  font: inherit;
+  font-size: 12px;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 6px;
+}
+.stt-chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.mic-btn,
+.live-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.mic-btn:hover,
+.live-btn:hover { border-color: var(--muted); }
+.mic-btn:disabled,
+.live-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.mic-btn.active,
+.live-btn.active {
+  border-color: var(--accent, #2f7d4f);
+  color: var(--accent, #2f7d4f);
+}
+.live-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #c0392b;
+  animation: live-pulse 1.2s ease-in-out infinite;
+}
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+.level-meter {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+  min-width: 80px;
+}
+.level-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent, #2f7d4f);
+  transition: width 60ms linear;
+}

@@ -25,6 +25,7 @@ import BrowserAgentPane from "./components/BrowserAgentPane";
 import ChatExportMenu from "./components/ChatExportMenu";
 import ChatHistoryPanel from "./components/ChatHistoryPanel";
 import CitedSourcesPane from "./components/CitedSourcesPane";
+import ComposerVoice from "./components/ComposerVoice";
 import CommandPalette, {
   type PaletteCommand,
 } from "./components/CommandPalette";
@@ -60,8 +61,10 @@ import { useCompactSidebar } from "./hooks/useCompactSidebar";
  * stops only that run. Answers show source cards built from what the
  * run actually read; an answer that read nothing is shown uncited.
  * Voice is live for read-aloud + push-to-talk (browser speech);
- * live conversation is honestly Coming Soon — no ASR/TTS engine on
- * the PC yet. Approvals are real (Dot v2): a change shows an
+ * live conversation's loop is wired (WebSocket mic -> agent turn ->
+ * TTS audio, barge-in live) but starts only when a local STT + TTS
+ * engine is installed — until then Start stays disabled, honestly.
+ * Approvals are real (Dot v2): a change shows an
  * exact action card and runs only on Approve; deletes need two
  * confirmations; approved changes get a 60-second Undo. */
 
@@ -104,6 +107,11 @@ export default function App() {
   const [openExcerpts, setOpenExcerpts] = useState<Record<string, string>>({});
   const [excerptMissing, setExcerptMissing] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
+  // Live voice in the composer (lane I, spec 15): while a live
+  // session runs, the text composer is disabled — the voice turn
+  // owns the one-active-run slot.
+  const [liveVoiceActive, setLiveVoiceActive] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [skillId, setSkillId] = useState("");
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
@@ -1075,7 +1083,7 @@ export default function App() {
 
   async function send(prefill?: string) {
     const text = (prefill ?? input).trim();
-    if ((!text && attachments.length === 0) || sending || running || ollamaDown) return;
+    if ((!text && attachments.length === 0) || sending || running || ollamaDown || liveVoiceActive) return;  // lane I: voice turn owns the run slot
     // "Add to Documents" files are saved first, at send. A file
     // whose save fails falls back to riding with the turn instead
     // of blocking it — the error above says what happened.
@@ -2385,7 +2393,10 @@ export default function App() {
                     }}
                   />
                   <textarea
-                    ref={composerRef}
+                    ref={(el) => {
+                      composerRef.current = el;
+                      inputRef.current = el;
+                    }}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -2411,7 +2422,7 @@ export default function App() {
                     }
                     rows={1}
                     aria-label="Ask Dot"
-                    disabled={ollamaDown}
+                    disabled={ollamaDown || liveVoiceActive}
                   />
                   <button
                     type="button"
@@ -2421,7 +2432,8 @@ export default function App() {
                       (!input.trim() && attachments.length === 0) ||
                       sending ||
                       !!running ||
-                      ollamaDown
+                      ollamaDown ||
+                      liveVoiceActive
                     }
                   >
                     Send
@@ -2517,12 +2529,42 @@ export default function App() {
                     type="button"
                     className="chat-clear"
                     onClick={clearChat}
-                    disabled={chat.length === 0 || !!running || sending}
+                    disabled={
+                      chat.length === 0 ||
+                      !!running ||
+                      sending ||
+                      liveVoiceActive
+                    }
                     title="Clear this chat"
                   >
                     Clear
                   </button>
                 </div>
+                <ComposerVoice
+                  conversationId={conversationId}
+                  onConversationId={setConversationId}
+                  onVoiceUser={(text) =>
+                    setChat((c) => [...c, { role: "user", content: text }])
+                  }
+                  onVoiceReply={(text) =>
+                    setChat((c) => [
+                      ...c,
+                      {
+                        role: "assistant",
+                        content: text,
+                        received_at: new Date().toISOString(),
+                      },
+                    ])
+                  }
+                  onDictated={(text) =>
+                    setInput((prev) =>
+                      prev ? `${prev} ${text}` : text,
+                    )
+                  }
+                  onTypeInstead={() => inputRef.current?.focus()}
+                  onLiveActiveChange={setLiveVoiceActive}
+                  disabled={sending || !!running || ollamaDown}
+                />
               </div>
             </div>
           </>
