@@ -19,7 +19,8 @@ from .api import (
     browser_router,
     chat_router, citations_router, documents_router, extension_router,
     health_router, media_router, memory_router, notes_router, pairing_router,
-    plugins_router, profile_router, setup_router, skills_router,
+    plugins_router, profile_router, projects_router, prompts_router,
+    setup_router, skills_router,
     tasks_router, tools_router, vault_router, voice_router,
 )
 from .demo_invoices import router as demo_invoices_router
@@ -83,6 +84,8 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(chat_router)
+    app.include_router(projects_router)
+    app.include_router(prompts_router)
     app.include_router(citations_router)
     app.include_router(tools_router)
     app.include_router(audit_router)

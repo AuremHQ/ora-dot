@@ -163,16 +163,110 @@ def test_chat_keeps_stop_and_plain_replies():
     chips + Clear, and the thread always scrolls to the newest."""
     app = read_src("App.tsx")
     assert "Stop" in app
+    # Preview match (#45): no per-answer export, no metadata footer
+    # in a reply — the per-answer exportMessage is gone for good.
     assert "Export chat" not in app
     assert "Export this answer" not in app
     assert "meta-strip" not in app
     assert "AnswerMeta" not in app
+    # Dot v2 chat table-stakes (lane B): the chat-level Export lives
+    # in ChatExportMenu (Markdown / Word / PDF) in the composer
+    # tools row — the export itself still exists, just not per-answer.
+    assert "ChatExportMenu" in app
+    export_menu = read_src("components/ChatExportMenu.tsx")
+    assert "Export chat" in export_menu
+    assert "Markdown (.md)" in export_menu
+    assert "Word (.docx)" in export_menu
+    assert "PDF" in export_menu
     assert "stage_label" in app
     assert "Check unpaid invoices" in app
     assert "chat-clear" in app
     assert "scrollHeight" in app
     # No fake percentage anywhere in the chat flow.
     assert "100%" not in all_src_text()
+
+
+def test_chat_table_stakes_ui():
+    """Dot v2 chat table-stakes (lane B): edit / regenerate / copy,
+    drag-drop attach, auto-title (backend), projects, custom
+    instructions, prompt library, Markdown answers, temporary
+    chats, onboarding — all wired in the chat UI."""
+    app = read_src("App.tsx")
+    # 1.12 / 1.13 — edit + regenerate + copy on every message.
+    assert "Regenerate" in app
+    assert "regenerateFrom" in app
+    assert "saveEdit" in app
+    assert "Save & re-run" in app
+    assert "copyMessage" in app
+    assert '"Copied"' in app
+    # 1.17 — drag-drop attaches files to the turn (multi-file).
+    assert "addAttachmentFiles" in app
+    assert "attach-chip" in app
+    # Spec 23 — preview chips: name, size, thumbnail, per-file
+    # "Just this message" vs "Add to Documents", × to remove;
+    # drop, paste, and the + picker all feed the same chips.
+    assert "attach-thumb" in app
+    assert "attach-size" in app
+    assert "attach-dest" in app
+    assert "Just this message" in app
+    assert "Add to Documents" in app
+    assert "removeAttachment" in app
+    assert "setAttachmentDestination" in app
+    assert "onPaste" in app
+    assert "clipboardData" in app
+    assert "createObjectURL" in app
+    assert "revokeObjectURL" in app
+    assert "cannot see images yet" in app
+    styles = read_src("styles.css")
+    assert ".attach-thumb" in styles
+    assert ".attach-dest" in styles
+    # G8 — clipboard write: one engine for copy message, copy last
+    # answer, copy code, copy table; "Copied" only on a real write.
+    clipboard = read_src("clipboard.ts")
+    assert "copyTextToClipboard" in clipboard
+    assert "navigator.clipboard.writeText" in clipboard
+    assert "execCommand" in clipboard
+    assert "copyLastAnswer" in app
+    assert "Copy last answer" in app
+    assert "copyTextToClipboard" in app
+    markdown = read_src("components/Markdown.tsx")
+    assert "Copy table" in markdown
+    assert "copy-table" in markdown
+    assert "tableToTsv" in markdown
+    assert "copyTextToClipboard" in markdown
+    # 1.14 — temporary (incognito) chats.
+    assert "Temporary" in app
+    assert "temporary ? null : conversationId" in app
+    # 1.6 — projects bar above the thread.
+    assert "ProjectsBar" in app
+    assert "projects-bar" in read_src("styles.css")
+    # 1.16 — prompt library in the composer.
+    assert "PromptLibrary" in app
+    # 1.21 — clean export menu (see test_chat_keeps_stop_and_export).
+    assert "ChatExportMenu" in app
+    # 11.11 — first-run guided onboarding, once.
+    assert "Onboarding" in app
+    assert "ONBOARDING_KEY" in app
+    # 1.11 — Markdown answers (tables, code, LaTeX) via StructuredAnswer.
+    structured = read_src("components/StructuredAnswer.tsx")
+    assert "Markdown" in structured
+    markdown = read_src("components/Markdown.tsx")
+    assert "marked" in markdown
+    assert "DOMPurify" in markdown
+    assert "katex" in markdown
+    assert "highlightElement" in markdown
+    assert "Copy code" in markdown
+    # 1.10 — custom instructions + persona live in the Profile pane.
+    profile_pane = read_src("components/ProfilePane.tsx")
+    assert "Custom instructions" in profile_pane
+    assert "persona" in profile_pane.lower()
+    # Message ids (edit/regenerate target one exact message).
+    client = read_src("api/client.ts")
+    assert "regenerate" in client
+    assert "editMessage" in client
+    assert "conversations" in client
+    assert "projects" in client
+    assert "prompts" in client
 
 
 def test_uncited_answers_are_marked():
@@ -202,17 +296,26 @@ def test_approval_undo_window():
 
 
 def test_upload_and_links_present():
-    """Upload (.txt/.md, button + drag-and-drop) and the Links preview."""
+    """Upload (.txt/.md, button + drag-and-drop) and the Links preview.
+
+    Spec 23 changed the chat + button: it no longer uploads a
+    document immediately — it opens the same attach flow as a drop
+    or paste (preview chip above the composer), and the chip's
+    "Add to Documents" choice uploads it at send. The Documents
+    pane still takes .txt/.md directly (asserted above)."""
     docs = read_src("components/DocumentsPane.tsx")
     assert "accept=\".txt,.md\"" in docs
     assert "dragging" in docs
     assert "Add link" in docs
     assert "PLANNED — design preview." in docs
     app = read_src("App.tsx")
-    # The composer "+" button is gone (preview match) — upload is
-    # drag-and-drop onto the thread, plus the Documents pane.
+    assert "Attach a file or image" in app
+    assert "Add to Documents" in app
+    # The old immediate-upload "+" is gone (preview match): the +
+    # now opens the attach-chip flow, and drop still lands on the
+    # thread via onDrop — uploadChatFile went with the old flow.
     assert "Upload a document (.txt / .md)" not in app
-    assert "uploadChatFile" in app
+    assert "uploadChatFile" not in app
     assert "onDrop" in app
 
 

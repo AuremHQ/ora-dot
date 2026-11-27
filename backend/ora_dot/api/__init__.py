@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, projects, prompts, scheduler, skills, tools, vault, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -61,6 +61,9 @@ class ChatRequest(BaseModel):
     message: str
     conversation_id: str | None = None
     skill: str | None = None
+    # Temporary (incognito) chat: the turn runs, but nothing is
+    # stored — no conversation, no messages, no audit events for it.
+    temporary: bool = False
 
 
 chat_router = APIRouter()
@@ -88,6 +91,7 @@ async def _execute_run(app, run) -> None:
                 skill_name=run.skill,
                 skill_registry=app.state.skills,
                 actor=run.actor, run=run,
+                persist=run.persist,
             )
             if result.get("status") == "cancelled":
                 run.mark_cancelled()
@@ -141,6 +145,7 @@ async def chat(body: ChatRequest, request: Request):
         conversation_id=body.conversation_id,
         skill=body.skill,
         actor=access.request_actor(request),
+        persist=not body.temporary,
     )
     registry.start(run, _execute_run(request.app, run))
     return run.public()
@@ -180,29 +185,25 @@ async def stop_run(run_id: str, request: Request):
 
 
 @chat_router.get("/api/conversations")
-def list_conversations(request: Request):
+def list_conversations_endpoint(project_id: int | None = None,
+                                request: Request = None):
     """House rule 3 (older chats never vanish): every conversation,
     newest activity first, with its message count — so the chat
     window can list and reopen older chats instead of starting blank
-    on every load. Nothing here deletes anything."""
-    db = _db(request)
-    rows = db.query(
-        "SELECT c.id, c.title, c.created_at, c.updated_at, "
-        "COUNT(m.id) AS message_count FROM conversations c "
-        "LEFT JOIN messages m ON m.conversation_id = c.id "
-        "GROUP BY c.id ORDER BY c.updated_at DESC",
-    )
-    return {"conversations": [
-        {"id": r["id"], "title": r["title"],
-         "created_at": r["created_at"], "updated_at": r["updated_at"],
-         "message_count": r["message_count"]} for r in rows]}
+    on every load. Nothing here deletes anything. project_id filters
+    to one project (the Projects bar). Same fields as the
+    truthfulness lane's list endpoint (PR #36), plus project_id and
+    temporary."""
+    return {"conversations": projects.list_conversations(
+        _db(request), project_id=project_id)}
 
 
 @chat_router.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str, request: Request):
     db = _db(request)
     row = db.query_one(
-        "SELECT id, title, created_at FROM conversations WHERE id = ?",
+        "SELECT id, title, project_id, temporary, created_at, updated_at "
+        "FROM conversations WHERE id = ?",
         (conversation_id,),
     )
     if row is None:
@@ -210,8 +211,175 @@ def get_conversation(conversation_id: str, request: Request):
     return {
         "id": row["id"],
         "title": row["title"],
-        "messages": agent.get_history(db, conversation_id),
+        "project_id": row["project_id"],
+        "temporary": bool(row["temporary"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "messages": agent.get_history_with_ids(db, conversation_id),
     }
+
+
+class ProjectMoveRequest(BaseModel):
+    project_id: int | None = None
+
+
+@chat_router.put("/api/conversations/{conversation_id}/project")
+def move_conversation_endpoint(conversation_id: str,
+                               body: ProjectMoveRequest, request: Request):
+    """Move a conversation into a project (or out of all projects
+    with project_id null). The chat itself is never changed — only
+    its folder."""
+    return projects.set_conversation_project(
+        _db(request), conversation_id, body.project_id)
+
+
+class EditMessageRequest(BaseModel):
+    content: str
+
+
+def _rerun_from(db: Database, request: Request, conversation_id: str,
+                user_text: str, skill: str | None = None) -> dict:
+    """Start a fresh run with user_text in an existing conversation
+    (edit / regenerate). The caller already truncated the history
+    from the re-run message onward, so run_chat_async saves this
+    text as the new user message and re-reads the kept history."""
+    registry: RunRegistry = request.app.state.runs
+    run = registry.create(
+        message=user_text,
+        conversation_id=conversation_id,
+        skill=skill,
+        actor=access.request_actor(request),
+    )
+    registry.start(run, _execute_run(request.app, run))
+    return run.public()
+
+
+@chat_router.post("/api/conversations/{conversation_id}/regenerate",
+                  status_code=202)
+async def regenerate_endpoint(conversation_id: str, request: Request):
+    """Re-run the last user message with the same history: the last
+    user message and everything after it is removed, then the turn
+    runs again with that same text. Returns the new run at once —
+    poll it like any chat run. The old reply is gone for good once
+    the new run starts (the user asked for a new answer)."""
+    db = _db(request)
+    row = db.query_one(
+        "SELECT id FROM conversations WHERE id = ?", (conversation_id,))
+    if row is None:
+        return JSONResponse(
+            {"error": f"conversation {conversation_id} not found"},
+            status_code=404)
+    history = agent.get_history_with_ids(db, conversation_id)
+    last_user = None
+    for m in reversed(history):
+        if m["role"] == "user":
+            last_user = m
+            break
+    if last_user is None:
+        return JSONResponse(
+            {"error": "no user message to regenerate from"},
+            status_code=400)
+    agent.truncate_from(db, conversation_id, last_user["id"])
+    return _rerun_from(db, request, conversation_id, last_user["content"])
+
+
+@chat_router.post("/api/conversations/{conversation_id}/messages/{message_id}/edit",
+                  status_code=202)
+async def edit_message_endpoint(conversation_id: str, message_id: int,
+                                body: EditMessageRequest, request: Request):
+    """Edit one of the user's own messages and re-run the turn from
+    it: the message and everything after it is removed, then the turn
+    runs again with the edited text and the same earlier history.
+    Only a user message can be edited, and the new text must not be
+    empty. Returns the new run at once — poll it like any chat run."""
+    db = _db(request)
+    message = agent.get_message(db, conversation_id, message_id)
+    if message is None:
+        return JSONResponse(
+            {"error": f"message {message_id} not found in this conversation"},
+            status_code=404)
+    if message["role"] != "user":
+        return JSONResponse(
+            {"error": "only your own messages can be edited"},
+            status_code=400)
+    text = (body.content or "").strip()
+    if not text:
+        return JSONResponse(
+            {"error": "the edited message is empty"}, status_code=400)
+    agent.truncate_from(db, conversation_id, message_id)
+    return _rerun_from(db, request, conversation_id, text)
+
+
+# --- Dot v2 chat table-stakes: projects + prompt library --------------
+# Projects are folders for conversations; the prompt library is the
+# user's saved prompts. Both are local-only, token-gated like every
+# other /api/ route. Deleting a project never deletes a chat.
+
+projects_router = APIRouter()
+
+
+@projects_router.get("/api/projects")
+def list_projects_endpoint(request: Request):
+    return {"projects": projects.list_projects(_db(request))}
+
+
+class ProjectCreate(BaseModel):
+    name: str
+
+
+class ProjectRename(BaseModel):
+    name: str
+
+
+@projects_router.post("/api/projects")
+def create_project_endpoint(body: ProjectCreate, request: Request):
+    return projects.create_project(_db(request), body.name)
+
+
+@projects_router.put("/api/projects/{project_id}")
+def rename_project_endpoint(project_id: int, body: ProjectRename,
+                            request: Request):
+    return projects.rename_project(_db(request), project_id, body.name)
+
+
+@projects_router.delete("/api/projects/{project_id}")
+def delete_project_endpoint(project_id: int, request: Request):
+    return projects.delete_project(_db(request), project_id)
+
+
+prompts_router = APIRouter()
+
+
+@prompts_router.get("/api/prompts")
+def list_prompts_endpoint(request: Request):
+    return {"prompts": prompts.list_prompts(_db(request))}
+
+
+class PromptCreate(BaseModel):
+    title: str
+    body: str
+
+
+class PromptUpdate(BaseModel):
+    title: str | None = None
+    body: str | None = None
+
+
+@prompts_router.post("/api/prompts")
+def create_prompt_endpoint(body: PromptCreate, request: Request):
+    return prompts.create_prompt(_db(request), body.title, body.body)
+
+
+@prompts_router.put("/api/prompts/{prompt_id}")
+def update_prompt_endpoint(prompt_id: int, body: PromptUpdate,
+                          request: Request):
+    return prompts.update_prompt(_db(request), prompt_id,
+                                 body.title, body.body)
+
+
+@prompts_router.delete("/api/prompts/{prompt_id}")
+def delete_prompt_endpoint(prompt_id: int, request: Request):
+    return prompts.delete_prompt(_db(request), prompt_id)
 
 
 class ToolRequest(BaseModel):
@@ -399,6 +567,11 @@ class ProfileUpdate(BaseModel):
     name: str | None = None
     default_model: str | None = None
     language: str | None = None
+    # Dot v2 chat table-stakes: the user's own instructions for how
+    # Dot should answer, and the name Dot goes by. Both are stored
+    # locally and read by the agent loop on every turn.
+    custom_instructions: str | None = None
+    persona_name: str | None = None
 
 
 @profile_router.get("/api/profile")
@@ -424,7 +597,9 @@ def update_profile_endpoint(body: ProfileUpdate, request: Request):
     db = _db(request)
     result = profile.update_profile(
         db, name=body.name, default_model=body.default_model,
-        language=body.language)
+        language=body.language,
+        custom_instructions=body.custom_instructions,
+        persona_name=body.persona_name)
     if not result.get("ok"):
         return result
     updated = result["profile"]

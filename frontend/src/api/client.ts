@@ -1,4 +1,7 @@
 export interface ChatMessage {
+  // Database id of the message (present when loaded from the
+  // server). Edit / regenerate target one exact message by id.
+  id?: number;
   role: string;
   content: string;
   skill?: string;
@@ -37,6 +40,8 @@ export interface ConversationListItem {
 export interface ConversationDetail {
   id: string;
   title: string;
+  project_id: number | null;
+  temporary: boolean;
   messages: ChatMessage[];
 }
 
@@ -104,6 +109,30 @@ export interface StopResult {
   reason: string;
   ack_ms: number;
   run: ChatRun;
+}
+
+export interface ConversationRow {
+  id: string;
+  title: string;
+  project_id: number | null;
+  temporary: boolean;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface Project {
+  id: number;
+  name: string;
+  created_at: string;
+}
+
+export interface SavedPrompt {
+  id: number;
+  title: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Skill {
@@ -269,6 +298,8 @@ export interface Profile {
   owner: Owner | null;
   language: string;
   languages: ProfileLanguage[];
+  custom_instructions: string;
+  persona_name: string;
   security: {
     desktop_token_set: boolean;
   };
@@ -534,28 +565,85 @@ export const api = {
   // Chat runs (P1): start a run, poll its real stage, stop it.
   // POST /api/chat returns at once with the run — the reply arrives
   // through chatRun() once the run is done.
-  chatStart: (message: string, conversation_id?: string | null, skill?: string | null) =>
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false) =>
     req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
         conversation_id,
         skill: skill || undefined,
+        temporary,
       }),
     }),
   chatRun: (run_id: string) => req<ChatRun>(`/api/chat/runs/${run_id}`),
   chatStop: (run_id: string) =>
     req<StopResult>(`/api/chat/runs/${run_id}/stop`, { method: "POST" }),
-  // House rule 3 (older chats never vanish): list every stored
-  // conversation and reopen one — the chat window restores the last
-  // one on load instead of starting blank.
+  // Conversations (Dot v2 chat table-stakes): list, reopen, move to
+  // a project, edit one of your messages + re-run, regenerate.
   conversations: {
-    list: () =>
-      req<{ conversations: ConversationListItem[] }>("/api/conversations"),
-    get: (id: string) =>
-      req<ConversationDetail>(
-        `/api/conversations/${encodeURIComponent(id)}`,
+    list: (project_id?: number | null) =>
+      req<{ conversations: ConversationRow[] }>(
+        project_id ? `/api/conversations?project_id=${project_id}` : "/api/conversations",
       ),
+    get: (id: string) =>
+      req<{
+        id: string;
+        title: string;
+        project_id: number | null;
+        temporary: boolean;
+        messages: ChatMessage[];
+      }>(`/api/conversations/${encodeURIComponent(id)}`),
+    moveToProject: (id: string, project_id: number | null) =>
+      req<{ ok: boolean; conversation?: ConversationRow; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}/project`,
+        { method: "PUT", body: JSON.stringify({ project_id }) },
+      ),
+    regenerate: (id: string) =>
+      req<ChatRun>(`/api/conversations/${encodeURIComponent(id)}/regenerate`, {
+        method: "POST",
+      }),
+    editMessage: (id: string, message_id: number, content: string) =>
+      req<ChatRun>(
+        `/api/conversations/${encodeURIComponent(id)}/messages/${message_id}/edit`,
+        { method: "POST", body: JSON.stringify({ content }) },
+      ),
+  },
+  // Projects: folders for conversations. Deleting one never deletes
+  // a chat — its conversations are unassigned.
+  projects: {
+    list: () => req<{ projects: Project[] }>("/api/projects"),
+    create: (name: string) =>
+      req<{ ok: boolean; project?: Project; error?: string }>("/api/projects", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      }),
+    rename: (id: number, name: string) =>
+      req<{ ok: boolean; project?: Project; error?: string }>(`/api/projects/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name }),
+      }),
+    remove: (id: number) =>
+      req<{ ok: boolean; project?: Project; error?: string }>(`/api/projects/${id}`, {
+        method: "DELETE",
+      }),
+  },
+  // Prompt library: saved prompts for the composer.
+  prompts: {
+    list: () => req<{ prompts: SavedPrompt[] }>("/api/prompts"),
+    create: (title: string, body: string) =>
+      req<{ ok: boolean; prompt?: SavedPrompt; error?: string }>("/api/prompts", {
+        method: "POST",
+        body: JSON.stringify({ title, body }),
+      }),
+    update: (id: number, title: string, body: string) =>
+      req<{ ok: boolean; prompt?: SavedPrompt; error?: string }>(`/api/prompts/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ title, body }),
+      }),
+    remove: (id: number) =>
+      req<{ ok: boolean; prompt?: SavedPrompt; error?: string }>(`/api/prompts/${id}`, {
+        method: "DELETE",
+      }),
   },
   // P2 citations: verified citations saved for one run (survives a
   // restart), and one passage ID resolved to its real excerpt.
@@ -670,6 +758,8 @@ export const api = {
       name?: string;
       default_model?: string;
       language?: string;
+      custom_instructions?: string;
+      persona_name?: string;
     }) =>
       req<{ ok: boolean; profile?: Profile; error?: string }>(
         "/api/profile",

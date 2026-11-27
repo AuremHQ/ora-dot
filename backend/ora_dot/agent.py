@@ -94,12 +94,82 @@ def _new_conversation_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+def _auto_title(message: str) -> str:
+    """A short title for a new conversation, from its first message.
+
+    First words up to 48 characters, cut at a word boundary, with
+    trailing punctuation stripped — so a chat is called e.g.
+    "Fix the printer on the second floor" instead of carrying the
+    whole first message (or a mid-word cut) as its title. No model
+    call: the title is set at once, before the first reply exists.
+    """
+    text = " ".join((message or "").split())
+    if not text:
+        return "New chat"
+    if len(text) <= 48:
+        short = text
+    else:
+        cut = text[:48].rsplit(" ", 1)[0] or text[:48]
+        short = cut
+    return short.rstrip(" .!?,;:") or "New chat"
+
+
 def get_history(db: Database, conversation_id: str) -> list[dict]:
     rows = db.query(
         "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id",
         (conversation_id,),
     )
     return [{"role": r["role"], "content": r["content"]} for r in rows]
+
+
+def get_history_with_ids(db: Database, conversation_id: str) -> list[dict]:
+    """History with the database id of each message — the UI needs
+    the id to edit or regenerate from one exact message."""
+    rows = db.query(
+        "SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id",
+        (conversation_id,),
+    )
+    return [{"id": r["id"], "role": r["role"], "content": r["content"]}
+            for r in rows]
+
+
+def get_message(db: Database, conversation_id: str, message_id: int) -> dict | None:
+    row = db.query_one(
+        "SELECT id, role, content FROM messages "
+        "WHERE conversation_id = ? AND id = ?",
+        (conversation_id, message_id),
+    )
+    if row is None:
+        return None
+    return {"id": row["id"], "role": row["role"], "content": row["content"]}
+
+
+def truncate_from(db: Database, conversation_id: str, message_id: int) -> int:
+    """Delete one message and everything after it in a conversation
+    (used by edit + regenerate: the turn re-runs from that message).
+    Returns how many rows were deleted. Nothing before the message
+    is touched."""
+    cur = db.execute(
+        "DELETE FROM messages WHERE conversation_id = ? AND id >= ?",
+        (conversation_id, message_id),
+    )
+    return cur.rowcount
+
+
+def _custom_instructions(db: Database) -> tuple[str | None, str | None]:
+    """The user's own instructions + persona name from the Profile
+    pane (preferences table). Either may be None when unset. Plain
+    values only — never a secret."""
+    try:
+        row = db.query_one(
+            "SELECT value FROM preferences WHERE key = 'custom_instructions'")
+        instructions = row["value"] if row is not None else None
+        row = db.query_one(
+            "SELECT value FROM preferences WHERE key = 'persona_name'")
+        persona = row["value"] if row is not None else None
+    except Exception:  # noqa: BLE001 — preferences must never break a turn
+        return None, None
+    return (instructions or None, persona or None)
 
 
 def save_message(db: Database, conversation_id: str, role: str, content: str) -> None:
@@ -149,7 +219,7 @@ def ensure_conversation(db: Database, conversation_id: str | None, title: str) -
     if row is None:
         db.execute(
             "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (cid, title[:80], audit.now_iso(), audit.now_iso()),
+            (cid, _auto_title(title), audit.now_iso(), audit.now_iso()),
         )
     return cid
 
@@ -210,12 +280,18 @@ async def run_chat_async(
     actor: str = "ora-dot",
     run: Run | None = None,
     gate: gates.Gate | None = None,
+    persist: bool = True,
 ) -> dict:
     """Async chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
     citations, citations_invalid, missing_evidence, pending_approvals,
     browser_agent_offer, browser_agent_run_id, claims_rewritten,
     claims_reframed, repeated_previous}.
+
+    persist=False is a temporary (incognito) chat: the turn still
+    runs, but nothing is written — no conversation row, no messages,
+    no citations, no audit events for the turn. The conversation_id
+    in the result is a throwaway "tmp-…" id the UI does not store.
 
     The gate (Permission Model v2): reads run at once inside this user
     request; a change proposed by the model does NOT run — the gate
@@ -242,12 +318,17 @@ async def run_chat_async(
     history gets the cancellation marker instead.
     """
     timer = audit.Timer()
-    cid = ensure_conversation(db, conversation_id, message)
+    if persist:
+        cid = ensure_conversation(db, conversation_id, message)
+    else:
+        # Temporary chat: a throwaway id, no conversation row.
+        cid = "tmp-" + uuid.uuid4().hex[:12]
     if run is not None:
         run.conversation_id = cid
-    save_message(db, cid, "user", message)
+    if persist:
+        save_message(db, cid, "user", message)
     if run is not None:
-        run.user_message_saved = True
+        run.user_message_saved = persist
 
     registry = skill_registry if skill_registry is not None else skills.load_skills()
     skill = skills.match_skill(message, registry, explicit=skill_name)
@@ -363,14 +444,37 @@ async def run_chat_async(
             )
     if context_parts:
         system_prompt += "\n\n" + "\n\n".join(context_parts)
+    # Custom instructions + persona (Profile pane): the user's own
+    # words about how Dot should answer. They go into every turn's
+    # prompt, capped so a long instruction cannot flood the context.
+    # A temporary chat reads them the same way — they are the user's
+    # standing preference, not part of the chat being kept.
+    instructions, persona = _custom_instructions(db)
+    if persona:
+        system_prompt += (
+            f"\n\nThe user has named you '{persona[:40]}'. "
+            "Use that name for yourself when you introduce yourself."
+        )
+    if instructions:
+        system_prompt += (
+            "\n\nThe user's own instructions for how you should answer "
+            "(follow these unless they conflict with the rules above):\n"
+            + instructions[:2000]
+        )
 
-    history = get_history(db, cid)
+    history = get_history(db, cid) if persist else []
     # House rule 4: only the recent past goes into the prompt (the
     # cap is on injection, not storage — the full history is still
     # saved and still shown). The previous assistant message used by
     # the repeat check above comes from the full history.
     messages = ([{"role": "system", "content": system_prompt}]
                 + history[-HISTORY_MAX_MESSAGES:])
+    if not persist:
+        # Temporary chat: the user message was never saved, so the
+        # history above does not carry it. Without this append the
+        # model gets only the system prompt and answers nothing —
+        # a temp turn would silently reply to an empty question.
+        messages.append({"role": "user", "content": message})
     actions: list[dict] = []
     # The gate for this turn: a user chat by default, a schedule's
     # standing approval when the scheduler passes its own gate.
@@ -446,14 +550,16 @@ async def run_chat_async(
         # No reply text is saved. The history gets a clear cancellation
         # marker, and the audit log says what actually happened —
         # completed tool calls stay completed, nothing is "undone".
+        # A temporary chat leaves no trace at all — no marker, no log.
         if run is not None and run.user_message_saved:
             save_message(db, cid, "assistant", CANCELLED_MARKER)
-        audit.log_event(db, actor=actor, kind="chat", action="cancel",
-                        target=cid,
-                        detail=f"stopped at stage {run.stage if run else '?'} "
-                               f"after {len(actions)} completed tool call(s); "
-                               f"completed actions were not undone",
-                        status="cancelled", duration_ms=timer.ms())
+        if persist:
+            audit.log_event(db, actor=actor, kind="chat", action="cancel",
+                            target=cid,
+                            detail=f"stopped at stage {run.stage if run else '?'} "
+                                   f"after {len(actions)} completed tool call(s); "
+                                   f"completed actions were not undone",
+                            status="cancelled", duration_ms=timer.ms())
         return {"reply": None, "conversation_id": cid, "actions": actions,
                 "skill": skill.name, "structured": None, "status": "cancelled",
                 "citations": [], "citations_invalid": [],
@@ -467,10 +573,11 @@ async def run_chat_async(
                 "repeated_previous": False}
     except OllamaError as e:
         reply = f"I could not reach the local model: {e}"
-        audit.log_event(db, actor=actor, kind="chat", action="reply",
-                        target=cid, detail=reply, status="failed",
-                        duration_ms=timer.ms())
-        save_message(db, cid, "assistant", reply)
+        if persist:
+            audit.log_event(db, actor=actor, kind="chat", action="reply",
+                            target=cid, detail=reply, status="failed",
+                            duration_ms=timer.ms())
+            save_message(db, cid, "assistant", reply)
         return {"reply": reply, "conversation_id": cid, "actions": actions,
                 "skill": skill.name, "structured": None, "status": "failed",
                 "citations": [], "citations_invalid": [],
@@ -589,25 +696,27 @@ async def run_chat_async(
     missing_evidence = citations.is_missing_evidence(
         reply, skill.name, allowed_passages, rag_mode=rag_mode)
     if run is not None and checked["citations"]:
-        citations.save_citations(db, run.id, cid, checked["citations"])
+        if persist:
+            citations.save_citations(db, run.id, cid, checked["citations"])
     structured = skills.parse_structured(reply, skill)
     # Structured fields name actions too — verify them against the
     # same tool results (a files_written entry with no successful
     # write behind it is dropped, not reported).
     structured = claim_guard.verify_structured(structured, actions)
-    save_message(db, cid, "assistant", reply)
-    audit.log_event(db, actor=actor, kind="skill", action=skill.name,
-                    target=cid,
-                    detail=f"structured={'yes' if structured else 'no'}, "
-                           f"{len(actions)} tool call(s)",
-                    status="ok", duration_ms=timer.ms())
-    audit.log_event(
-        db, actor=actor, kind="chat", action="reply", target=cid,
-        detail=f"reply {len(reply)} chars, {len(actions)} tool call(s), "
-               f"{len(checked['citations'])} verified citation(s), "
-               f"{len(checked['invalid'])} invalid",
-        status="ok", duration_ms=timer.ms(),
-    )
+    if persist:
+        save_message(db, cid, "assistant", reply)
+        audit.log_event(db, actor=actor, kind="skill", action=skill.name,
+                        target=cid,
+                        detail=f"structured={'yes' if structured else 'no'}, "
+                               f"{len(actions)} tool call(s)",
+                        status="ok", duration_ms=timer.ms())
+        audit.log_event(
+            db, actor=actor, kind="chat", action="reply", target=cid,
+            detail=f"reply {len(reply)} chars, {len(actions)} tool call(s), "
+                   f"{len(checked['citations'])} verified citation(s), "
+                   f"{len(checked['invalid'])} invalid",
+            status="ok", duration_ms=timer.ms(),
+        )
     return {"reply": reply, "conversation_id": cid, "actions": actions,
             "skill": skill.name, "structured": structured, "status": "ok",
             "citations": checked["citations"],
@@ -633,6 +742,7 @@ def run_chat(
     skill_registry: dict | None = None,
     actor: str = "ora-dot",
     gate: gates.Gate | None = None,
+    persist: bool = True,
 ) -> dict:
     """Run one chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -641,6 +751,7 @@ def run_chat(
     Sync wrapper around run_chat_async, kept for existing callers
     (tests, smoke tests). Same behaviour as before, plus the "status"
     field. Runs the async loop on a fresh event loop in this thread.
+    persist=False is a temporary chat: nothing is stored.
     """
     try:
         asyncio.get_running_loop()
@@ -648,7 +759,7 @@ def run_chat(
         return asyncio.run(run_chat_async(
             db, settings, adapter, message, conversation_id,
             skill_name=skill_name, skill_registry=skill_registry,
-            actor=actor, gate=gate,
+            actor=actor, gate=gate, persist=persist,
         ))
     # Already inside a running loop (should not happen for sync
     # callers): run the loop on a worker thread instead.
@@ -660,6 +771,6 @@ def run_chat(
             run_chat_async(
                 db, settings, adapter, message, conversation_id,
                 skill_name=skill_name, skill_registry=skill_registry,
-                actor=actor, gate=gate,
+                actor=actor, gate=gate, persist=persist,
             ),
         ).result()

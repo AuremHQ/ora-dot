@@ -56,12 +56,16 @@ class Run:
     """One chat turn: its stage, its stop state, its three latencies."""
 
     def __init__(self, message: str, conversation_id: str | None,
-                 skill: str | None, actor: str):
+                 skill: str | None, actor: str, persist: bool = True):
         self.id = "run-" + uuid.uuid4().hex[:12]
         self.message = message
         self.conversation_id = conversation_id
         self.skill = skill
         self.actor = actor
+        # persist=False is a temporary (incognito) chat: the turn runs
+        # but nothing is stored (no conversation, no messages, no
+        # audit events for the turn).
+        self.persist = persist
         self.status = "queued"  # queued | running | done | cancelled | error
         self.stage = "queued"  # queued | reading | generating | done
         self.created_at = _now_iso()
@@ -209,8 +213,8 @@ class RunRegistry:
         self._slot: asyncio.Lock | None = None
 
     def create(self, message: str, conversation_id: str | None,
-               skill: str | None, actor: str) -> Run:
-        run = Run(message, conversation_id, skill, actor)
+               skill: str | None, actor: str, persist: bool = True) -> Run:
+        run = Run(message, conversation_id, skill, actor, persist=persist)
         with self._lock:
             self._runs[run.id] = run
             # Keep the registry bounded: drop old terminal runs first.

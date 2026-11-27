@@ -379,14 +379,17 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_11_has_vault_logins(tmp_path):
+def test_schema_version_12_has_vault_logins(tmp_path):
+    # Renamed from test_schema_version_11_has_vault_logins: v12
+    # (Dot v2 lane B: projects / saved_prompts) is the highest
+    # version now, and v11's vault_logins table still exists under it.
     # v11 (Vault pane, Lane A, PR #22): saved logins, ciphertext only.
     # Renumbered from the branch's v7 — P0 took v8, #17 took v9,
     # #18 took v10. The table lives in _migrate_v11, not _SCHEMA.
     db, settings = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 11
+    )["version"] == 12
     vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
     for col in ("site", "username", "password_enc",
                 "created_at", "updated_at"):
