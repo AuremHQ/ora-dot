@@ -95,6 +95,11 @@ echo Check the separate "ORA dot" window for an error, then run this launcher ag
 pause
 exit /b 1
 :server_up
+REM --- 5. Tray companion: global hotkey + tray icon + window pin. ---
+REM Started only once the server is up. The companion stops itself
+REM when the server goes away, and it never acts on its own: a hotkey
+REM only opens Dot in the browser. pythonw, so no console window.
+if exist "%INSTALL_DIR%\desktop\dot_companion.py" start /min "ORA dot tray" "%INSTALL_DIR%\venv\Scripts\pythonw.exe" "%INSTALL_DIR%\desktop\dot_companion.py"
 start "" "http://127.0.0.1:8898"
 echo ORA dot is running. To stop it, close the separate "ORA dot" window.
 echo This window can be closed now — the app keeps running.
