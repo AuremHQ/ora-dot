@@ -10,6 +10,7 @@ import {
   type DesktopStatus,
   type GpuStatus,
   type Health,
+  type HelloStatus,
   type ModelInfo,
   type RunFailure,
   type ScheduledTask,
@@ -214,6 +215,10 @@ export default function App() {
   const [approvalsLoading, setApprovalsLoading] = useState(true);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
+  // Windows Hello (lane F): whether approvals need the OS prompt.
+  // Refreshed with the approvals poll, so flipping the switch in
+  // Profile takes effect here without a reload.
+  const [helloStatus, setHelloStatus] = useState<HelloStatus | null>(null);
   // Drop Inbox: new-arrival badge count, polled with the audit log.
   const [inboxNew, setInboxNew] = useState(0);
   // Desktop shell (v2 lane D): command palette, deep links
@@ -318,11 +323,16 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const loadHelloStatus = useCallback(() => {
+    api.hello.status().then(setHelloStatus).catch(() => {});
+  }, []);
+
   const loadDesktop = useCallback(() => {
     api.desktop
       .status()
       .then(setDesktop)
       .catch(() => {});
+
   }, []);
 
   const loadTasks = useCallback(() => {
@@ -349,6 +359,7 @@ export default function App() {
     loadApprovals();
     loadTasks();
     loadInboxNew();
+    loadHelloStatus();
     loadDesktop();
     const t = setInterval(() => {
       loadAudit();
@@ -356,9 +367,10 @@ export default function App() {
       loadTasks();
       loadInboxNew();
       loadDesktop();
+      loadHelloStatus();
     }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew, loadDesktop]);
+  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew, loadDesktop, loadHelloStatus]);
 
   // Deep links (tray companion, shell extension, dot://): consumed
   // once on load, then stripped from the URL so a reload does not
@@ -701,10 +713,30 @@ export default function App() {
     autoResumeBrowserAgent = false,
   ) {
     try {
+      // Windows Hello (lane F): when hello_approvals is on, a click
+      // is not enough — the OS prompt runs first, and the one-time
+      // token it issues is what authorises the approval. If the
+      // prompt fails or is cancelled, nothing is approved and the
+      // card stays exactly as it was.
+      let helloToken: string | null = null;
+      if (helloStatus?.hello_approvals) {
+        setError("Windows Hello check — use your fingerprint or PIN…");
+        const verified = await api.hello.verify("approval");
+        if (!verified.ok || !verified.token) {
+          setError(
+            verified.error ||
+              "Windows Hello check did not pass — nothing was approved.",
+          );
+          return;
+        }
+        helloToken = verified.token;
+        setError("");
+      }
       const res = await api.approvals.approve(
         id,
         credentialAuthorized,
         dontAskAgain,
+        helloToken,
       );
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not approve.");
@@ -2586,6 +2618,7 @@ export default function App() {
             onApprove={handleApprove}
             onReject={handleReject}
             onUndo={handleUndo}
+            helloRequired={helloStatus?.hello_approvals ?? false}
             initialTask={browserAgentTask}
             initialRunId={browserAgentRunId}
             onTaskConsumed={() => setBrowserAgentTask("")}
@@ -2598,6 +2631,7 @@ export default function App() {
               onApprove={handleApprove}
               onReject={handleReject}
               onUndo={handleUndo}
+              helloRequired={helloStatus?.hello_approvals ?? false}
             />
           </div>
         ) : section === "tasks" ? (
@@ -2663,6 +2697,7 @@ export default function App() {
               }
               onReject={(reason) => handleReject(firstWaiting.id, reason)}
               onUndo={() => handleUndo(firstWaiting.id)}
+              helloRequired={helloStatus?.hello_approvals ?? false}
               onEscape={() => composerRef.current?.focus()}
               browserAgentRunId={
                 firstWaiting.run_id?.startsWith("browser-agent-")

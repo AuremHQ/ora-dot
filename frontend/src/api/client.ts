@@ -398,6 +398,74 @@ export interface VaultLogin {
   created_at: string;
 }
 
+// Windows Hello status (GET /api/hello/status): whether this PC can
+// show a Hello prompt, which protections are switched on, and
+// whether the vault is locked right now.
+export interface HelloStatus {
+  available: boolean;
+  available_reason: string;
+  platform: string;
+  hello_approvals: boolean;
+  hello_vault: boolean;
+  recall_opt_in: boolean;
+  vault_locked: boolean;
+  vault_unlocked: boolean;
+  dpapi_available: boolean;
+  vault_key_wrapped: boolean;
+}
+
+export interface HelloVerifyResult {
+  ok: boolean;
+  token?: string;
+  scope?: string;
+  expires_in?: number;
+  error?: string;
+  reason?: string;
+}
+
+// One TOTP authenticator entry: the secret is never sent — only the
+// current code is, on request.
+export interface VaultTotp {
+  id: number;
+  site: string;
+  username: string;
+  created_at: string;
+}
+
+export interface TotpCode {
+  ok: boolean;
+  code: string;
+  seconds_remaining: number;
+  step: number;
+  totp: VaultTotp;
+}
+
+// One secure note: listings carry the title only; the body comes
+// back only from an explicit get.
+export interface VaultNote {
+  id: number;
+  title: string;
+  created_at: string;
+  body?: string;
+}
+
+// One Recall snapshot: listings carry kind + summary only; content
+// comes back only from an explicit get after a Hello check.
+export interface RecallSnapshot {
+  id: number;
+  kind: string;
+  summary: string;
+  created_at: string;
+  content?: string;
+}
+
+export interface WipeResult {
+  ok: boolean;
+  counts: Record<string, number>;
+  files_deleted: number;
+  error?: string;
+}
+
 export interface NoteMatch {
   id: number;
   title: string;
@@ -903,7 +971,19 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "Content-Type": "application/json" },
     ...init,
   });
-  if (!r.ok) throw new Error(`HTTP ${r.status} on ${path}`);
+  if (!r.ok) {
+    // The server's plain error sentence, when it sent one — a bare
+    // "HTTP 403" tells the user nothing; "Windows Hello check
+    // needed…" tells them what to do next.
+    let detail = "";
+    try {
+      const body = (await r.json()) as { error?: string };
+      if (body?.error) detail = `: ${body.error}`;
+    } catch {
+      // No JSON body — the status alone is all there is.
+    }
+    throw new Error(`HTTP ${r.status} on ${path}${detail}`);
+  }
   return r.json() as Promise<T>;
 }
 
@@ -1276,7 +1356,12 @@ export const api = {
       ),
     get: (id: number) =>
       req<{ approval: Approval }>(`/api/approvals/${id}`),
-    approve: (id: number, credentialAuthorized = false, dontAskAgain = false) =>
+    approve: (
+      id: number,
+      credentialAuthorized = false,
+      dontAskAgain = false,
+      helloToken: string | null = null,
+    ) =>
       req<ApprovalResult>(`/api/approvals/${id}/approve`, {
         method: "POST",
         // P0: the user's explicit credential checkbox. Only ever
@@ -1286,9 +1371,13 @@ export const api = {
         // this kind again" — a standing grant for this exact tool +
         // target, only when the execution succeeds and the tool is
         // grantable (never deletes, shell, browser/GUI, credentials).
+        // hello_token is a one-time Windows Hello token (scope
+        // "approval"): required when hello_approvals is switched on
+        // — the server refuses the approval without one.
         body: JSON.stringify({
           credential_authorized: credentialAuthorized,
           dont_ask_again: dontAskAgain,
+          hello_token: helloToken,
         }),
       }),
     reject: (id: number, reason?: string) =>
@@ -1576,6 +1665,104 @@ export const api = {
       req<{ ok: boolean; error?: string }>(`/api/vault/${id}`, {
         method: "DELETE",
         body: JSON.stringify({ confirm, confirm_again }),
+      }),
+    // TOTP authenticator entries (lane F): the secret is never
+    // returned — only the current 6-digit code, on request.
+    totp: {
+      list: () => req<{ totp: VaultTotp[] }>("/api/vault/totp"),
+      create: (site: string, username: string, secret: string) =>
+        req<{ ok: boolean; totp?: VaultTotp; error?: string }>(
+          "/api/vault/totp",
+          {
+            method: "POST",
+            body: JSON.stringify({ site, username, secret }),
+          },
+        ),
+      code: (id: number) =>
+        req<TotpCode>(`/api/vault/totp/${id}/code`),
+      remove: (id: number, confirm: boolean, confirm_again: boolean) =>
+        req<{ ok: boolean; error?: string }>(`/api/vault/totp/${id}`, {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again }),
+        }),
+    },
+    // Secure notes (lane F): listings carry titles only; the body
+    // comes back only from an explicit get.
+    notes: {
+      list: () => req<{ notes: VaultNote[] }>("/api/vault/notes"),
+      create: (title: string, body: string) =>
+        req<{ ok: boolean; note?: VaultNote; error?: string }>(
+          "/api/vault/notes",
+          { method: "POST", body: JSON.stringify({ title, body }) },
+        ),
+      get: (id: number) => req<{ note: VaultNote }>(`/api/vault/notes/${id}`),
+      remove: (id: number, confirm: boolean, confirm_again: boolean) =>
+        req<{ ok: boolean; error?: string }>(`/api/vault/notes/${id}`, {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again }),
+        }),
+    },
+  },
+  // Windows Hello (lane F): the OS prompt is the proof of presence.
+  // verify() pops the system dialog and returns a one-time token
+  // (scope-bound, 120 s) — the token, not the click, authorises the
+  // action that follows. settings() turns protections on (needs a
+  // "settings" token first, proving Hello works) or off (no token).
+  hello: {
+    status: () => req<HelloStatus>("/api/hello/status"),
+    verify: (scope: string, message?: string) =>
+      req<HelloVerifyResult>("/api/hello/verify", {
+        method: "POST",
+        body: JSON.stringify({ scope, message }),
+      }),
+    settings: (body: {
+      hello_approvals?: boolean;
+      hello_vault?: boolean;
+      recall_opt_in?: boolean;
+      hello_token?: string | null;
+    }) =>
+      req<HelloStatus & { ok: boolean; error?: string }>(
+        "/api/hello/settings",
+        { method: "POST", body: JSON.stringify(body) },
+      ),
+    unlockVault: (helloToken: string | null) =>
+      req<{ ok: boolean; unlocked?: boolean; error?: string }>(
+        "/api/vault/unlock",
+        { method: "POST", body: JSON.stringify({ hello_token: helloToken }) },
+      ),
+    lockVault: () =>
+      req<{ ok: boolean; unlocked?: boolean; error?: string }>(
+        "/api/vault/lock",
+        { method: "POST" },
+      ),
+  },
+  // Recall snapshots (lane F): opt-in + Hello-gated. There is no
+  // capture engine — these routes are the gate a future one must
+  // pass. Reads carry the token in a header (never in a URL).
+  recall: {
+    list: (helloToken: string) =>
+      req<{ ok: boolean; snapshots: RecallSnapshot[]; error?: string }>(
+        "/api/recall/snapshots",
+        { headers: { "x-hello-token": helloToken } },
+      ),
+    get: (id: number, helloToken: string) =>
+      req<{ ok: boolean; snapshot: RecallSnapshot; error?: string }>(
+        `/api/recall/snapshots/${id}`,
+        { headers: { "x-hello-token": helloToken } },
+      ),
+  },
+  // Delete everything (lane F): one click in Settings, two
+  // confirmations in the request, plus a Hello token when
+  // hello_approvals is on.
+  data: {
+    wipe: (confirm: boolean, confirmAgain: boolean, helloToken?: string | null) =>
+      req<WipeResult>("/api/data/wipe", {
+        method: "POST",
+        body: JSON.stringify({
+          confirm,
+          confirm_again: confirmAgain,
+          hello_token: helloToken ?? null,
+        }),
       }),
   },
   // Desktop shell (v2 lane D): the Windows tray companion's hotkeys

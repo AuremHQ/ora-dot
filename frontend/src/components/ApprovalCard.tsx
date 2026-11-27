@@ -133,6 +133,7 @@ export default function ApprovalCard({
   onApprove,
   onReject,
   onUndo,
+  helloRequired = false,
   onEscape,
   browserAgentRunId,
   onSaveSecret,
@@ -149,6 +150,11 @@ export default function ApprovalCard({
   // optional — an empty reason still denies.
   onReject: (reason?: string) => void;
   onUndo: () => void;
+  // Lane F: when Windows Hello is switched on for approvals, the
+  // Approve button says so — the click pops the OS prompt first,
+  // and only a passed check approves. The label is the only change;
+  // the gate itself is enforced by the server.
+  helloRequired?: boolean;
   // G47: Esc leaves the card (focus back to the composer). It never
   // decides the approval.
   onEscape?: () => void;
@@ -344,7 +350,9 @@ export default function ApprovalCard({
                 if (guardPassed()) onApprove(false);
               }}
             >
-              Pakka delete kar do (2 of 2)
+              {helloRequired
+                ? "Pakka delete kar do — Windows Hello (2 of 2)"
+                : "Pakka delete kar do (2 of 2)"}
             </button>
             <button type="button" className="btn" onClick={() => setDenyOpen(true)}>
               Deny
@@ -480,8 +488,12 @@ export default function ApprovalCard({
               }}
             >
               {approval.kind === "delete"
-                ? "Confirm delete (1 of 2)"
-                : "Approve"}
+                ? helloRequired
+                  ? "Confirm delete — Windows Hello (1 of 2)"
+                  : "Confirm delete (1 of 2)"
+                : helloRequired
+                  ? "Approve with Windows Hello"
+                  : "Approve"}
             </button>
             {approval.grantable && approval.kind !== "delete" && (
               <button
@@ -498,6 +510,13 @@ export default function ApprovalCard({
               Deny
             </button>
           </div>
+          {helloRequired && (
+            <p className="note">
+              Windows Hello is on for approvals: approving pops the
+              fingerprint / PIN prompt first. If the check fails, nothing
+              is approved.
+            </p>
+          )}
           {approval.grantable && approval.kind !== "delete" && (
             <p className="note">
               &ldquo;Don&apos;t ask this kind again&rdquo; covers only{" "}

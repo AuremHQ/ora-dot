@@ -45,6 +45,7 @@ export default function BrowserAgentPane({
   onApprove,
   onReject,
   onUndo,
+  helloRequired = false,
   initialTask,
   initialRunId,
   onTaskConsumed,
@@ -58,6 +59,8 @@ export default function BrowserAgentPane({
   ) => Promise<void>;
   onReject: (id: number, reason?: string) => Promise<void>;
   onUndo: (id: number) => Promise<void>;
+  // Lane F: when Windows Hello is on for approvals, the card says so.
+  helloRequired?: boolean;
   // Chat handoff (D-4): a task prefilled from a chat offer (the user
   // still taps Start — never auto-started), or a run to open from a
   // confirmed handoff. Both are optional; the pane works standalone.
@@ -257,6 +260,7 @@ export default function BrowserAgentPane({
                 onUndo={async () => {
                   await onUndo(pendingFromList.id);
                 }}
+                helloRequired={helloRequired}
               />
               {isCredentialStep && (
                 <div style={{ marginTop: 8 }}>
