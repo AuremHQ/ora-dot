@@ -64,7 +64,11 @@ def test_write_then_read_file(tmp_path):
     assert w["ok"] is True
     r = run_tool(db, settings, "read_file", {"path": "sub/note.txt"})
     assert r["ok"] is True
-    assert r["content"] == "ora dot was here"
+    # Trust & honesty (lane L): file content reaches the model wrapped
+    # in UNTRUSTED markers — the text is still there, marked as data.
+    assert "ora dot was here" in r["content"]
+    assert r["content"].startswith("[UNTRUSTED CONTENT")
+    assert r["untrusted"] is True
     assert audit.count_events(db) == 2
 
 

@@ -40,6 +40,47 @@ STAGE_LABELS = {
 CANCELLED_MARKER = "Cancelled — this answer was stopped before it finished."
 
 
+def summarize_actions(actions: list[dict] | None) -> dict:
+    """What actually ran in one turn (v2 item 15.7 — tool-calling
+    honesty). Built ONLY from executed tool results, never from the
+    reply text: a tool the model did not actually call is never shown
+    as performed.
+
+    - "ran": tools whose call returned ok:true (they really executed).
+    - "waiting_approval": tools that opened an approval card (they
+      have NOT run yet — the user has not approved them).
+    - "failed": tools that returned ok:false without an approval
+      (they ran and failed, or were refused).
+    - "tool_call_mode": "ollama-tool-calls" when Ollama's reply
+      carried tool calls, "prose-only" when the model answered in
+      text with no tool call at all. Dot never parses a tool call out
+      of prose, so an empty actions list means no tool ran — whatever
+      the reply claims.
+    """
+    ran: list[str] = []
+    waiting: list[str] = []
+    failed: list[str] = []
+    for a in actions or []:
+        if not isinstance(a, dict):
+            continue
+        tool = str(a.get("tool", ""))
+        result = a.get("result") or {}
+        if not isinstance(result, dict):
+            failed.append(tool)
+        elif result.get("approval"):
+            waiting.append(tool)
+        elif result.get("ok"):
+            ran.append(tool)
+        else:
+            failed.append(tool)
+    return {
+        "ran": ran,
+        "waiting_approval": waiting,
+        "failed": failed,
+        "tool_call_mode": ("ollama-tool-calls" if actions else "prose-only"),
+    }
+
+
 class RunCancelled(Exception):
     """Raised inside the agent loop when the user stopped this run."""
 
@@ -133,6 +174,11 @@ class Run:
         with self._lock:
             if self.status in TERMINAL_STATUSES:
                 return False
+            # What actually ran, from the executed tool results only —
+            # attached to the result so the UI renders it, never a
+            # count of what the reply claims.
+            if isinstance(result, dict):
+                result["ran"] = summarize_actions(result.get("actions"))
             self.result = result
             self.status = "done"
             self.stage = "done"

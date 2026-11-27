@@ -410,7 +410,7 @@ async def run_chat_async(
                 # the tool runs.
                 result = await asyncio.to_thread(
                     tools.run_tool, db, settings, name, args, actor=actor,
-                    gate=gate)
+                    gate=gate, skill=skill.name)
                 actions.append({"tool": name, "args": args, "result": result})
                 # v2 gate: a change without approval does not run — the
                 # result carries the pending approval for the UI card.

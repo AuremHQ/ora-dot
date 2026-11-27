@@ -20,6 +20,7 @@ import DropInboxPane from "./components/DropInboxPane";
 import Inspector from "./components/Inspector";
 import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
+import PermissionsPane from "./components/PermissionsPane";
 import ProfilePane from "./components/ProfilePane";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import Sidebar from "./components/Sidebar";
@@ -35,7 +36,7 @@ import { useCompactSidebar } from "./hooks/useCompactSidebar";
 
 /** ORA Dot — chat-first layout.
  *
- * Sidebar (14 sections) | centre (chat or a section) | Activity panel
+ * Sidebar (15 sections) | centre (chat or a section) | Activity panel
  * (audit log, always open on desktop). Chat keeps the P1 run flow:
  * POST /api/chat returns at once, the reply arrives by polling, Stop
  * stops only that run. Answers show source cards built from what the
@@ -56,6 +57,13 @@ function stepIndex(stage: string): number {
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
+  // Autonomy mode (spec 24): the pill in the status strip. Fetched
+  // with health on mount and whenever the section changes (so a mode
+  // changed in Permissions shows at once when coming back to chat).
+  const [autonomy, setAutonomy] = useState<{
+    mode: string;
+    label: string;
+  } | null>(null);
   const [ownerName, setOwnerName] = useState("");
   const [setupNeeded, setSetupNeeded] = useState<boolean | null>(null);
   const [setupName, setSetupName] = useState("");
@@ -245,6 +253,7 @@ export default function App() {
 
   useEffect(() => {
     api.health().then(setHealth).catch((e) => setError(String(e)));
+    api.autonomy.get().then(setAutonomy).catch(() => undefined);
     api.setup
       .status()
       .then((s) => {
@@ -266,6 +275,12 @@ export default function App() {
     return () => clearInterval(t);
   }, [loadAudit, loadApprovals, loadTasks, loadInboxNew]);
 
+  // Autonomy pill: re-read the mode whenever the section changes, so
+  // a mode changed in Permissions is visible at once.
+  useEffect(() => {
+    api.autonomy.get().then(setAutonomy).catch(() => undefined);
+  }, [section]);
+
   // Poll a running chat run for its real stage; append the reply only
   // when the run reaches a terminal state.
   useEffect(() => {
@@ -285,6 +300,7 @@ export default function App() {
                 skill: s.result!.skill,
                 structured: s.result!.structured,
                 actions: s.result!.actions,
+                ran: s.result!.ran,
                 citations: s.result!.citations ?? [],
                 citations_invalid: s.result!.citations_invalid ?? [],
                 missing_evidence: s.result!.missing_evidence ?? false,
@@ -743,6 +759,30 @@ export default function App() {
             </span>
             <button
               type="button"
+              className="pill-mode"
+              onClick={() => setSection("permissions")}
+              title="Autonomy mode — tap for trust settings. Deny rules always win; deletes always need two confirmations."
+              aria-label={`Autonomy mode: ${autonomy?.label ?? "…"}. Open trust settings.`}
+            >
+              {autonomy?.label ?? "Mode …"}
+            </button>
+            <button
+              type="button"
+              className="icon-btn approvals-btn"
+              onClick={() => setSection("approvals")}
+              aria-label={
+                approvalsPending > 0
+                  ? `Approvals, ${approvalsPending} waiting`
+                  : "Approvals"
+              }
+            >
+              Approvals
+              {approvalsPending > 0 && (
+                <span className="tag count">{approvalsPending}</span>
+              )}
+            </button>
+            <button
+              type="button"
               className="icon-btn theme-btn"
               onClick={() =>
                 setTheme((t) => (t === "dark" ? "light" : "dark"))
@@ -895,6 +935,18 @@ export default function App() {
                             Open Browser Agent run #{m.browser_agent_run_id}
                           </button>
                         </div>
+                      )}
+                      {m.ran && (
+                        <p className="ran-note">
+                          What actually ran:{" "}
+                          {m.ran.ran.length > 0
+                            ? m.ran.ran.join(", ")
+                            : "no tools ran — plain reply"}
+                          {m.ran.waiting_approval.length > 0 &&
+                            ` · waiting for approval: ${m.ran.waiting_approval.join(", ")}`}
+                          {m.ran.failed.length > 0 &&
+                            ` · failed: ${m.ran.failed.join(", ")}`}
+                        </p>
                       )}
                       {m.citations && m.citations.length > 0 && (
                         <div className="sources">
@@ -1147,6 +1199,10 @@ export default function App() {
                 api.health().then(setHealth).catch(() => undefined);
               }}
             />
+          </div>
+        ) : section === "permissions" ? (
+          <div className="section">
+            <PermissionsPane />
           </div>
         ) : null}
 

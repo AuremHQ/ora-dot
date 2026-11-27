@@ -100,11 +100,23 @@ def test_casual_skill_allows_empty_tools_rejects_none(tmp_path):
         skills.parse_skill(dict(good, tools="read_file"), "casual-chat.json")
 
 
-def test_general_assistant_has_eight_core_tools():
+def test_general_assistant_tools_include_gated_user_tools():
+    """general-assistant is the FALLBACK for arbitrary plain-chat
+    requests, so (G32, v2, 2026-11-26) it carries the user-facing
+    tools as well as the eight core ones: shell, delete_file, and
+    the six GUI tools. Those reach the approval gate — change on
+    ask, delete = confirm twice — instead of being refused outright,
+    which would make plain-chat shell/delete/GUI impossible. The
+    gate, not the allowlist, decides them. (Was
+    test_general_assistant_has_eight_core_tools; the eight core
+    tools are unchanged and still first in the list.)"""
     registry = skills.load_skills()
     assert registry["general-assistant"].tools == [
         "read_file", "write_file", "list_dir", "remember",
         "search_documents", "search_notes", "browser_open", "browser_read",
+        "shell", "delete_file",
+        "gui_move", "gui_click", "gui_double_click",
+        "gui_scroll", "gui_type", "gui_key",
     ]
 
 

@@ -1,10 +1,11 @@
-/* The 14 sidebar sections, in the brief's order, grouped for the
+/* The 15 sidebar sections, in the brief's order, grouped for the
  * compact UI (Nov 2026). LIVE = exists in the app today, wired to
  * a real API — the pill means exactly that. APPROVED = design
  * agreed, feature not built. PLANNED = asked for, not built.
  * TARGET = P2 target state, not built. Profile is live: its pane
  * is the real settings screen (GET/PUT /api/profile, token
- * rotation), not a placeholder.
+ * rotation), not a placeholder. Permissions is live: per-tool and
+ * per-site rules plus the model-integrity pin (v2 lane L).
  *
  * Activity and Cited Sources are NOT nav sections any more: they
  * live as tabs in the right Inspector (see INSPECTOR_TABS below),
@@ -26,7 +27,8 @@ export type SectionId =
   | "activity"
   | "studio"
   | "skills"
-  | "profile";
+  | "profile"
+  | "permissions";
 
 export type SectionStatus = "live" | "approved" | "planned" | "target";
 
@@ -84,6 +86,12 @@ export const SECTIONS: Section[] = [
   { id: "memory", label: "Memory", status: "live", group: "SYSTEM" },
   { id: "vault", label: "Vault", status: "live", group: "SYSTEM" },
   { id: "devices", label: "Devices", status: "live", group: "SYSTEM" },
+  {
+    id: "permissions",
+    label: "Permissions",
+    status: "live",
+    group: "SYSTEM",
+  },
   { id: "profile", label: "Profile", status: "live", group: "SYSTEM" },
 ];
 

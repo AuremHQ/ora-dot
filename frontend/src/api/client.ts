@@ -1,3 +1,17 @@
+// What actually ran in one turn (v2 item 15.7). Built ONLY from
+// executed tool results, never from the reply text: "ran" lists tools
+// that returned ok:true, "waiting_approval" tools that opened a card
+// and have NOT run yet, "failed" tools that returned ok:false.
+// tool_call_mode is "ollama-tool-calls" when Ollama's reply carried
+// tool calls, "prose-only" when the model answered in text with no
+// tool call at all — Dot never parses a tool call out of prose.
+export interface RanSummary {
+  ran: string[];
+  waiting_approval: string[];
+  failed: string[];
+  tool_call_mode: string;
+}
+
 export interface ChatMessage {
   role: string;
   content: string;
@@ -11,6 +25,9 @@ export interface ChatMessage {
   // whose actions include a document read/search; an answer with no
   // reading-tool actions is uncited and must look that way.
   actions?: RunAction[];
+  // What actually ran in this turn (see RanSummary) — from the run
+  // result, so the chat shows executed tools, not claimed ones.
+  ran?: RanSummary;
   // P2: verified citations attached to this answer (excerpt opens on
   // click), IDs the model cited but never retrieved, and whether the
   // answer says the evidence is missing.
@@ -75,6 +92,7 @@ export interface ChatRun {
     reply: string | null;
     conversation_id: string;
     actions: RunAction[];
+    ran?: RanSummary;
     skill: string;
     structured: Record<string, unknown> | null;
     status: string;
@@ -230,6 +248,51 @@ export interface NoteRow {
 
 // A saved login as the API returns it: masked only. There is no
 // password field on purpose — the server never sends one.
+export interface AutonomyModeOption {
+  value: string;
+  label: string;
+}
+
+export interface AutonomyMode {
+  mode: string;
+  label: string;
+  modes: AutonomyModeOption[];
+}
+
+export interface ToolPermission {
+  tool: string;
+  mode: string;
+  updated_at: string;
+}
+
+export interface SitePermission {
+  site: string;
+  tool: string;
+  mode: string;
+  updated_at: string;
+}
+
+export interface PermissionList {
+  tools: ToolPermission[];
+  sites: SitePermission[];
+}
+
+export interface ModelIntegrity {
+  ok: boolean;
+  model: string;
+  verified: boolean;
+  expected: string | null;
+  actual: string | null;
+  reason: string;
+}
+
+export interface ModelPin {
+  model: string;
+  sha256: string;
+  pinned_at: string;
+  pinned_by: string;
+}
+
 export interface VaultLogin {
   id: number;
   site: string;
@@ -954,5 +1017,61 @@ export const api = {
         method: "DELETE",
         body: JSON.stringify({ confirm, confirm_again }),
       }),
+  },
+  // Permissions (v2 items 5.9, 13.4): per-tool and per-site rules,
+  // user-set only. A site can never grant itself a power — "allow"
+  // never bypasses the approval gate for a change.
+  permissions: {
+    list: () => req<PermissionList>("/api/permissions"),
+    setTool: (tool: string, mode: string) =>
+      req<{ ok: boolean; tool?: string; mode?: string; error?: string }>(
+        `/api/permissions/tools/${encodeURIComponent(tool)}`,
+        { method: "PUT", body: JSON.stringify({ mode }) },
+      ),
+    deleteTool: (tool: string) =>
+      req<{ ok: boolean; error?: string }>(
+        `/api/permissions/tools/${encodeURIComponent(tool)}`,
+        { method: "DELETE" },
+      ),
+    setSite: (site: string, tool: string, mode: string) =>
+      req<{ ok: boolean; site?: string; tool?: string; mode?: string; error?: string }>(
+        `/api/permissions/sites/${encodeURIComponent(site)}/${encodeURIComponent(tool)}`,
+        { method: "PUT", body: JSON.stringify({ mode }) },
+      ),
+    deleteSite: (site: string, tool: string) =>
+      req<{ ok: boolean; error?: string }>(
+        `/api/permissions/sites/${encodeURIComponent(site)}/${encodeURIComponent(tool)}`,
+        { method: "DELETE" },
+      ),
+  },
+  // Autonomy mode (presentation spec 24): the user's standing
+  // approval — Ask before acting (default), Auto-review, Run
+  // everything (not for money/deletes/credentials). Deny rules
+  // always win; deletes always need two confirmations.
+  autonomy: {
+    get: () => req<AutonomyMode>("/api/autonomy/mode"),
+    set: (mode: string) =>
+      req<{ ok: boolean; mode?: string; label?: string; error?: string }>(
+        "/api/autonomy/mode",
+        { method: "PUT", body: JSON.stringify({ mode }) },
+      ),
+  },
+  // Model integrity (v2 item 9.10): pin the digest Ollama reports for
+  // a trusted model, verify it again before every load. A mismatch
+  // refuses the load.
+  integrity: {
+    get: (name: string) =>
+      req<ModelIntegrity>(`/api/models/${encodeURIComponent(name)}/integrity`),
+    pin: (name: string) =>
+      req<{ ok: boolean; model?: string; digest?: string; error?: string }>(
+        `/api/models/${encodeURIComponent(name)}/pin`,
+        { method: "POST" },
+      ),
+    unpin: (name: string) =>
+      req<{ ok: boolean; error?: string }>(
+        `/api/models/${encodeURIComponent(name)}/pin`,
+        { method: "DELETE" },
+      ),
+    pins: () => req<{ pins: ModelPin[] }>("/api/models/pins"),
   },
 };

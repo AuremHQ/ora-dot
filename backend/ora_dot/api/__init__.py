@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
+from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, model_integrity, notes, pairing, permissions, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -1567,3 +1567,141 @@ def delete_vault_login(login_id: int, body: VaultDelete | None = None,
     return result
 
 
+
+# --- Permissions (trust & honesty, lane L) ------------------------------
+# Per-tool and per-site permission rules (v2 items 5.9, 13.4). Written
+# ONLY by the user through these token-protected routes — never by the
+# model, never by page or file content (no tool writes them). A site
+# can never grant itself a power: "allow" never bypasses the approval
+# gate for a change; it only means "no extra block". Every change is
+# audit-logged (rule only, never content).
+
+permissions_router = APIRouter()
+
+
+class PermissionSet(BaseModel):
+    mode: str
+
+
+@permissions_router.get("/api/permissions")
+def list_permissions_endpoint(request: Request):
+    return permissions.list_permissions(_db(request))
+
+
+@permissions_router.put("/api/permissions/tools/{tool}")
+def set_tool_permission_endpoint(tool: str, body: PermissionSet,
+                                request: Request):
+    db = _db(request)
+    result = permissions.set_tool_mode(db, tool, body.mode)
+    if result.get("ok"):
+        audit.log_event(db, actor="user", kind="permission",
+                        action="set-tool", target=f"{tool}={body.mode}",
+                        detail="", status="ok")
+    return result
+
+
+@permissions_router.delete("/api/permissions/tools/{tool}")
+def delete_tool_permission_endpoint(tool: str, request: Request):
+    db = _db(request)
+    result = permissions.delete_tool_rule(db, tool)
+    audit.log_event(db, actor="user", kind="permission",
+                    action="delete-tool", target=tool, detail="",
+                    status="ok")
+    return result
+
+
+@permissions_router.put("/api/permissions/sites/{site}/{tool}")
+def set_site_permission_endpoint(site: str, tool: str, body: PermissionSet,
+                                request: Request):
+    db = _db(request)
+    result = permissions.set_site_mode(db, site, tool, body.mode)
+    if result.get("ok"):
+        audit.log_event(db, actor="user", kind="permission",
+                        action="set-site",
+                        target=f"{site}:{tool}={body.mode}", detail="",
+                        status="ok")
+    return result
+
+
+@permissions_router.delete("/api/permissions/sites/{site}/{tool}")
+def delete_site_permission_endpoint(site: str, tool: str, request: Request):
+    db = _db(request)
+    result = permissions.delete_site_rule(db, site, tool)
+    audit.log_event(db, actor="user", kind="permission",
+                    action="delete-site", target=f"{site}:{tool}",
+                    detail="", status="ok")
+    return result
+
+
+# --- Autonomy mode (trust & honesty, lane L; presentation spec 24) -----
+# The mode pill in the status strip. The user's standing approval for
+# changes — see gates.py for the ladder and the never-auto-run rules.
+# Default "ask"; deny rules always win; deletes always need two
+# confirmations. Changing the mode is audit-logged.
+
+@permissions_router.get("/api/autonomy/mode")
+def get_autonomy_mode_endpoint(request: Request):
+    mode = gates.get_autonomy_mode(_db(request))
+    return {"mode": mode, "label": gates.AUTONOMY_LABELS[mode],
+            "modes": [{"value": m, "label": gates.AUTONOMY_LABELS[m]}
+                      for m in gates.AUTONOMY_MODES]}
+
+
+@permissions_router.put("/api/autonomy/mode")
+def set_autonomy_mode_endpoint(body: PermissionSet, request: Request):
+    db = _db(request)
+    result = gates.set_autonomy_mode(db, body.mode)
+    if result.get("ok"):
+        audit.log_event(db, actor="user", kind="permission",
+                        action="set-autonomy", target=f"mode={body.mode}",
+                        detail="", status="ok")
+    return result
+
+
+# --- Model integrity (trust & honesty, lane L) --------------------------
+# Model file hash / signature check (v2 item 9.10). The pin is the
+# digest Ollama reports for the model the user trusts; verify compares
+# it again before every load (see models.py — a mismatch refuses the
+# load). Pinning is the user's explicit act; an unpinned model is
+# never blocked by surprise.
+
+integrity_router = APIRouter()
+
+
+@integrity_router.get("/api/models/{name}/integrity")
+def get_model_integrity_endpoint(name: str, request: Request):
+    adapter = _adapter(request)
+    verify = getattr(adapter, "verify_model", None)
+    if verify is None:
+        # A test double / non-Ollama adapter cannot verify digests:
+        # say so honestly instead of crashing the route.
+        return {"ok": False, "verified": False,
+                "reason": "this adapter cannot verify model digests"}
+    return verify(name)
+
+
+@integrity_router.post("/api/models/{name}/pin")
+def pin_model_endpoint(name: str, request: Request):
+    db = _db(request)
+    result = model_integrity.pin_model(
+        _settings(request), _adapter(request), name)
+    if result.get("ok"):
+        audit.log_event(db, actor="user", kind="model",
+                        action="pin", target=name,
+                        detail=f"digest={result['digest'][:19]}…",
+                        status="ok")
+    return result
+
+
+@integrity_router.delete("/api/models/{name}/pin")
+def unpin_model_endpoint(name: str, request: Request):
+    db = _db(request)
+    result = model_integrity.unpin_model(_settings(request), name)
+    audit.log_event(db, actor="user", kind="model", action="unpin",
+                    target=name, detail="", status="ok")
+    return result
+
+
+@integrity_router.get("/api/models/pins")
+def list_model_pins_endpoint(request: Request):
+    return {"pins": model_integrity.list_pins(_settings(request))}

@@ -7,7 +7,12 @@ code. Each skill says:
 - ``description`` — one line, shown to the user.
 - ``keywords`` — words and phrases that route a request to this skill.
 - ``tools`` — the tools this skill may use (a subset of the tools the
-  app has: shell, files, memory, documents, notes, browser).
+  app has: shell, files, memory, documents, notes, browser). This is
+  an ALLOWLIST enforced in code by ``tools.run_tool`` (G32, v2) — the
+  model only ever sees these tools' schemas, and a tool call naming
+  anything else is refused at dispatch, so a poisoned page or a
+  confused model cannot push a run outside its skill (a browser run
+  can use the network but never the shell).
 - ``system_prompt`` — extra instructions for the model while this skill
   is active.
 - ``output`` — the structured result the skill returns: a list of fields
@@ -232,6 +237,22 @@ def load_skills(skills_dir: Path | str = SKILLS_DIR) -> dict[str, Skill]:
     if not skills:
         raise SkillError(f"no skills found in {directory}")
     return skills
+
+
+def allowed_tools(name: str, registry: dict[str, Skill] | None = None,
+                  ) -> frozenset[str] | None:
+    """The tool allowlist for one skill (G32, v2): the tools its JSON
+    declares. Enforced in code by ``tools.run_tool`` — a run under this
+    skill may use ONLY these tools, so a browser-agent run can use the
+    network but never the shell, whatever the model reply or a poisoned
+    page says. Returns None for an unknown skill name, so the caller
+    refuses rather than guessing. ``casual-chat`` declares no tools at
+    all, so a greeting run may not touch any tool."""
+    reg = registry if registry is not None else load_skills()
+    skill = reg.get(name)
+    if skill is None:
+        return None
+    return frozenset(skill.tools)
 
 
 def match_skill(
