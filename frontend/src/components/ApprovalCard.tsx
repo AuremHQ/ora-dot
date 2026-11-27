@@ -16,9 +16,12 @@ import { formatBytes, type Approval } from "../api/client";
  * DOM facts: the API folds the browser-observed element (visible
  * text / aria-label / tag) and page origin into `approval.what`
  * (see gates.describe_tool_call) — there is no separate `dom`
- * field on the approval, so Details shows what the API actually
- * sends (tool, source, raw selector). The raw selector stays inside
- * Details only, never as the headline. */
+ * field on the approval. When the browser did NOT observe the
+ * element, the API's `what` embeds the raw CSS selector instead —
+ * this card rewrites that line in human words and never shows a raw
+ * selector anywhere on the card, headline or Details. Details shows
+ * tool + source only. No screenshot exists: the browser agent
+ * captures none, so none is shown or faked. */
 
 export type ApprovalStatus = Approval["status"];
 
@@ -48,10 +51,19 @@ export default function ApprovalCard({
     approval.tool === "browser_click" ||
     approval.tool === "browser_fill" ||
     approval.tool === "browser_download";
-  const selector =
-    typeof approval.args?.selector === "string" ? approval.args.selector : "";
-  // The server labels an unobserved element in `what` itself.
   const selectorUnverified = approval.what.includes("not observed");
+  // A raw CSS selector is never shown on this card. When the browser
+  // did not observe the element, the API's `what` embeds the selector
+  // — render a human line instead. (Observed elements already get a
+  // human `what` from the API, so this only rewrites the unverified
+  // case. No screenshot exists to show: the browser agent captures
+  // none.)
+  const displayWhat =
+    isBrowserTool && selectorUnverified
+      ? approval.tool === "browser_fill"
+        ? "Type into a field in the browser"
+        : "Click an element in the browser"
+      : approval.what;
   const tone = approval.kind === "delete" ? " approval-delete" : "";
   if (approval.status === "rejected") {
     return (
@@ -85,7 +97,7 @@ export default function ApprovalCard({
       return (
         <article className={`approval${tone}`} aria-label="Approval">
           <h4>Approved</h4>
-          <p className="approval-action">{approval.what}</p>
+          <p className="approval-action">{displayWhat}</p>
           <div className="actions">
             <button type="button" className="btn" onClick={onUndo}>
               Undo
@@ -103,7 +115,7 @@ export default function ApprovalCard({
     return (
       <article className={`approval${tone}`} aria-label="Approval">
         <h4>Approved — done</h4>
-        <p className="approval-action">{approval.what}</p>
+        <p className="approval-action">{displayWhat}</p>
         <p className="note">
           {approval.undoable
             ? "Undo time is over — the action is final."
@@ -119,7 +131,7 @@ export default function ApprovalCard({
           <h4>Ek aur baar confirm karo — delete</h4>
           <span className="tag undo-tag">Cannot be undone</span>
         </div>
-        <p className="approval-action">{approval.what}</p>
+        <p className="approval-action">{displayWhat}</p>
         <p>
           <strong>Kyun:</strong> {approval.why}
         </p>
@@ -153,7 +165,7 @@ export default function ApprovalCard({
             : "60s Undo available"}
         </span>
       </div>
-      <p className="approval-action">{approval.what}</p>
+      <p className="approval-action">{displayWhat}</p>
       <p>
         <strong>Kyun:</strong> {approval.why}
       </p>
@@ -170,25 +182,18 @@ export default function ApprovalCard({
               <dt>Source</dt>
               <dd>{approval.source}</dd>
             </div>
-            {selector && (
-              <div>
-                <dt>Selector</dt>
-                <dd>
-                  <code>{selector}</code>
-                </dd>
-              </div>
-            )}
           </dl>
           {selectorUnverified ? (
             <p className="note">
-              Selector unverified — the browser did not observe this
-              element, so the selector above is the only identifier.
+              The browser did not observe this element, so Dot could
+              not verify it on the page. No selector is shown here —
+              approve only if you trust this step.
             </p>
           ) : (
             <p className="note">
               The action line names the element Dot observed (its visible
-              text, aria-label, or tag) and the page it is on. The raw
-              selector is only shown here, never as the headline.
+              text, aria-label, or tag) and the page it is on. A raw
+              selector is never shown on this card.
             </p>
           )}
         </details>

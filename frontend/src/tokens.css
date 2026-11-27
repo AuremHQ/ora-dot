@@ -25,6 +25,10 @@
   /* Accent (the 10). */
   --accent: #4f8cff;
   --accent-soft: #16233d;
+  --on-accent: #ffffff;
+  /* LIVE pill (sidebar) — the real colours, not the preview's. */
+  --live-bg: #14532d;
+  --live-text: #bbf7d0;
   /* Semantic. */
   --ok: #22c55e;
   --warn: #f59e0b;
@@ -69,6 +73,9 @@
   --line: #e3e7ed;
   --accent: #2563eb;
   --accent-soft: #e6f4f2;
+  --on-accent: #ffffff;
+  --live-bg: #dcfce7;
+  --live-text: #15803d;
   --ok: #22c55e;
   --warn: #f59e0b;
   --warn-soft: #fff7e6;
