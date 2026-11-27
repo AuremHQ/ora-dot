@@ -30,6 +30,26 @@ export function formatCountdown(seconds: number): string {
   return `00:${String(s).padStart(2, "0")}`;
 }
 
+/** Human line for an approval — a raw CSS selector is never shown.
+ * When the browser did not observe the element, the API's `what`
+ * embeds the selector — render a human line instead. (Observed
+ * elements already get a human `what` from the API, so this only
+ * rewrites the unverified case.) Used by the card AND by the
+ * Approvals pane History, which used to render `a.what` raw. */
+export function displayApprovalWhat(approval: Approval): string {
+  const isBrowserTool =
+    approval.tool === "browser_click" ||
+    approval.tool === "browser_fill" ||
+    approval.tool === "browser_download";
+  const selectorUnverified = approval.what.includes("not observed");
+  if (isBrowserTool && selectorUnverified) {
+    return approval.tool === "browser_fill"
+      ? "Type into a field in the browser"
+      : "Click an element in the browser";
+  }
+  return approval.what;
+}
+
 export default function ApprovalCard({
   approval,
   onApprove,
@@ -58,12 +78,7 @@ export default function ApprovalCard({
   // human `what` from the API, so this only rewrites the unverified
   // case. No screenshot exists to show: the browser agent captures
   // none.)
-  const displayWhat =
-    isBrowserTool && selectorUnverified
-      ? approval.tool === "browser_fill"
-        ? "Type into a field in the browser"
-        : "Click an element in the browser"
-      : approval.what;
+  const displayWhat = displayApprovalWhat(approval);
   const tone = approval.kind === "delete" ? " approval-delete" : "";
   if (approval.status === "rejected") {
     return (
@@ -213,7 +228,7 @@ export default function ApprovalCard({
       <div className="actions">
         <button
           type="button"
-          className="btn primary"
+          className={approval.kind === "delete" ? "btn danger" : "btn approve"}
           onClick={() => onApprove(allowCreds)}
         >
           {approval.kind === "delete"
