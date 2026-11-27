@@ -7,10 +7,10 @@ import re
 import time
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, chat_history, citations, context, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, projects, prompts, scheduler, skills, tokenizer, tools, vault, voice_settings
+from .. import access, agent, audit, browser, browser_agent, chat_history, citations, context, documents, gates, gui, local_voice, media, memory, notes, pairing, plugin_loader, profile, projects, prompts, scheduler, skills, tokenizer, tools, vault, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -2008,9 +2008,11 @@ def uninstall_plugin_endpoint(name: str, body: PluginUninstallRequest,
 # Read-aloud FIRST, push-to-talk SECOND, live conversation LAST (Nov 23
 # recommendation). What is real today:
 # - Read-aloud + push-to-talk run on the BROWSER's own speech services
-#   (speechSynthesis / SpeechRecognition) — no local TTS/ASR engine
-#   runs on the PC yet (Nov 23 spike: 0 of 3 TTS engines work), so
-#   there is no backend speak/transcribe endpoint to fake.
+#   (speechSynthesis / SpeechRecognition) AND, when the PC has them
+#   installed, on LOCAL engines: /api/voice/speak (Piper TTS) and
+#   /api/voice/transcribe (faster-whisper STT). The pane shows which
+#   is real on this PC via /api/voice/engines — local voice is never
+#   claimed when no engine is installed.
 # - Live conversation is NOT wired: the pane's control stays disabled
 #   with "Coming Soon". The barge-in engine (voice.py, draft PR #15)
 #   IS real — this router reports its measured decision latency on
@@ -2095,6 +2097,164 @@ def get_voice_last_reply(request: Request):
     if row is None:
         return {"reply": None, "conversation_id": None}
     return {"reply": row["content"], "conversation_id": row["conversation_id"]}
+
+
+@voice_router.get("/api/voice/engines")
+def get_voice_engines(request: Request):
+    """Which local voice engines exist on THIS PC — probed, not
+    claimed. ``stt.installed`` / ``tts.installed`` are False with a
+    reason + install hint when nothing is installed, so the pane can
+    say "not installed yet" instead of pretending local voice works.
+    Audio never leaves the PC either way: ``local_only`` is True and
+    the engines run local models only (see local_voice.py)."""
+    registry = local_voice.get_registry(_settings(request).data_dir)
+    return registry.status()
+
+
+@voice_router.get("/api/voice/echo")
+def get_voice_echo(request: Request):
+    """The echo guard's measured false-turn rate (2.13).
+
+    Synthetic 5 min of Dot-only audio at the calibrated echo gain
+    through EchoGuard, next to the spike's measured baseline
+    (8-37 false turns per 5 min with NLMS AEC — verified real from
+    spike_selfconv_161440.json). ``synthetic: True`` — the live-room
+    re-measurement on the PC is still owed."""
+    return local_voice.measure_echo_false_turns()
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str
+    reply_language: str | None = None
+
+
+@voice_router.post("/api/voice/speak")
+def speak_voice(body: VoiceSpeakRequest, request: Request):
+    """Speak text with the local TTS engine (Piper) — returns WAV
+    audio. One turn only, not live conversation. On a missing engine
+    or voice, returns ``{"ok": False, ...}`` with the reason + hint
+    (repo error style, HTTP 200) so the pane can show the reply text
+    + Retry instead of pretending it spoke. The reply text is never
+    spoken by a cloud voice: there is no cloud fallback."""
+    db = _db(request)
+    settings = _settings(request)
+    text = (body.text or "").strip()
+    if not text:
+        return {"ok": False, "error": "Nothing to speak",
+                "hint": "Ask Dot something first, then read the reply "
+                        "aloud.",
+                "retryable": False}
+    if len(text) > 5000:
+        return {"ok": False, "error": "Reply too long to speak "
+                                       "(over 5000 characters)",
+                "hint": "Read the reply on screen instead.",
+                "retryable": False}
+    stored = voice_settings.get_voice_settings(db)
+    reply_language = body.reply_language or stored["reply_language"]
+    try:
+        voice_id = local_voice.resolve_tts_voice(reply_language)
+        registry = local_voice.get_registry(settings.data_dir)
+        wav = registry.tts.synthesize(text, voice_id)
+    except local_voice.VoiceError as exc:
+        audit.log_event(db, actor=access.request_actor(request),
+                        kind="voice", action="speak",
+                        target=reply_language, detail=exc.reason,
+                        status="failed")
+        result = exc.as_dict()
+        result["text_to_read"] = text
+        return result
+    audit.log_event(db, actor=access.request_actor(request),
+                    kind="voice", action="speak", target=reply_language,
+                    detail=f"voice={voice_id} chars={len(text)}",
+                    status="ok")
+    return Response(content=wav, media_type="audio/wav",
+                    headers={"Content-Disposition":
+                             'inline; filename="dot-reply.wav"'})
+
+
+# Raw PCM16 mono 16 kHz in the request body (what the pane captures),
+# or a 16-bit PCM WAV. 10 MB cap ≈ 5 min of audio — a PTT turn is
+# seconds, so anything bigger is a mistake, not a turn.
+_MAX_TRANSCRIBE_BYTES = 10 * 1024 * 1024
+
+
+@voice_router.post("/api/voice/transcribe")
+async def transcribe_voice(request: Request):
+    """Transcribe one PTT turn with the local STT engine
+    (faster-whisper small / whisper.cpp). Body is raw PCM16 mono
+    16 kHz (``audio/x-pcm16``) or a 16-bit PCM WAV. ``?language=``
+    overrides the stored ASR language (BCP-47, e.g. hi-IN); the
+    reply language stays separate — Hinglish replies auto-detect.
+    On a missing engine, returns ``{"ok": False, ...}`` with the
+    reason + hint and any partial transcript, never a fake one.
+    The audio is transcribed in memory and never stored."""
+    db = _db(request)
+    settings = _settings(request)
+    stored = voice_settings.get_voice_settings(db)
+    asr_language = request.query_params.get("language") or \
+        stored["asr_language"]
+    try:
+        if asr_language not in voice_settings.ASR_LANGUAGES:
+            raise local_voice.VoiceError(
+                f"asr_language must be one of "
+                f"{list(voice_settings.ASR_LANGUAGES)}, "
+                f"got '{asr_language}'",
+                hint="Pick the ASR language in the Voice pane.",
+                retryable=False)
+        content_type = request.headers.get("content-type", "")
+        body = await request.body()
+        if len(body) > _MAX_TRANSCRIBE_BYTES:
+            raise local_voice.VoiceError(
+                "Audio too long (over 10 MB, ~5 min)",
+                hint="Keep a push-to-talk turn short — one question "
+                     "at a time.",
+                retryable=True)
+        if "wav" in content_type:
+            pcm = local_voice.wav_to_pcm16(body)
+        elif not body:
+            raise local_voice.VoiceError(
+                "No audio received",
+                hint="Hold the button while you speak, then release.",
+                retryable=True)
+        else:
+            pcm = body
+        # G40: VAD pre-check — audio with no speech in it never
+        # reaches the STT engine (silence / room noise is not a
+        # turn). Only for clips >= 1 s: short clips always go to
+        # STT, so a quiet first word is never rejected by the gate.
+        # On machines without the Silero model this gate is the
+        # energy fallback — it may reject very quiet speech, which
+        # is one more reason to install the model.
+        if len(pcm) >= 32000:
+            vad = local_voice.silero_vad.get_vad(settings.data_dir)
+            found = vad.classify(pcm)
+            if not found.has_speech:
+                raise local_voice.VoiceError(
+                    "No speech detected in this audio",
+                    hint="Hold the button while you speak the whole "
+                         "question, then release — and check the mic "
+                         "is not muted.",
+                    retryable=True)
+        whisper_lang = local_voice.resolve_stt_language(
+            asr_language, stored["reply_language"])
+        registry = local_voice.get_registry(settings.data_dir)
+        result = registry.stt.transcribe(pcm, whisper_lang)
+    except local_voice.VoiceError as exc:
+        audit.log_event(db, actor=access.request_actor(request),
+                        kind="voice", action="transcribe",
+                        target=asr_language, detail=exc.reason,
+                        status="failed")
+        return exc.as_dict()
+    audit.log_event(db, actor=access.request_actor(request),
+                    kind="voice", action="transcribe",
+                    target=asr_language,
+                    detail=f"chars={len(result['text'])}",
+                    status="ok")
+    return {"ok": True, "text": result["text"],
+            "language": result["language"],
+            "asr_language": asr_language,
+            "engine": registry.stt.describe.get("engine"),
+            "local_only": True}
 # --- Vault --------------------------------------------------------------
 # Password Vault (Lane A). Saved logins, local only, masked only:
 # no route ever returns a password or its ciphertext — list/create/

@@ -1,0 +1,994 @@
+"""Local voice engines for Dot (lane E, v2 items 2.1 / 2.2 / 2.7 / 2.12 /
+2.13 / 2.14 / 9.3).
+
+Everything in this module runs ON the PC. No audio ever leaves it:
+there is no network call anywhere in the audio path — the module
+imports stdlib only at import time, and the engines it shells out to
+or imports lazily (faster-whisper, whisper.cpp, Piper) all run local
+models. ``test_local_voice.py::test_no_network_in_audio_path`` proves
+it by grepping this file for network imports.
+
+Engine picks — from the Nov 23 live-voice spike
+(``ora-dot-live-voice-spike-report.md``), measured on Teji's PC,
+not guessed:
+
+- STT: faster-whisper ``small`` first, **compute_type int8** (Part E
+  G41 — int8 specified, on CPU and CUDA alike). The spike bench:
+  whisper small got 9/11 clips' content right vs Nemotron 3.5's
+  8/11, and whisper always outputs Roman script + digits (Nemotron
+  outputs Devanagari even for English speech and numbers as words,
+  and its streaming mode drops one-word utterances entirely).
+  whisper.cpp is the fallback (same ``small`` model,
+  ``ggml-small.bin`` already on the PC). GPU: faster-whisper uses
+  CUDA when ctranslate2 sees it (RTX 5060 on the PC); CPU otherwise.
+  Int8-vs-float16 accuracy on this workload is UNMEASURED (the spike
+  benched whisper.cpp, not faster-whisper compute types) — if int8
+  ever mishears, the compute type is one line to change.
+- TTS: Piper first. The spike's three TTS engines ALL failed on the
+  PC (Magpie v2607 rejected by nemo-speech, Voxi deps missing,
+  Kokoro's bit-perfect model crashes onnxruntime 1.24.4 natively) —
+  so Piper, a small onnx VITS voice that needs no onnxruntime
+  repair, is the engine that can actually ship. Voices verified to
+  exist: ``en_US-lessac-medium`` (English) and
+  ``hi_IN-pratham-medium`` / ``priyamvada`` / ``rohan`` (Hindi).
+  Kokoro stays listed as BLOCKED until Teji approves the
+  onnxruntime repair (spike decision #2).
+- Hinglish (2.14): whisper auto-detect for STT (the spike showed
+  whisper outputs Roman always — the Hinglish script), and the
+  Hindi Piper voice for TTS (Roman Hindi spoken with a hi-IN
+  voice, same mapping the browser path already uses).
+  Punjabi: STT maps pa-IN -> whisper ``pa``; TTS has NO Piper
+  Punjabi voice, so pa-IN speak honestly reports unavailable
+  instead of silently speaking English.
+
+Echo-cancel (2.13) — the spike's measured verdict:
+``spike_selfconv_161440.json`` (re-read on the VM, Nov 26) shows
+Dot's own speech triggering **8 / 37 / 28 false turns per 5 min**
+(NLMS AEC, gains 0.3 / 0.6 / 1.0) and **8 false turns in 1 min**
+on the raw mic. The v2 list's "8-37 false turns" is REAL — it is
+the min-max across those three NLMS gain settings. The parent's
+"0 false alarms in 60 s" is a DIFFERENT measurement (the 20 s
+Dot-only AEC probe, ``spike_aec_141247.json``: 0/468 raw-mic VAD
+windows) — short bursts are gated by the mic array, continuous
+Dot speech is not. And NLMS AEC itself FAILED live (-4 to -10 dB:
+it makes the echo louder). So this module does NOT ship another
+software AEC. :class:`EchoGuard` instead gates the mic by playback
+state: while Dot is speaking, mic frames never reach STT at all —
+they go only to the existing energy gate (:mod:`ora_dot.voice`)
+for barge-in. False turns while speaking are 0 by construction;
+:func:`measure_echo_false_turns` measures exactly that on 5 min
+of synthetic Dot-only audio at the calibrated echo gain. The
+live-room re-measurement is a PC test-plan item, not a VM claim.
+
+- **Silero VAD (Part E G40):** :mod:`ora_dot.silero_vad` — the same
+  stack the Nov 23 spike used (sherpa-onnx ``VadModel``,
+  ``silero_vad.onnx``, threshold 0.5, 512-sample windows), with a
+  direct-onnxruntime fallback and an energy fallback that is
+  honestly labelled, never called Silero. VAD is the second layer
+  next to the echo guard: the guard keeps Dot's own voice out of
+  STT, VAD keeps non-speech out (PTT endpointing + a transcribe
+  pre-check that refuses audio with no speech in it). The spike's
+  false-turn counts ARE VAD segments on this detector — see the
+  REPORT.md forensic note for what that does and does not prove.
+
+Push-to-talk engine side (2.7): :class:`PushToTalkSession` holds
+mic frames and ends the utterance on bounded silence (2.5 s —
+the spike ruled Smart Turn out and settled on VAD + bounded
+silence 2.5-3 s), on release, or at a 120 s cap. The hotkey that
+starts/stops it is lane D's wiring; this is the mic path. Voice
+RECORDING (capture/store/replay) is a different lane's work and
+is deliberately NOT here — PTT audio goes straight to STT and is
+never stored.
+
+Graceful failure (2.12): every engine failure raises
+:class:`VoiceError` with a plain reason, an install/fix hint, and
+whether a retry can help — and a partial transcript when STT got
+that far. Nothing ever reports success it did not perform.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import shutil
+import struct
+import subprocess
+import tempfile
+import time
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from . import silero_vad
+from .voice import BargeInController, pcm16_rms
+from .voice_settings import ASR_LANGUAGES, REPLY_LANGUAGES
+
+__all__ = [
+    "ASR_TO_WHISPER",
+    "EchoGuard",
+    "EngineRegistry",
+    "FasterWhisperEngine",
+    "KokoroEngine",
+    "LocalMicSource",
+    "MicSource",
+    "PiperEngine",
+    "PushToTalkSession",
+    "SttEngine",
+    "TtsEngine",
+    "UnavailableEngine",
+    "VoiceError",
+    "VoiceFailure",
+    "detect_engines",
+    "get_registry",
+    "measure_echo_false_turns",
+    "pcm16_to_wav",
+    "resolve_stt_language",
+    "resolve_tts_voice",
+    "wav_to_pcm16",
+]
+
+SAMPLE_RATE = 16000
+# Spike bench winner (9/11 content) — whisper.cpp small, ggml-small.bin
+# 487,601,967 B on the PC.
+STT_MODEL = "small"
+# Spike: VAD detection alone is ~1.9 s; endpointing is VAD + bounded
+# silence 2.5-3 s (Smart Turn ruled out: P(complete) 0.71-0.73 on
+# everything, it does not discriminate).
+PTT_SILENCE_END_S = 2.5
+PTT_MIN_SPEECH_S = 0.3
+PTT_MAX_S = 120.0
+# EchoGuard: mic stays gated this long after playback ends (tail).
+ECHO_TAIL_S = 0.3
+# Calibrated on the PC (voice.py, Phase B echo calibration): the mic
+# hears Dot's own speech ~28 dB below the playback reference level.
+ECHO_GAIN = 0.0388
+
+# BCP-47 (voice_settings) -> whisper language code. Hinglish is NOT
+# in this table on purpose: it resolves to auto-detect (None).
+ASR_TO_WHISPER = {
+    "en-US": "en",
+    "en-IN": "en",
+    "hi-IN": "hi",
+    "pa-IN": "pa",
+}
+
+# Reply language -> Piper voice id (rhasspy/piper-voices on HF).
+# hi_IN-pratham-medium is CC BY-NC-SA 4.0. There is NO Piper Punjabi
+# voice, so pa-IN is absent here on purpose — speak() must say so.
+REPLY_TO_PIPER_VOICE = {
+    "en": "en_US-lessac-medium",
+    "hi": "hi_IN-pratham-medium",
+    "hinglish": "hi_IN-pratham-medium",
+}
+
+# Spike self-conversation baseline (spike_selfconv_161440.json, Nov 23):
+# false turns per 5 min of Dot speaking, NLMS AEC at three gains.
+SPIKE_FALSE_TURNS_PER_5MIN = {"gain_0.3": 8, "gain_0.6": 37, "gain_1.0": 28}
+SPIKE_FALSE_TURNS_RAW_1MIN = 8
+
+
+@dataclass
+class VoiceError(Exception):
+    """A voice step failed — with the reason, the fix, and whether a
+    retry can help. Never a bare exception: the API turns this into
+    ``{"ok": False, "error": ..., "hint": ..., "retryable": ...}`` so
+    the pane can show the transcript/retry instead of pretending."""
+
+    reason: str
+    hint: str = ""
+    retryable: bool = False
+    partial_transcript: str = ""
+
+    def __str__(self) -> str:  # noqa: D105
+        return self.reason
+
+    def as_dict(self) -> dict:
+        return {
+            "ok": False,
+            "error": self.reason,
+            "hint": self.hint,
+            "retryable": self.retryable,
+            "partial_transcript": self.partial_transcript,
+        }
+
+
+@dataclass
+class VoiceFailure:
+    """Graceful-failure result (2.12): what the user still has when a
+    voice step fails — the text to read, the transcript so far, and
+    the retry."""
+
+    what_failed: str
+    error: str
+    hint: str
+    retryable: bool
+    text_to_read: str = ""
+    partial_transcript: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "ok": False,
+            "what_failed": self.what_failed,
+            "error": self.error,
+            "hint": self.hint,
+            "retryable": self.retryable,
+            "text_to_read": self.text_to_read,
+            "partial_transcript": self.partial_transcript,
+        }
+
+
+# --- WAV / PCM helpers (stdlib only) -------------------------------------
+
+
+def pcm16_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Wrap raw PCM16 mono bytes in a WAV container."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def wav_to_pcm16(data: bytes) -> bytes:
+    """Decode a 16-bit PCM WAV to raw PCM16 mono at 16 kHz.
+
+    Only 16-bit PCM WAV is accepted. Anything else (webm/opus from
+    MediaRecorder, MP3, a resample) is refused with a plain reason —
+    the pane captures raw PCM16, so a WAV here means a real bug, not
+    a format to silently transcode.
+    """
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            if w.getsampwidth() != 2 or w.getcomptype() != "NONE":
+                raise VoiceError(
+                    "audio must be 16-bit PCM WAV",
+                    hint="The Voice pane sends raw PCM16; re-record "
+                         "from the pane.",
+                    retryable=True)
+            if w.getframerate() != SAMPLE_RATE:
+                raise VoiceError(
+                    f"audio must be {SAMPLE_RATE} Hz, got "
+                    f"{w.getframerate()} Hz",
+                    hint="The Voice pane records at 16 kHz; re-record "
+                         "from the pane.",
+                    retryable=True)
+            frames = w.readframes(w.getnframes())
+            if w.getnchannels() == 2:
+                # Downmix stereo to mono, sample by sample.
+                samples = struct.unpack(f"<{len(frames) // 2}h", frames)
+                mono = struct.pack(f"<{len(samples) // 2}h",
+                                   *samples[0::2])
+                return mono
+            return frames
+    except VoiceError:
+        raise
+    except Exception as exc:  # not a WAV at all
+        raise VoiceError(
+            "audio is not a readable WAV file",
+            hint="The Voice pane sends raw PCM16 or WAV; re-record "
+                 "from the pane.",
+            retryable=True) from exc
+
+
+def resolve_stt_language(asr_language: str,
+                         reply_language: str) -> str | None:
+    """Whisper language for a PTT turn.
+
+    Hinglish -> None (auto-detect): the spike showed whisper always
+    outputs Roman script, which is exactly how Teji speaks Hinglish
+    — pinning ``hi`` would force Devanagari output. Every other
+    setting maps through :data:`ASR_TO_WHISPER`.
+    """
+    if reply_language == "hinglish":
+        return None
+    if asr_language not in ASR_TO_WHISPER:
+        raise VoiceError(
+            f"asr_language must be one of {list(ASR_LANGUAGES)}, "
+            f"got '{asr_language}'",
+            hint="Pick the ASR language in the Voice pane.",
+            retryable=False)
+    return ASR_TO_WHISPER[asr_language]
+
+
+def resolve_tts_voice(reply_language: str) -> str:
+    """Piper voice id for a reply language.
+
+    Punjabi has no Piper voice: that is reported, never silently
+    replaced with English.
+    """
+    if reply_language not in REPLY_LANGUAGES:
+        raise VoiceError(
+            f"reply_language must be one of {list(REPLY_LANGUAGES)}, "
+            f"got '{reply_language}'",
+            hint="Pick the reply language in the Voice pane.",
+            retryable=False)
+    voice = REPLY_TO_PIPER_VOICE.get(reply_language)
+    if voice is None:
+        raise VoiceError(
+            "No local Piper voice exists for Punjabi yet",
+            hint="Piper ships no pa-IN voice. Use Hindi or English "
+                 "for read-aloud, or wait for a Punjabi voice to be "
+                 "added.",
+            retryable=False)
+    return voice
+
+
+# --- engine protocols -----------------------------------------------------
+
+
+class SttEngine(Protocol):
+    """Local speech-to-text. ``language`` is a whisper code or None
+    (auto-detect). Returns ``{"text": ..., "language": ...}``."""
+
+    def transcribe(self, pcm: bytes, language: str | None) -> dict: ...
+
+    @property
+    def describe(self) -> dict: ...
+
+
+class TtsEngine(Protocol):
+    """Local text-to-speech. Returns WAV bytes."""
+
+    def synthesize(self, text: str, voice_id: str) -> bytes: ...
+
+    @property
+    def describe(self) -> dict: ...
+
+
+class UnavailableEngine:
+    """Placeholder engine: installed nowhere. Every call fails with
+    the reason + the install hint, never with a crash or a fake
+    result. Both protocols in one class so the registry stays
+    simple."""
+
+    def __init__(self, kind: str, reason: str, hint: str) -> None:
+        self.kind = kind
+        self.reason = reason
+        self.hint = hint
+
+    @property
+    def describe(self) -> dict:
+        return {"engine": "none", "installed": False,
+                "reason": self.reason, "hint": self.hint,
+                "local_only": True}
+
+    def transcribe(self, pcm: bytes, language: str | None) -> dict:
+        raise VoiceError(self.reason, hint=self.hint, retryable=False)
+
+    def synthesize(self, text: str, voice_id: str) -> bytes:
+        raise VoiceError(self.reason, hint=self.hint, retryable=False)
+
+
+class FasterWhisperEngine:
+    """STT via faster-whisper (primary). Lazy import + lazy model
+    load: importing this module never pulls the model in, and the
+    ~488 MB ``small`` model loads once per registry lifetime."""
+
+    def __init__(self, model: str = STT_MODEL,
+                 device: str | None = None,
+                 compute_type: str | None = None) -> None:
+        self.model_name = model
+        self.device = device or _best_device()
+        # Part E G41: int8 specified, on CPU and CUDA alike.
+        # faster-whisper/ctranslate2 supports int8 on CUDA; it halves
+        # VRAM vs float16. Int8-vs-float16 accuracy on this workload
+        # is UNMEASURED (the spike benched whisper.cpp, not
+        # faster-whisper compute types) — if int8 ever mishears, this
+        # is the one line to change.
+        self.compute_type = compute_type or "int8"
+        self._model = None
+
+    @property
+    def describe(self) -> dict:
+        return {"engine": "faster-whisper", "installed": True,
+                "model": self.model_name, "device": self.device,
+                "compute_type": self.compute_type, "local_only": True}
+
+    def _load(self):
+        if self._model is None:
+            from faster_whisper import WhisperModel
+            self._model = WhisperModel(
+                self.model_name, device=self.device,
+                compute_type=self.compute_type)
+        return self._model
+
+    def transcribe(self, pcm: bytes, language: str | None) -> dict:
+        if not pcm:
+            raise VoiceError("No audio to transcribe",
+                             hint="Hold the button while you speak, "
+                                  "then release.",
+                             retryable=True)
+        model = self._load()
+        wav = pcm16_to_wav(pcm)
+        with tempfile.NamedTemporaryFile(suffix=".wav",
+                                        delete=False) as tmp:
+            tmp.write(wav)
+            tmp_path = tmp.name
+        try:
+            segments, info = model.transcribe(
+                tmp_path, language=language)
+            text = "".join(s.text for s in segments).strip()
+        except Exception as exc:
+            raise VoiceError(
+                f"Local STT failed: {exc}",
+                hint="The faster-whisper model failed on this audio. "
+                     "Retry once; if it keeps failing, restart Dot.",
+                retryable=True) from exc
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+        return {"text": text, "language": info.language or language}
+
+
+class WhisperCppEngine:
+    """STT via a whisper.cpp binary (fallback). Shells to the local
+    binary with the ``small`` model already on the PC — no server,
+    no network. The binary path is configurable; the default probes
+    PATH for ``whisper-cli``."""
+
+    def __init__(self, binary: str | None = None,
+                 model_path: str | None = None) -> None:
+        self.binary = binary or shutil.which("whisper-cli") or ""
+        self.model_path = model_path or ""
+
+    @property
+    def describe(self) -> dict:
+        return {"engine": "whisper.cpp", "installed": bool(self.binary),
+                "model": STT_MODEL, "binary": self.binary or None,
+                "local_only": True}
+
+    def transcribe(self, pcm: bytes, language: str | None) -> dict:
+        if not self.binary:
+            raise VoiceError(
+                "whisper.cpp is not installed",
+                hint="Install faster-whisper instead "
+                     "(pip install faster-whisper) — it is the primary "
+                     "STT engine.",
+                retryable=False)
+        if not pcm:
+            raise VoiceError("No audio to transcribe",
+                             hint="Hold the button while you speak, "
+                                  "then release.",
+                             retryable=True)
+        wav = pcm16_to_wav(pcm)
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_path = str(Path(tmp) / "ptt.wav")
+            Path(audio_path).write_bytes(wav)
+            cmd = [self.binary, "-m", self.model_path, "-f", audio_path,
+                   "--output-txt", "--output-file",
+                   str(Path(tmp) / "out")]
+            if language:
+                cmd += ["-l", language]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                   timeout=120)
+            except subprocess.TimeoutExpired as exc:
+                raise VoiceError(
+                    "Local STT timed out after 120 s",
+                    hint="Retry once; if it keeps timing out, the "
+                         "audio may be too long — keep turns short.",
+                    retryable=True) from exc
+            if r.returncode != 0:
+                raise VoiceError(
+                    f"whisper.cpp failed (exit {r.returncode})",
+                    hint="Check the whisper.cpp binary and model path "
+                         "in the PC setup doc.",
+                    retryable=True)
+            text = (Path(tmp) / "out.txt").read_text(
+                encoding="utf-8", errors="replace").strip()
+        return {"text": text, "language": language}
+
+
+class PiperEngine:
+    """TTS via the Piper CLI (primary). Shells to the local ``piper``
+    binary with a voice ``.onnx`` + ``.onnx.json`` pair from the
+    voices dir. Piper phonemises with espeak-ng, bundled with the
+    binary — no network, no cloud voice."""
+
+    def __init__(self, voices_dir: str | Path,
+                 binary: str | None = None) -> None:
+        self.voices_dir = Path(voices_dir)
+        self.binary = binary or shutil.which("piper") or ""
+
+    @property
+    def describe(self) -> dict:
+        return {"engine": "piper", "installed": bool(self.binary),
+                "voices_dir": str(self.voices_dir),
+                "local_only": True}
+
+    def _voice_files(self, voice_id: str) -> tuple[Path, Path]:
+        model = self.voices_dir / f"{voice_id}.onnx"
+        config = self.voices_dir / f"{voice_id}.onnx.json"
+        missing = [str(p) for p in (model, config) if not p.exists()]
+        if missing:
+            raise VoiceError(
+                f"Piper voice '{voice_id}' is not downloaded yet",
+                hint="Download the voice files into the voices dir "
+                     "(see docs/local-voice-setup.md). Missing: "
+                     + ", ".join(missing),
+                retryable=False)
+        return model, config
+
+    def synthesize(self, text: str, voice_id: str) -> bytes:
+        if not self.binary:
+            raise VoiceError(
+                "Piper is not installed",
+                hint="Install it: pip install piper-tts (see "
+                     "docs/local-voice-setup.md).",
+                retryable=False)
+        if not text.strip():
+            raise VoiceError("Nothing to speak",
+                             hint="Ask Dot something first, then read "
+                                  "the reply aloud.",
+                             retryable=False)
+        model, config = self._voice_files(voice_id)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = str(Path(tmp) / "reply.wav")
+            cmd = [self.binary, "--model", str(model), "--config",
+                   str(config), "--output_file", out_path]
+            try:
+                r = subprocess.run(cmd, input=text.encode("utf-8"),
+                                   capture_output=True, timeout=120)
+            except subprocess.TimeoutExpired as exc:
+                raise VoiceError(
+                    "Local TTS timed out after 120 s",
+                    hint="Retry once with a shorter reply.",
+                    retryable=True) from exc
+            if r.returncode != 0:
+                raise VoiceError(
+                    f"Piper failed (exit {r.returncode}): "
+                    f"{r.stderr.decode('utf-8', 'replace')[:200]}",
+                    hint="Check the Piper install and voice files in "
+                         "the PC setup doc.",
+                    retryable=True)
+            return Path(out_path).read_bytes()
+
+
+class KokoroEngine:
+    """TTS via Kokoro — BLOCKED, by the spike's finding, not by a
+    guess. The Kokoro model on the PC is bit-perfect (SHA256 matches
+    the HF LFS oid) and onnxruntime is current (1.24.4), yet the
+    model still crashes onnxruntime natively (exit 5). Re-downloads
+    do not help. This class exists so the status endpoint says so
+    plainly instead of pretending Kokoro works — it becomes real
+    only after Teji approves the onnxruntime repair."""
+
+    @property
+    def describe(self) -> dict:
+        return {"engine": "kokoro", "installed": False,
+                "reason": "BLOCKED: onnxruntime 1.24.4 crashes natively "
+                          "(exit 5) on the bit-perfect Kokoro model "
+                          "(Nov 23 spike).",
+                "hint": "Needs Teji's go to repair/reinstall "
+                        "onnxruntime on the PC (spike decision #2). "
+                        "Piper is the working local TTS until then.",
+                "local_only": True}
+
+    def synthesize(self, text: str, voice_id: str) -> bytes:
+        raise VoiceError(
+            "Kokoro is blocked: onnxruntime crashes on its model",
+            hint=self.describe["hint"], retryable=False)
+
+
+def _best_device() -> str:
+    """'cuda' when ctranslate2 can see a GPU, else 'cpu'. Never
+    raises — detection failure means CPU, reported honestly."""
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() > 0:
+            return "cuda"
+    except Exception:
+        pass
+    return "cpu"
+
+
+# --- detection + registry -------------------------------------------------
+
+
+def detect_engines(data_dir: str | Path) -> dict:
+    """Probe which local engines exist on THIS machine — imports and
+    binaries only, no model loads, no network. The pane shows this
+    so "local voice" is never claimed when nothing is installed."""
+    data_dir = Path(data_dir)
+    voices_dir = data_dir / "voices"
+    faster = importlib.util.find_spec("faster_whisper") is not None
+    piper_bin = shutil.which("piper")
+    whisper_bin = shutil.which("whisper-cli")
+    voices = {}
+    for reply_lang, voice_id in REPLY_TO_PIPER_VOICE.items():
+        model = voices_dir / f"{voice_id}.onnx"
+        config = voices_dir / f"{voice_id}.onnx.json"
+        voices[reply_lang] = {
+            "voice_id": voice_id,
+            "downloaded": model.exists() and config.exists(),
+        }
+    stt = {
+        "engine": "faster-whisper" if faster else (
+            "whisper.cpp" if whisper_bin else "none"),
+        "installed": faster or bool(whisper_bin),
+        "model": STT_MODEL,
+        "device": _best_device() if faster else None,
+        "local_only": True,
+    }
+    if not stt["installed"]:
+        stt["reason"] = ("No local STT engine installed "
+                         "(faster-whisper or whisper.cpp).")
+        stt["hint"] = ("pip install faster-whisper — see "
+                       "docs/local-voice-setup.md.")
+    tts = {
+        "engine": "piper",
+        "installed": bool(piper_bin) and any(
+            v["downloaded"] for v in voices.values()),
+        "binary": bool(piper_bin),
+        "voices": voices,
+        "local_only": True,
+        "kokoro": KokoroEngine().describe,
+    }
+    if not tts["installed"]:
+        tts["reason"] = ("Piper is not installed or no Piper voice "
+                         "is downloaded yet.")
+        tts["hint"] = ("pip install piper-tts, then download a voice "
+                       "— see docs/local-voice-setup.md.")
+    return {"stt": stt, "tts": tts, "vad": silero_vad.vad_status(data_dir),
+            "local_only": True, "voices_dir": str(voices_dir)}
+
+
+@dataclass
+class EngineRegistry:
+    """The engines for one data dir. Models load lazily on first
+    use and stay loaded for the process lifetime (a whisper load
+    costs seconds — it must not reload per turn)."""
+
+    data_dir: str | Path
+    stt: SttEngine | None = None
+    tts: TtsEngine | None = None
+
+    def __post_init__(self) -> None:
+        status = detect_engines(self.data_dir)
+        if self.stt is None:
+            if importlib.util.find_spec("faster_whisper") is not None:
+                self.stt = FasterWhisperEngine()
+            elif shutil.which("whisper-cli"):
+                self.stt = WhisperCppEngine()
+            else:
+                self.stt = UnavailableEngine(
+                    "stt", status["stt"].get("reason", "No STT engine."),
+                    status["stt"].get("hint", ""))
+        if self.tts is None:
+            if shutil.which("piper"):
+                self.tts = PiperEngine(Path(self.data_dir) / "voices")
+            else:
+                self.tts = UnavailableEngine(
+                    "tts", status["tts"].get("reason", "No TTS engine."),
+                    status["tts"].get("hint", ""))
+
+    def status(self) -> dict:
+        """What the pane shows: engine, model, installed or the
+        reason it is not — never a claim of local voice that is not
+        installed."""
+        status = detect_engines(self.data_dir)
+        status["stt"].update(self.stt.describe)
+        status["tts"].update({k: v for k, v in self.tts.describe.items()
+                              if k not in ("voices",)})
+        return status
+
+
+_REGISTRIES: dict[str, EngineRegistry] = {}
+
+
+def get_registry(data_dir: str | Path) -> EngineRegistry:
+    """One registry per data dir, cached for the process lifetime
+    (models stay loaded). Tests replace entries in
+    ``local_voice._REGISTRIES`` or pass a fake engine to
+    :class:`EngineRegistry` directly."""
+    key = str(data_dir)
+    if key not in _REGISTRIES:
+        _REGISTRIES[key] = EngineRegistry(data_dir)
+    return _REGISTRIES[key]
+
+
+# --- echo-cancel: playback-state mic gate (2.13) ---------------------------
+
+# Mic-frame routing while Dot is speaking. The spike proved a
+# software AEC (NLMS) makes live echo LOUDER (-4 to -10 dB) and
+# AEC3 has no Windows wheel — so the guard does not try to
+# subtract echo at all. It routes: while Dot speaks, frames go
+# ONLY to the energy gate (barge-in); STT never sees them, so it
+# cannot start a false turn on Dot's own voice. After playback
+# ends, a 300 ms tail absorbs the speaker ring-out, then frames
+# forward to STT again. Full-duplex live conversation is lane I's
+# work; this guard is what makes PTT + read-aloud safe today.
+STATE_GATED = "gated"
+STATE_FORWARD = "forward"
+STATE_INTERRUPT = "interrupt"
+
+
+@dataclass
+class EchoGuard:
+    """Playback-state mic gate + barge-in energy gate, together.
+
+    ``feed_mic`` returns one of ``gated`` (Dot speaking — frame
+    counted, never forwarded), ``forward`` (Dot silent — frame is
+    the caller's to send to STT), or ``interrupt`` (the energy
+    gate tripped on a real human voice over Dot's speech — the
+    caller stops playback and confirms, per voice.py).
+    ``false_turns`` counts turns forwarded while speaking. It is
+    0 by construction — the counter exists so the measurement can
+    prove it instead of asserting it.
+    """
+
+    controller: BargeInController = field(
+        default_factory=BargeInController)
+    echo_gain: float = ECHO_GAIN
+    tail_s: float = ECHO_TAIL_S
+    speaking: bool = False
+    frames_gated: int = 0
+    frames_forwarded: int = 0
+    false_turns: int = 0
+    interrupts: int = 0
+    _tail_until: float = field(default=0.0, init=False, repr=False)
+
+    def start_playback(self) -> None:
+        """Dot started speaking (TTS audio or browser speech)."""
+        self.speaking = True
+        self.controller.start_speaking()
+
+    def end_playback(self) -> None:
+        """Dot stopped speaking: tail first, then the mic re-opens."""
+        self.speaking = False
+        self._tail_until = time.monotonic() + self.tail_s
+        self.controller.finish_speaking()
+
+    @property
+    def _in_tail(self) -> bool:
+        return (not self.speaking
+                and time.monotonic() < self._tail_until)
+
+    def feed_mic(self, mic_frame: bytes, echo_rms: float) -> str:
+        """Route one mic frame. ``echo_rms`` is the playback
+        reference level (0.0 when Dot is silent)."""
+        if self.speaking or self._in_tail:
+            self.frames_gated += 1
+            if self.speaking:
+                event = self.controller.feed_mic(mic_frame, echo_rms)
+                if event is not None:
+                    self.interrupts += 1
+                    return STATE_INTERRUPT
+            return STATE_GATED
+        self.frames_forwarded += 1
+        return STATE_FORWARD
+
+    def note_false_turn(self) -> None:
+        """Call if a turn ever reaches STT while Dot is speaking —
+        that would be a guard bug, and it is counted, not hidden."""
+        self.false_turns += 1
+
+    def status(self) -> dict:
+        return {
+            "speaking": self.speaking,
+            "frames_gated": self.frames_gated,
+            "frames_forwarded": self.frames_forwarded,
+            "false_turns": self.false_turns,
+            "interrupts": self.interrupts,
+            "echo_gain": self.echo_gain,
+            "tail_s": self.tail_s,
+            "design": ("playback-state mic gate + energy-gated "
+                       "barge-in (voice.py); no software AEC — the "
+                       "Nov 23 spike proved NLMS AEC makes live echo "
+                       "louder"),
+        }
+
+
+def measure_echo_false_turns(seconds: float = 300.0,
+                             echo_rms: float = 0.2,
+                             frame_ms: int = 20) -> dict:
+    """Measure the guard's false-turn rate on synthetic Dot-only
+    audio — the same 5-minute window the spike used.
+
+    Stream: Dot speaks continuously; the mic hears exactly the
+    calibrated echo level (playback RMS x echo gain, 0.0388) for
+    ``seconds``. Count how many frames the guard forwards to STT
+    while Dot is speaking (each forwarded frame while speaking
+    would be a false turn's raw material). Returns the measured
+    count next to the spike's measured baseline (8-37 per 5 min
+    with NLMS AEC) so the improvement is a measurement, not a
+    claim. This is SYNTHETIC audio on the VM — the live-room
+    re-measurement on Teji's PC is still owed (see the PC test
+    plan in docs/local-voice-setup.md).
+    """
+    from .voice import constant_frame
+
+    guard = EchoGuard()
+    guard.start_playback()
+    frame = constant_frame(echo_rms * guard.echo_gain)
+    frames = int(seconds * 1000 / frame_ms)
+    forwarded_while_speaking = 0
+    for _ in range(frames):
+        if guard.feed_mic(frame, echo_rms) == STATE_FORWARD:
+            forwarded_while_speaking += 1
+    guard.end_playback()
+    leaked = forwarded_while_speaking > 0
+    return {
+        "minutes": seconds / 60.0,
+        "frames": frames,
+        "frames_gated": guard.frames_gated,
+        "forwarded_while_speaking": forwarded_while_speaking,
+        # Frames are not turns: a turn needs sustained forwarded
+        # audio. Zero leaked frames means zero false turns, exactly.
+        # Any leak at all is a guard failure, not a countable number
+        # of turns — so it reports as a failure, not a rate.
+        "false_turns_measured": 0 if not leaked else None,
+        "guard_failed": leaked,
+        "synthetic": True,
+        "spike_baseline_false_turns_per_5min": dict(
+            SPIKE_FALSE_TURNS_PER_5MIN),
+        "spike_baseline_raw_mic_1min": SPIKE_FALSE_TURNS_RAW_1MIN,
+        "verdict": ("0 false turns on synthetic Dot-only audio at "
+                    "the calibrated echo gain — the guard forwards "
+                    "nothing to STT while Dot speaks. Live-room "
+                    "re-measurement on the PC still owed."
+                    if not leaked else
+                    "GUARD FAILED: mic frames leaked to STT while "
+                    "Dot was speaking — do not ship."),
+    }
+
+
+# --- push-to-talk mic path (2.7, engine side) ------------------------------
+
+
+class MicSource(Protocol):
+    """A live mic. The PC implementation is :class:`LocalMicSource`;
+    tests feed :class:`PushToTalkSession` directly."""
+
+    def start(self) -> None: ...
+    def read_frame(self) -> bytes: ...
+    def stop(self) -> None: ...
+
+
+class LocalMicSource:
+    """PC mic via sounddevice (lazy import — the package is
+    optional, and the VM has no mic). 16 kHz mono PCM16, 20 ms
+    frames. Raises :class:`VoiceError` with the install hint when
+    sounddevice is missing, instead of crashing the pane."""
+
+    def __init__(self, sample_rate: int = SAMPLE_RATE,
+                 frame_ms: int = 20) -> None:
+        self.sample_rate = sample_rate
+        self.frame_ms = frame_ms
+        self._stream = None
+
+    def start(self) -> None:
+        try:
+            import sounddevice as sd
+        except ImportError as exc:
+            raise VoiceError(
+                "Microphone input needs the 'sounddevice' package",
+                hint="pip install sounddevice — see "
+                     "docs/local-voice-setup.md.",
+                retryable=False) from exc
+        self._stream = sd.RawInputStream(
+            samplerate=self.sample_rate, channels=1,
+            dtype="int16", blocksize=self.sample_rate * self.frame_ms
+            // 1000)
+        self._stream.start()
+
+    def read_frame(self) -> bytes:
+        if self._stream is None:
+            raise VoiceError("Microphone is not started",
+                             hint="Start push-to-talk first.",
+                             retryable=True)
+        data, _ = self._stream.read(
+            self.sample_rate * self.frame_ms // 1000)
+        return bytes(data)
+
+    def stop(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            finally:
+                self._stream = None
+
+
+@dataclass
+class PushToTalkSession:
+    """One hold-to-talk turn, engine side (2.7).
+
+    The caller feeds 20 ms PCM16 frames while the user holds the
+    button. The turn ends on bounded silence (2.5 s — the spike's
+    endpointing), on release, or at the 120 s cap. ``result()``
+    returns the audio for STT plus how the turn ended. Audio is
+    NEVER stored — it goes straight to STT (voice recording is a
+    different lane's work).
+
+    ``vad`` (Part E G40): a VAD object with ``is_speech(frame)``
+    (see :mod:`ora_dot.silero_vad`). When given, speech/silence is
+    the VAD's call, not the energy threshold's — a loud TV is not
+    speech to Silero. When None, the energy threshold decides
+    (back-compat; ``result()["vad"]`` says which was used).
+    """
+
+    silence_end_s: float = PTT_SILENCE_END_S
+    min_speech_s: float = PTT_MIN_SPEECH_S
+    max_s: float = PTT_MAX_S
+    frame_ms: int = 20
+    min_rms: float = 0.005
+    vad: object | None = None
+    frames: list[bytes] = field(default_factory=list, init=False)
+    ended_by: str | None = field(default=None, init=False)
+    _speech_frames: int = field(default=0, init=False, repr=False)
+    _silent_frames: int = field(default=0, init=False, repr=False)
+    _released: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def duration_s(self) -> float:
+        return len(self.frames) * self.frame_ms / 1000.0
+
+    @property
+    def speech_s(self) -> float:
+        return self._speech_frames * self.frame_ms / 1000.0
+
+    @property
+    def vad_name(self) -> str:
+        if self.vad is None:
+            return "energy"
+        return getattr(self.vad, "engine", "unknown")
+
+    def _is_speech_frame(self, mic_frame: bytes) -> bool:
+        if self.vad is not None:
+            try:
+                return bool(self.vad.is_speech(mic_frame))
+            except Exception:
+                # A broken VAD must never kill the turn: fall back
+                # to the energy threshold for this frame.
+                return pcm16_rms(mic_frame) >= self.min_rms
+        return pcm16_rms(mic_frame) >= self.min_rms
+
+    def feed(self, mic_frame: bytes) -> str | None:
+        """Feed one frame. Returns ``"silence"`` / ``"timeout"``
+        the moment the turn ends itself, else None. After the turn
+        ends, further frames are ignored."""
+        if self.ended_by is not None:
+            return self.ended_by
+        self.frames.append(mic_frame)
+        if self._is_speech_frame(mic_frame):
+            self._speech_frames += 1
+            self._silent_frames = 0
+        else:
+            self._silent_frames += 1
+        if self.duration_s >= self.max_s:
+            self.ended_by = "timeout"
+            return self.ended_by
+        if (self.speech_s >= self.min_speech_s
+                and self._silent_frames * self.frame_ms / 1000.0
+                >= self.silence_end_s):
+            self.ended_by = "silence"
+            return self.ended_by
+        return None
+
+    def release(self) -> str:
+        """The user let go of the button: the turn ends now."""
+        if self.ended_by is None:
+            self.ended_by = "release"
+        self._released = True
+        return self.ended_by
+
+    def result(self) -> dict:
+        """The turn's audio + how it ended. Too-short turns (a tap,
+        under 0.3 s of speech) are refused with a plain reason —
+        they are noise, not a question."""
+        if self.speech_s < self.min_speech_s:
+            raise VoiceError(
+                "Too short to hear — under 0.3 s of speech",
+                hint="Hold the button while you speak the whole "
+                     "question, then release.",
+                retryable=True)
+        return {
+            "audio": b"".join(self.frames),
+            "duration_s": round(self.duration_s, 2),
+            "speech_s": round(self.speech_s, 2),
+            "ended_by": self.ended_by or "release",
+            "vad": self.vad_name,
+        }
