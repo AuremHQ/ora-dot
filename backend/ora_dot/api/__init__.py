@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, context, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, projects, prompts, scheduler, skills, tokenizer, tools, vault, voice_settings
+from .. import access, agent, audit, browser, browser_agent, chat_history, citations, context, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, projects, prompts, scheduler, skills, tokenizer, tools, vault, voice_settings
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -367,9 +367,9 @@ async def stop_run(run_id: str, request: Request):
     }
 
 
-
 @chat_router.get("/api/conversations")
 def list_conversations_endpoint(project_id: int | None = None,
+                                state: str = "active",
                                 request: Request = None):
     """House rule 3 (older chats never vanish): every conversation,
     newest activity first, with its message count — so the chat
@@ -378,9 +378,87 @@ def list_conversations_endpoint(project_id: int | None = None,
     to one project (the Projects bar). Same fields as the
     truthfulness lane's list endpoint (PR #36), plus project_id and
     temporary — and lane A's stored summary, so the list can show what
-    each chat was about without reopening it."""
-    return {"conversations": projects.list_conversations(
-        _db(request), project_id=project_id)}
+    each chat was about without reopening it. state (Lane C rebase
+    dedup — the single list endpoint): active (default — not
+    archived, not trashed), pinned, archived, trash, or all; the
+    rows also carry Lane C's pinned / archived / trashed / parent_id
+    flags, pinned first. An unknown state is a 400, not a silent
+    empty list."""
+    db = _db(request)
+    try:
+        return {"conversations": projects.list_conversations(
+            db, project_id=project_id, state=state)}
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@chat_router.get("/api/conversations/search")
+def search_conversations_endpoint(q: str = "", limit: int = 50,
+                                  include_trashed: bool = False,
+                                  request: Request = None):
+    """Full-text search over all chat history (SQLite FTS5, LIKE
+    fallback). Trashed chats are excluded unless include_trashed is
+    set. Each match carries a short snippet around the hit, never the
+    whole message."""
+    return chat_history.search_conversations(
+        _db(request), q, limit=limit, include_trashed=include_trashed)
+
+
+class ConversationPatch(BaseModel):
+    pinned: bool | None = None
+    archived: bool | None = None
+    title: str | None = None
+
+
+class BranchRequest(BaseModel):
+    message_id: int
+
+
+class DeleteConversationRequest(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+class ImportRequest(BaseModel):
+    filename: str = ""
+    content: str = ""
+    selected: list[int] | None = None
+
+
+@chat_router.post("/api/conversations/import/preview")
+def import_preview_endpoint(body: ImportRequest, request: Request):
+    """Validate + parse an export file and show exactly what will be
+    imported (format, chat titles, message counts). Writes NOTHING —
+    the user confirms on the preview first."""
+    preview = chat_history.preview_parse(body.filename, body.content)
+    preview.pop("_parsed", None)
+    return preview
+
+
+@chat_router.post("/api/conversations/import/confirm")
+def import_confirm_endpoint(body: ImportRequest, request: Request):
+    """Import the conversations the user picked in the preview.
+    The file is re-parsed here with the same code as preview, so the
+    preview is exactly what gets imported. `selected` holds preview
+    indexes (None = all). Every imported chat gets a fresh local id,
+    so an import can never overwrite an existing chat."""
+    db = _db(request)
+    preview = chat_history.preview_parse(body.filename, body.content)
+    if not preview.get("ok"):
+        preview.pop("_parsed", None)
+        return preview
+    result = chat_history.import_parsed(
+        db, preview["_parsed"], selected=body.selected)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor=access.request_actor(request), kind="chat",
+                    action="import",
+                    target=f"{preview['format']} export",
+                    detail=f"imported {result['imported']} conversation(s), "
+                           f"{result['messages']} message(s)",
+                    status="ok")
+    return result
+
 
 
 @chat_router.get("/api/conversations/{conversation_id}")
@@ -388,12 +466,17 @@ def get_conversation(conversation_id: str, request: Request):
     db = _db(request)
     settings = _settings(request)
     row = db.query_one(
-        "SELECT id, title, summary, project_id, temporary, "
-        "created_at, updated_at FROM conversations WHERE id = ?",
+        "SELECT id, title, summary, project_id, temporary, pinned, "
+        "archived, trashed, parent_id, created_at, updated_at "
+        "FROM conversations WHERE id = ?",
         (conversation_id,),
     )
     if row is None:
-        return {"error": "conversation not found"}
+        # Lane C: a missing conversation is a 404, not a 200 with an
+        # error body — the history panel and the API tests rely on it
+        # (a deleted chat must stop resolving).
+        return JSONResponse(
+            {"error": "conversation not found"}, status_code=404)
     history = agent.get_history(db, conversation_id)
     summary = row["summary"] or ""
     # Lane A (3.2/3.7): the stored session summary (what the chat
@@ -412,6 +495,10 @@ def get_conversation(conversation_id: str, request: Request):
         "title": row["title"],
         "project_id": row["project_id"],
         "temporary": bool(row["temporary"]),
+        "pinned": bool(row["pinned"]),
+        "archived": bool(row["archived"]),
+        "trashed": bool(row["trashed"]),
+        "parent_id": row["parent_id"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "summary": summary,
@@ -419,6 +506,100 @@ def get_conversation(conversation_id: str, request: Request):
         "messages": agent.get_history_with_ids(db, conversation_id),
         "context": usage,
     }
+
+
+
+@chat_router.patch("/api/conversations/{conversation_id}")
+def patch_conversation_endpoint(conversation_id: str,
+                               body: ConversationPatch, request: Request):
+    """Pin / unpin, archive / unarchive, rename. A single user click
+    IS the approval — these change no content and delete nothing."""
+    db = _db(request)
+    result = chat_history.set_flags(
+        db, conversation_id, pinned=body.pinned,
+        archived=body.archived, title=body.title)
+    if not result.get("ok"):
+        return JSONResponse({"error": result["error"]}, status_code=404)
+    audit.log_event(db, actor=access.request_actor(request), kind="chat",
+                    action="conversation_update", target=conversation_id,
+                    detail=f"pinned={body.pinned} archived={body.archived} "
+                           f"title={'set' if body.title else 'unchanged'}",
+                    status="ok")
+    return result
+
+
+@chat_router.post("/api/conversations/{conversation_id}/trash")
+def trash_conversation_endpoint(conversation_id: str, request: Request):
+    """Move a chat to trash. Recoverable — restore brings it back
+    with its messages untouched. Trash deletes nothing."""
+    db = _db(request)
+    result = chat_history.trash_conversation(db, conversation_id)
+    if not result.get("ok"):
+        return JSONResponse({"error": result["error"]}, status_code=404)
+    audit.log_event(db, actor=access.request_actor(request), kind="chat",
+                    action="conversation_trash", target=conversation_id,
+                    detail=result["conversation"]["title"], status="ok")
+    return result
+
+
+@chat_router.post("/api/conversations/{conversation_id}/restore")
+def restore_conversation_endpoint(conversation_id: str, request: Request):
+    """Bring a trashed or archived chat back to the active list."""
+    db = _db(request)
+    result = chat_history.restore_conversation(db, conversation_id)
+    if not result.get("ok"):
+        return JSONResponse({"error": result["error"]}, status_code=404)
+    audit.log_event(db, actor=access.request_actor(request), kind="chat",
+                    action="conversation_restore", target=conversation_id,
+                    detail=result["conversation"]["title"], status="ok")
+    return result
+
+
+@chat_router.delete("/api/conversations/{conversation_id}")
+def delete_conversation_endpoint(conversation_id: str,
+                                 body: DeleteConversationRequest,
+                                 request: Request):
+    """Permanently delete one conversation. V2 delete rule: the chat
+    must ALREADY be in trash, and the user must confirm twice
+    (confirm + confirm_again). There is no undo after this."""
+    db = _db(request)
+    found = chat_history.get_conversation(db, conversation_id)
+    if found is None:
+        return JSONResponse(
+            {"error": f"conversation {conversation_id} not found"},
+            status_code=404)
+    result = chat_history.delete_conversation(
+        db, conversation_id, confirm=body.confirm,
+        confirm_again=body.confirm_again)
+    if not result.get("ok"):
+        # A refused delete (not trashed yet, or only one confirmation)
+        # is a result, not an HTTP error — same idiom as plugin
+        # uninstall: the caller shows result["error"] plainly.
+        return result
+    audit.log_event(db, actor=access.request_actor(request), kind="chat",
+                    action="conversation_delete", target=conversation_id,
+                    detail=f"deleted forever: {found['title']}",
+                    status="ok")
+    return result
+
+
+@chat_router.post("/api/conversations/{conversation_id}/branch")
+def branch_conversation_endpoint(conversation_id: str,
+                                 body: BranchRequest, request: Request):
+    """Branch a conversation from one message: the new chat holds the
+    messages up to and including that message, in order. The original
+    is untouched."""
+    db = _db(request)
+    result = chat_history.branch_conversation(
+        db, conversation_id, body.message_id)
+    if not result.get("ok"):
+        return JSONResponse({"error": result["error"]}, status_code=404)
+    audit.log_event(db, actor=access.request_actor(request), kind="chat",
+                    action="conversation_branch", target=conversation_id,
+                    detail=f"branched at message {body.message_id} -> "
+                           f"{result['conversation']['id']}",
+                    status="ok")
+    return result
 
 
 class ProjectMoveRequest(BaseModel):

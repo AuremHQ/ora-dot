@@ -412,6 +412,56 @@ def test_package_json_untouched():
     assert pkg["dependencies"]["react"] == "^18.3.1"
 
 
+def test_chat_history_panel_wired():
+    """Lane C (Dot v2 1.5/1.8/1.9/1.22): the Past-chats panel exists,
+    is opened from the chat composer actions (no new sidebar section
+    — the 14 stay), and the API client carries every history call.
+    Import previews before it writes; delete-forever needs the chat
+    in trash plus a second, separate click."""
+    panel = read_src("components/ChatHistoryPanel.tsx")
+    assert "Search all chats" in panel
+    assert "Import chats" in panel
+    assert "Import selected" in panel
+    assert "Pakka delete?" in panel
+    assert "Restore" in panel
+    assert "dangerouslySetInnerHTML" not in panel  # snippets render safe
+    client = read_src("api/client.ts")
+    for call in ("conversations: {", "list:", "search:", "patch:",
+                 "trash:", "restore:", "remove:", "branch:",
+                 "importPreview:", "importConfirm:"):
+        assert call in client, call
+    app = read_src("App.tsx")
+    assert "Past chats" in app
+    assert "ChatHistoryPanel" in app
+    assert "Branch from here" in app
+    assert "openConversation" in app
+    assert "handleBranch" in app
+    # No new sidebar section: the panel lives inside the chat view
+    # (the 14 sections are asserted by
+    # test_all_sections_present_with_status).
+    sections = read_src("sections.ts")
+    assert '"history"' not in sections
+    assert "ChatHistory" not in sections
+    styles = (SRC / "styles.css").read_text(encoding="utf-8")
+    for cls in (".hist-panel", ".hist-search", ".hist-filter",
+                ".import-preview", ".msg-branch"):
+        assert cls in styles, cls
+
+
+def test_chat_history_api_routes_registered():
+    """Lane C routes exist on chat_router (the router guard in
+    test_migrations.py asserts the full path list)."""
+    api = (ROOT / "backend" / "ora_dot" / "api" / "__init__.py").read_text(
+        encoding="utf-8")
+    for route in ('"/api/conversations"', '"/api/conversations/search"',
+                  '"/api/conversations/import/preview"',
+                  '"/api/conversations/import/confirm"',
+                  '"/api/conversations/{conversation_id}/trash"',
+                  '"/api/conversations/{conversation_id}/restore"',
+                  '"/api/conversations/{conversation_id}/branch"'):
+        assert route in api, route
+
+
 def test_approval_history_hides_raw_selector():
     """PR #35's no-raw-selector rule also covers History: the pane
     renders the human line (displayApprovalWhat), never a.what raw."""
@@ -459,6 +509,7 @@ def test_preview_match_plain_paper():
     pane = read_src("components/ApprovalsPane.tsx")
     assert "appr-filter" in pane
     assert "Decided" in pane
+
 
 
 @pytest.mark.skipif(

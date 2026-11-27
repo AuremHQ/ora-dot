@@ -750,6 +750,43 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   .header-actions .skill-select { max-width: 96px; }
 }
 
+/* Lane C — past chats / search / import (Dot v2 items 1.5, 1.8, 1.9,
+ * 1.22). Plain list on the paper chat window: no card around the
+ * conversation, same tokens as the rest of the app. */
+.hist-panel { padding: 12px 20px 4px; border-bottom: 1px solid var(--line); }
+.hist-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hist-head b { font-size: 15px; }
+.hist-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hist-search { width: 100%; margin-top: 8px; padding: 8px 10px; font-size: 14px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+.hist-search:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.hist-notice { font-size: 13.5px; color: var(--ink); background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.hist-notice button { float: right; background: none; border: 0; color: var(--muted); cursor: pointer; }
+.hist-filters { display: flex; gap: 6px; margin: 10px 0 4px; flex-wrap: wrap; }
+.hist-filter { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--card); color: var(--muted); font-size: 13px; cursor: pointer; }
+.hist-filter.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.hist-list { list-style: none; margin: 4px 0 10px; padding: 0; }
+.hist-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0;
+  border-bottom: 1px solid var(--line); }
+.hist-list li.hist-open { background: var(--card); border-radius: 8px; padding-left: 8px; padding-right: 8px; }
+.hist-row { flex: 1; min-width: 0; text-align: left; background: none; border: 0;
+  color: var(--ink); font-size: 14px; cursor: pointer; padding: 2px 0; }
+.hist-row b { font-weight: 600; }
+.hist-meta, .hist-role { font-size: 12px; color: var(--muted); }
+.hist-field { font-size: 11px; color: var(--accent, #7fb3ff); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; margin-left: 6px; white-space: nowrap; }
+.hist-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.hist-snippet { font-size: 13px; color: var(--muted); }
+.hist-snippet mark { background: var(--accent-soft); color: var(--accent); border-radius: 2px; padding: 0 1px; }
+.msg-branch { margin-top: 6px; text-align: right; }
+.import-preview { border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+  margin: 10px 0; background: var(--card); }
+.import-list { list-style: none; margin: 8px 0; padding: 0; max-height: 260px; overflow-y: auto; }
+.import-list li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.import-list label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; font-size: 14px; }
+.import-list input { margin-top: 3px; }
+
 /* ---- Dot v2 chat table-stakes (lane B) ---- */
 
 /* Message action rows: Copy / Edit on your messages, Copy /
@@ -1119,3 +1156,4 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   .live-cursor { animation: none; }
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
