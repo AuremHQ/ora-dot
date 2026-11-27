@@ -13,6 +13,7 @@ import ApprovalCard from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import CitedSourcesPane from "./components/CitedSourcesPane";
+import ComposerVoice from "./components/ComposerVoice";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
@@ -24,7 +25,6 @@ import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
 import StructuredAnswer, {
-  messageExportText,
   sourcesFromActions,
 } from "./components/StructuredAnswer";
 import StudioPane from "./components/StudioPane";
@@ -41,8 +41,10 @@ import { useCompactSidebar } from "./hooks/useCompactSidebar";
  * stops only that run. Answers show source cards built from what the
  * run actually read; an answer that read nothing is shown uncited.
  * Voice is live for read-aloud + push-to-talk (browser speech);
- * live conversation is honestly Coming Soon — no ASR/TTS engine on
- * the PC yet. Approvals are real (Dot v2): a change shows an
+ * live conversation's loop is wired (WebSocket mic -> agent turn ->
+ * TTS audio, barge-in live) but starts only when a local STT + TTS
+ * engine is installed — until then Start stays disabled, honestly.
+ * Approvals are real (Dot v2): a change shows an
  * exact action card and runs only on Approve; deletes need two
  * confirmations; approved changes get a 60-second Undo. */
 
@@ -52,85 +54,6 @@ function stepIndex(stage: string): number {
   if (stage === "queued") return 0;
   if (stage === "generating") return 2;
   return 1;
-}
-
-function downloadText(filename: string, text: string) {
-  const blob = new Blob([text], { type: "text/markdown" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-/** Answer meta strip (compact UI): Sources · Actions · Memory ·
- * model · time, collapsible. Every value comes from the run itself
- * (actions it made, citations attached, client-side arrival time);
- * Memory says "updated" only when the run actually called remember. */
-function AnswerMeta({
-  message,
-  model,
-}: {
-  message: ChatMessage;
-  model?: string;
-}) {
-  const sources =
-    sourcesFromActions(message.actions).length +
-    (message.citations?.length ?? 0);
-  const actions = message.actions?.length ?? 0;
-  const memoryTouched = (message.actions ?? []).some(
-    (a) => a.tool === "remember",
-  );
-  const time = message.received_at
-    ? new Date(message.received_at).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : "";
-  return (
-    <details className="meta-strip">
-      <summary>
-        Sources {sources} · Actions {actions} · Memory{" "}
-        {memoryTouched ? "updated" : "untouched"} · {model ?? "…"}
-        {time ? ` · ${time}` : ""}
-      </summary>
-      <dl>
-        <div>
-          <dt>Sources</dt>
-          <dd>{sources} — from what this run actually read</dd>
-        </div>
-        <div>
-          <dt>Actions</dt>
-          <dd>{actions} tool call(s)</dd>
-        </div>
-        <div>
-          <dt>Memory</dt>
-          <dd>
-            {memoryTouched
-              ? "Updated by this answer (the remember tool ran)."
-              : "Not touched by this answer."}
-          </dd>
-        </div>
-        <div>
-          <dt>Model</dt>
-          <dd>{model ?? "…"}</dd>
-        </div>
-        {message.skill && (
-          <div>
-            <dt>Skill</dt>
-            <dd>{message.skill}</dd>
-          </div>
-        )}
-        {time && (
-          <div>
-            <dt>Time</dt>
-            <dd>{time}</dd>
-          </div>
-        )}
-      </dl>
-    </details>
-  );
 }
 
 export default function App() {
@@ -146,6 +69,11 @@ export default function App() {
   const [openExcerpts, setOpenExcerpts] = useState<Record<string, string>>({});
   const [excerptMissing, setExcerptMissing] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
+  // Live voice in the composer (lane I, spec 15): while a live
+  // session runs, the text composer is disabled — the voice turn
+  // owns the one-active-run slot.
+  const [liveVoiceActive, setLiveVoiceActive] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [skillId, setSkillId] = useState("");
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
@@ -153,12 +81,10 @@ export default function App() {
   const [error, setError] = useState("");
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
-  // Inspector: open by default on desktop, closed by default on
-  // small screens — below 768px it is a fixed overlay that would
-  // otherwise cover the chat on first load (see styles.css).
-  const [activityOpen, setActivityOpen] = useState<boolean>(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 768,
-  );
+  // Inspector: CLOSED by default (preview has no inspector column —
+  // it only narrows the chat). Opened from the top-bar Activity
+  // button; below 768px it is a fixed overlay.
+  const [activityOpen, setActivityOpen] = useState<boolean>(false);
   const [sideOpen, setSideOpen] = useState(false);
   // Compact UI: sidebar rail state (localStorage pref + auto-collapse
   // below 1180px + Ctrl+B) and the dark/light theme (dark default,
@@ -186,7 +112,14 @@ export default function App() {
   const [pendingFile, setPendingFile] = useState("");
   const [chatDragging, setChatDragging] = useState(false);
   const chatDragDepth = useRef(0);
-  const fileRef = useRef<HTMLInputElement | null>(null);
+  // Plain-paper chat: the thread always stays scrolled to the
+  // newest message (Teji, 2026-11-26 22:13) — on every new message,
+  // unconditionally, not only when already near the bottom.
+  const threadRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const t = threadRef.current;
+    if (t) t.scrollTop = t.scrollHeight;
+  }, [chat, running]);
   // Dot v2 approvals + scheduled tasks — real server state, polled
   // with the audit log. `remaining` is the client-side 60-second
   // Undo countdown (seconds left), started at Approve and ticked
@@ -498,15 +431,15 @@ export default function App() {
     });
   }
 
-  async function send() {
-    const text = input.trim();
-    if (!text || sending || running || ollamaDown) return;
-    setChat((c) => [...c, { role: "user", content: text }]);
+  async function send(text?: string) {
+    const message = (text ?? input).trim();
+    if (!message || sending || running || ollamaDown || liveVoiceActive) return;
+    setChat((c) => [...c, { role: "user", content: message }]);
     setInput("");
     setSending(true);
     setError("");
     try {
-      const r = await api.chatStart(text, conversationId, skillId || null);
+      const r = await api.chatStart(message, conversationId, skillId || null);
       if (r.conversation_id) setConversationId(r.conversation_id);
       setRunning(r);
     } catch (e) {
@@ -514,6 +447,15 @@ export default function App() {
     } finally {
       setSending(false);
     }
+  }
+
+  // Clear the thread (preview's Clear button): messages go away and
+  // the empty state returns. Disabled while a run is in progress.
+  function clearChat() {
+    if (running || sending) return;
+    setChat([]);
+    setConversationId(null);
+    setError("");
   }
 
   async function stop() {
@@ -544,19 +486,6 @@ export default function App() {
     } catch (e) {
       setError(String(e));
     }
-  }
-
-  function exportChat() {
-    const lines = chat
-      .map((m) =>
-        m.role === "user" ? `You: ${m.content}` : `Dot: ${messageExportText(m)}`,
-      )
-      .join("\n\n");
-    downloadText("ora-dot-chat.md", lines);
-  }
-
-  function exportMessage(m: ChatMessage) {
-    downloadText("ora-dot-answer.md", messageExportText(m));
   }
 
   function handleSelect(id: SectionId) {
@@ -660,7 +589,6 @@ export default function App() {
         inboxNew={inboxNew}
         ownerName={ownerName}
         collapsed={sidebarCollapsed}
-        onToggleCollapse={toggleSidebar}
       />
       {sideOpen && (
         <div
@@ -679,7 +607,19 @@ export default function App() {
           >
             ☰ Menu
           </button>
-          <span className="topbar-brand">ORA Dot</span>
+          <button
+            type="button"
+            className="icon-btn sidebar-toggle"
+            onClick={toggleSidebar}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={
+              sidebarCollapsed
+                ? "Expand sidebar (Ctrl+B)"
+                : "Collapse sidebar (Ctrl+B)"
+            }
+          >
+            {sidebarCollapsed ? "»" : "«"}
+          </button>
           <h1>{headerTitle}</h1>
           <div className="header-actions">
             <select
@@ -705,29 +645,9 @@ export default function App() {
               ) : null}
               {health ? `model ${health.model}` : "model …"}
             </span>
-            <span className="model sched">
-              {health
-                ? `Scheduler: ${health.scheduler_enabled === false ? "OFF" : "ON"}`
-                : "Scheduler: …"}
-            </span>
             <button
               type="button"
-              className="icon-btn approvals-btn"
-              onClick={() => setSection("approvals")}
-              aria-label={
-                approvalsPending > 0
-                  ? `Approvals, ${approvalsPending} waiting`
-                  : "Approvals"
-              }
-            >
-              Approvals
-              {approvalsPending > 0 && (
-                <span className="tag count">{approvalsPending}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
+              className="icon-btn theme-btn"
               onClick={() =>
                 setTheme((t) => (t === "dark" ? "light" : "dark"))
               }
@@ -742,7 +662,7 @@ export default function App() {
                   : "Switch to dark theme"
               }
             >
-              {theme === "dark" ? "☀" : "☾"}
+              {theme === "dark" ? "Light" : "Dark"}
             </button>
             <button
               type="button"
@@ -763,6 +683,7 @@ export default function App() {
         {section === "chat" ? (
           <>
             <div
+              ref={threadRef}
               className={`thread dropzone${chatDragging ? " dragging" : ""}`}
               onDragOver={(e) => {
                 e.preventDefault();
@@ -783,7 +704,7 @@ export default function App() {
             >
               <div className="col">
                 {chat.length === 0 && !running && (
-                  <div className="empty">
+                  <div className="chat-welcome">
                     <b>Ask Dot anything about your documents.</b>
                     <p style={{ marginTop: 6 }}>
                       Start with a question — or add a document first, then
@@ -808,11 +729,7 @@ export default function App() {
                       }`}
                     >
                       {sourcesFromActions(m.actions).length === 0 &&
-                      (m.citations?.length ?? 0) === 0 ? (
-                        <span className="flag none">
-                          No sources — documents mein nahi mila
-                        </span>
-                      ) : (
+                      (m.citations?.length ?? 0) === 0 ? null : (
                         <span className="flag cited">
                           Sourced{m.skill ? ` · ${m.skill}` : ""}
                         </span>
@@ -823,10 +740,6 @@ export default function App() {
                           setOpenDocId(id);
                           setSection("documents");
                         }}
-                      />
-                      <AnswerMeta
-                        message={m}
-                        model={health?.model}
                       />
                       {m.citations && m.citations.length > 0 && (
                         <div className="sources">
@@ -878,15 +791,6 @@ export default function App() {
                           verified and were not attached.
                         </p>
                       )}
-                      <div className="actions">
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => exportMessage(m)}
-                        >
-                          Export this answer
-                        </button>
-                      </div>
                     </div>
                   ),
                 )}
@@ -941,28 +845,34 @@ export default function App() {
                     karo, phir try karo.
                   </p>
                 )}
+                {chat.length === 0 && !running && !ollamaDown && (
+                  <div className="chat-suggestions">
+                    <button
+                      type="button"
+                      className="chat-chip"
+                      onClick={() => send("Check unpaid invoices")}
+                    >
+                      Check unpaid invoices
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-chip"
+                      onClick={() => send("Summarise my documents")}
+                    >
+                      Summarise my documents
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-chip"
+                      onClick={() => send("What can you do?")}
+                    >
+                      What can you do?
+                    </button>
+                  </div>
+                )}
                 <div className="input-row">
-                  <button
-                    type="button"
-                    className="plus"
-                    onClick={() => fileRef.current?.click()}
-                    title="Upload a document (.txt / .md)"
-                    aria-label="Upload a document"
-                  >
-                    +
-                  </button>
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept=".txt,.md"
-                    style={{ display: "none" }}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) uploadChatFile(f);
-                      e.target.value = "";
-                    }}
-                  />
                   <textarea
+                    ref={inputRef}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -974,45 +884,66 @@ export default function App() {
                     placeholder={
                       ollamaDown
                         ? "Ollama reachable nahi — chat band hai"
-                        : "Ask Dot…"
+                        : "Ask Dot anything…"
                     }
                     rows={1}
                     aria-label="Ask Dot"
-                    disabled={ollamaDown}
+                    disabled={ollamaDown || liveVoiceActive}
                   />
                   <button
                     type="button"
-                    className="mic"
-                    disabled
-                    title="Voice — see the Voice section"
-                  >
-                    Mic
-                  </button>
-                  <button
-                    type="button"
                     className="send"
-                    onClick={send}
+                    onClick={() => send()}
                     disabled={
-                      !input.trim() || sending || !!running || ollamaDown
+                      !input.trim() ||
+                      sending ||
+                      !!running ||
+                      ollamaDown ||
+                      liveVoiceActive
                     }
                   >
                     Send
                   </button>
-                </div>
-                <p className="hint">
-                  Files upload as Documents (.txt/.md) — Dot can cite them.
-                  Read-aloud and push-to-talk live in the Voice section.
-                </p>
-                <div className="actions">
                   <button
                     type="button"
-                    className="btn"
-                    onClick={exportChat}
-                    disabled={chat.length === 0}
+                    className="chat-clear"
+                    onClick={clearChat}
+                    disabled={
+                      chat.length === 0 ||
+                      !!running ||
+                      sending ||
+                      liveVoiceActive
+                    }
+                    title="Clear this chat"
                   >
-                    Export chat
+                    Clear
                   </button>
                 </div>
+                <ComposerVoice
+                  conversationId={conversationId}
+                  onConversationId={setConversationId}
+                  onVoiceUser={(text) =>
+                    setChat((c) => [...c, { role: "user", content: text }])
+                  }
+                  onVoiceReply={(text) =>
+                    setChat((c) => [
+                      ...c,
+                      {
+                        role: "assistant",
+                        content: text,
+                        received_at: new Date().toISOString(),
+                      },
+                    ])
+                  }
+                  onDictated={(text) =>
+                    setInput((prev) =>
+                      prev ? `${prev} ${text}` : text,
+                    )
+                  }
+                  onTypeInstead={() => inputRef.current?.focus()}
+                  onLiveActiveChange={setLiveVoiceActive}
+                  disabled={sending || !!running || ollamaDown}
+                />
               </div>
             </div>
           </>

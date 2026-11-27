@@ -1,7 +1,7 @@
-/** Voice — LIVE for read-aloud + push-to-talk, honestly Coming Soon
- * for live conversation.
+/** Voice — LIVE for read-aloud + push-to-talk, and for live
+ * conversation once a local engine is installed (lane I).
  *
- * What is real here (Nov 25, 2026):
+ * What is real here (Nov 26, 2026):
  * - Read aloud: the BROWSER's speechSynthesis speaks Dot's latest
  *   reply, with the stored voice + reply language. No local TTS
  *   engine runs on the PC yet (Nov 23 spike: 0 of 3 TTS engines work),
@@ -11,10 +11,14 @@
  *   as a real chat message. Audio goes to the browser's speech
  *   service, not to Dot's PC; the pane says so. If this browser has
  *   no speech recognition, the button is disabled with the reason.
- * - Live conversation: NOT wired. The button stays disabled with
- *   "Coming Soon". The barge-in engine (voice.py, draft PR #15) is
- *   real and its measured decision latency is shown — but no live
- *   mic path exists, and the pane says so.
+ * - Live conversation: the full-duplex loop IS wired (lane I) — mic
+ *   PCM over the /api/voice/live WebSocket, STT -> the same agent
+ *   turn as text chat -> TTS audio back, with the two-stage barge-in
+ *   gate live while Dot speaks. But it only starts when a local
+ *   STT + TTS engine is installed (whisper.cpp + Piper, lane E):
+ *   until then the Start button stays disabled and says why, and no
+ *   audio is ever sent to a cloud service instead. The published
+ *   latency numbers (barge-in decision + turn p95) are shown below.
  * - ASR language / reply language / voice are 3 SEPARATE settings,
  *   saved to /api/voice/settings. Never one standing in for another.
  */
@@ -26,8 +30,10 @@ import {
   REPLY_UTTERANCE_LANG,
   type VoiceBargeIn,
   type VoiceLastReply,
+  type VoiceLatency,
   type VoiceSettings,
 } from "../api/client";
+import { useLiveVoice } from "../hooks/useLiveVoice";
 
 /* Minimal speech-recognition typing (the prefixed constructor is not
  * in the TS DOM lib). Read off window with a cast — no global
@@ -109,6 +115,20 @@ export default function VoicePane() {
   const [pttError, setPttError] = useState("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const pttSupported = speechRecognitionCtor() !== null;
+  // Live conversation (lane I): the shared loop in hooks/useLiveVoice
+  // (same loop the chat composer uses). The mic opens only while a
+  // live session runs, and only when a local engine is installed —
+  // the Start button stays disabled otherwise.
+  const [liveLatency, setLiveLatency] = useState<VoiceLatency | null>(null);
+  const live = useLiveVoice({
+    conversationId: null,
+    onTurnLatency: () => {
+      api.voice
+        .latency()
+        .then(setLiveLatency)
+        .catch(() => undefined);
+    },
+  });
 
   useEffect(() => {
     let alive = true;
@@ -116,8 +136,9 @@ export default function VoicePane() {
       api.voice.settings(),
       api.voice.bargeIn(),
       api.voice.lastReply(),
+      api.voice.latency(),
     ])
-      .then(([s, b, r]) => {
+      .then(([s, b, r, lat]) => {
         if (!alive) return;
         setSettings(s.settings);
         setAsrLanguage(s.settings.asr_language);
@@ -125,6 +146,7 @@ export default function VoicePane() {
         setVoiceName(s.settings.voice);
         setBargeIn(b);
         setLastReply(r);
+        setLiveLatency(lat);
       })
       .catch((e: unknown) => {
         if (alive) setLoadError(`Could not load Voice: ${String(e)}`);
@@ -279,8 +301,9 @@ export default function VoicePane() {
     <div className="section-inner">
       <h2>Voice</h2>
       <p className="hint">
-        Hear Dot&apos;s replies read aloud, and talk to Dot with
-        push-to-talk. Live conversation is not wired yet — see below.
+        Hear Dot&apos;s replies read aloud, talk to Dot with
+        push-to-talk, or hold a live spoken conversation — once a
+        local speech engine is installed. See below.
       </p>
       {loadError && <p className="hint">{loadError}</p>}
 
@@ -421,26 +444,94 @@ export default function VoicePane() {
         {saveNote && <p className="hint">{saveNote}</p>}
       </div>
 
-      <h3>Live conversation — Coming Soon</h3>
+      <h3>Live conversation</h3>
       <div className="voice-box">
         <div className="mic-big">Mic</div>
         <h3 style={{ fontSize: 17, marginBottom: 8 }}>
-          Live conversation — Coming Soon
+          Live conversation
         </h3>
         <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
-          Dot cannot hold a live spoken conversation yet: no ASR or TTS
-          engine runs on the PC (the Nov 23 spike found 0 of 3 TTS
-          engines work), and the live-mic test with Teji is still owed.
-          The barge-in engine underneath is real
-          {bargeInMs !== undefined
-            ? ` — its stop decision measures ${bargeInMs.toFixed(1)} ms on test audio (target ≤ 200 ms)`
-            : " — its measured latency loads above"}
-          , but without a live mic path it cannot interrupt Dot yet.
+          Talk to Dot and hear the answer back, in one conversation.
+          Speak any time — even while Dot is talking — and Dot stops
+          and listens. Voice replies follow your saved instructions,
+          exactly like text chat. Audio stays on this PC: the loop
+          runs on local speech engines only, never a cloud service.
         </p>
+        {live.status && !live.status.engine_available && (
+          <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+            Not available yet: {live.status.note}
+          </p>
+        )}
+        {live.status?.engine_available && (
+          <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+            Engines: {live.status.stt} · {live.status.tts}
+          </p>
+        )}
+        <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+          Voice latency on this PC
+          {liveLatency && liveLatency.turns.count > 0
+            ? `: p95 ${liveLatency.turns.p95_total_ms?.toFixed(0) ?? "—"} ms over ${liveLatency.turns.count} turn(s) (target ≤ ${liveLatency.first_useful_audio_target_ms} ms, utterance end to first audio)`
+            : ": no voice turn measured yet — p95 appears after the first live conversation."}
+          {` Barge-in stop decision: ${bargeInMs !== undefined ? `${bargeInMs.toFixed(1)} ms` : "measuring…"} (target ≤ 200 ms).`}
+        </p>
+        {live.state !== "off" && (
+          <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+            {live.state === "listening" && "Listening… just speak."}
+            {live.state === "thinking" && "Thinking…"}
+            {live.state === "speaking" && "Dot is speaking — interrupt any time."}
+            {live.state === "confirming" && "You interrupted — checking what you said…"}
+            {live.state === "connecting" && "Connecting…"}
+            {live.state === "live" && "Live — just speak."}
+          </p>
+        )}
+        {live.transcript && (
+          <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+            You said: “{live.transcript}”
+          </p>
+        )}
+        {live.reply && (
+          <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+            Dot said: “{live.reply.slice(0, 200)}{live.reply.length > 200 ? "…" : ""}”
+          </p>
+        )}
+        {live.note && (
+          <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+            {live.note}
+          </p>
+        )}
+        {live.error && (
+          <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+            {live.error}
+          </p>
+        )}
         <div className="row" style={{ justifyContent: "center" }}>
-          <button type="button" className="btn" disabled>
-            Live conversation — Coming Soon
-          </button>
+          {live.state === "off" ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => void live.start()}
+              disabled={!live.status?.engine_available}
+            >
+              Start live conversation
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={live.end}
+              >
+                End live conversation
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void live.toggleMute()}
+              >
+                {live.muted ? "Unmute" : "Mute"}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

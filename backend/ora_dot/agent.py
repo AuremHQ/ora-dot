@@ -136,6 +136,7 @@ async def run_chat_async(
     actor: str = "ora-dot",
     run: Run | None = None,
     gate: gates.Gate | None = None,
+    system_addendum: str | None = None,
 ) -> dict:
     """Async chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -224,6 +225,13 @@ async def run_chat_async(
             )
     if context_parts:
         system_prompt += "\n\n" + "\n\n".join(context_parts)
+    # Live voice (lane I, 2.10): voice turns go through this same
+    # agent path, so the approved memory and saved instructions above
+    # already apply to voice exactly as to text. The addendum only
+    # adds the spoken style (short, speakable, reply language) — it
+    # never replaces the instructions and never changes sampling.
+    if system_addendum:
+        system_prompt += "\n\n" + system_addendum
 
     history = get_history(db, cid)
     messages = [{"role": "system", "content": system_prompt}] + history
@@ -363,6 +371,7 @@ def run_chat(
     skill_registry: dict | None = None,
     actor: str = "ora-dot",
     gate: gates.Gate | None = None,
+    system_addendum: str | None = None,
 ) -> dict:
     """Run one chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -378,7 +387,7 @@ def run_chat(
         return asyncio.run(run_chat_async(
             db, settings, adapter, message, conversation_id,
             skill_name=skill_name, skill_registry=skill_registry,
-            actor=actor, gate=gate,
+            actor=actor, gate=gate, system_addendum=system_addendum,
         ))
     # Already inside a running loop (should not happen for sync
     # callers): run the loop on a worker thread instead.
@@ -390,6 +399,6 @@ def run_chat(
             run_chat_async(
                 db, settings, adapter, message, conversation_id,
                 skill_name=skill_name, skill_registry=skill_registry,
-                actor=actor, gate=gate,
+                actor=actor, gate=gate, system_addendum=system_addendum,
             ),
         ).result()

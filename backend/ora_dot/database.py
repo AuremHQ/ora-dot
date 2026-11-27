@@ -1,4 +1,4 @@
-"""SQLite storage (WAL mode). One database file, ten tables.
+"""SQLite storage (WAL mode). One database file, eleven tables.
 
 - conversations / messages: chat history, survives restarts.
 - audit_events: append-only log of EVERY action the app takes.
@@ -28,6 +28,9 @@
 - vault_logins (v11): Password Vault saved logins. password_enc holds
   the Fernet ciphertext of the password, never the password itself —
   the key lives in <data_dir>/vault.key (0600), never in the DB.
+- voice_latency_turns (v12): live-voice turn timings for the published
+  voice-latency p95 (lane I). Timings + engine name only — no audio,
+  no transcript, no reply text ever lands here.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -37,7 +40,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -402,6 +405,35 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
 
 
+    @staticmethod
+    def _migrate_v12(conn: sqlite3.Connection) -> None:
+        """Idempotent v12 migration: live-voice turn-latency table
+        (lane I, Dot v2 2.8 — the published voice-latency p95).
+
+        Timings only (STT / think / first-TTS-chunk / utterance-end
+        -> first-audio total), the barge-in flag, and the engine name
+        that produced them. No audio, no transcript, no reply text
+        ever lands here. CREATE TABLE / CREATE INDEX IF NOT EXISTS,
+        so running it twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS voice_latency_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    stt_ms REAL NOT NULL DEFAULT 0,
+    think_ms REAL NOT NULL DEFAULT 0,
+    tts_first_ms REAL NOT NULL DEFAULT 0,
+    total_ms REAL NOT NULL DEFAULT 0,
+    barge_in INTEGER NOT NULL DEFAULT 0,
+    engine TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_voice_latency_started
+    ON voice_latency_turns(started_at, id);
+""")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -423,6 +455,7 @@ MIGRATIONS = [
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
+    (12, Database._migrate_v12),
 ]
 
 
