@@ -120,13 +120,17 @@ export default function ScheduledTasksPane({
                 {t.last_detail ? ` — ${t.last_detail}` : ""}
               </small>
             </div>
-            <label className="switch">
+            <label className="sched-switch" title={t.enabled ? "Turn off" : "Turn on"}>
               <input
                 type="checkbox"
                 checked={t.enabled}
                 onChange={() => onToggle(t.id, !t.enabled)}
+                aria-label={`${t.enabled ? "Turn off" : "Turn on"} ${t.name}`}
               />
-              {t.enabled ? "On" : "Off"}
+              <span className="sched-track" />
+              <span className={`sched-word${t.enabled ? " on" : ""}`}>
+                {t.enabled ? "On" : "Off"}
+              </span>
             </label>
           </div>
           <div className="row">
