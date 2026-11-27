@@ -28,6 +28,15 @@
 - vault_logins (v11): Password Vault saved logins. password_enc holds
   the Fernet ciphertext of the password, never the password itself —
   the key lives in <data_dir>/vault.key (0600), never in the DB.
+- conversations.summary (v12, lane A streaming-context): the auto
+  summary of the dropped earlier turns, so the next turn (and the
+  next session) can pick up where the chat left off.
+- projects / saved_prompts (v13, Dot v2 chat table-stakes): projects
+  are folders for conversations (conversations.project_id, NULL =
+  no project — deleting a project unassigns its chats, never deletes
+  them); saved_prompts is the prompt library (title + body).
+  conversations.temporary (v13) marks a temporary / incognito chat,
+  which is never written to the database at all.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -37,7 +46,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -421,6 +430,52 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
                 "TEXT NOT NULL DEFAULT ''")
 
 
+    @staticmethod
+    def _migrate_v13(conn: sqlite3.Connection) -> None:
+        """Idempotent v13 migration: chat table-stakes (Dot v2 lane B).
+
+        - projects: folders for conversations. A project name is
+          unique; deleting a project unassigns its conversations
+          (project_id -> NULL) — chats are never deleted with it.
+        - saved_prompts: the prompt library — title + body.
+        - conversations.project_id / conversations.temporary: the
+          project a chat belongs to (NULL = none), and whether the
+          chat is temporary (1 = incognito — such a chat is never
+          written to the database at all, so the flag is only ever
+          0 on a stored row; it exists so the API can report it).
+        CREATE TABLE / CREATE INDEX IF NOT EXISTS plus a
+        PRAGMA table_info check before each ALTER, so running it
+        twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_prompts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+""")
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(conversations)")}
+        for column, ddl in (
+            ("project_id", "INTEGER REFERENCES projects(id) ON DELETE SET NULL"),
+            ("temporary", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in existing:
+                conn.execute(
+                    f"ALTER TABLE conversations ADD COLUMN {column} {ddl}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_project "
+            "ON conversations(project_id, updated_at DESC)")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -443,6 +498,7 @@ MIGRATIONS = [
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
     (12, Database._migrate_v12),
+    (13, Database._migrate_v13),
 ]
 
 

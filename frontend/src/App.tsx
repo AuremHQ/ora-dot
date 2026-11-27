@@ -6,7 +6,6 @@ import {
   type AuditEvent,
   type ChatMessage,
   type ChatRun,
-  type ConversationListItem,
   type ContextUsage,
   type GpuStatus,
   type Health,
@@ -22,18 +21,24 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
+import ChatExportMenu from "./components/ChatExportMenu";
 import CitedSourcesPane from "./components/CitedSourcesPane";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
 import Inspector from "./components/Inspector";
+import { copyTextToClipboard } from "./clipboard";
 import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
+import Onboarding, { ONBOARDING_KEY } from "./components/Onboarding";
 import ProfilePane from "./components/ProfilePane";
+import PromptLibrary from "./components/PromptLibrary";
+import ProjectsBar from "./components/ProjectsBar";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
 import StructuredAnswer, {
+  messageExportText,
   sourcesFromActions,
 } from "./components/StructuredAnswer";
 import StudioPane from "./components/StudioPane";
@@ -56,6 +61,24 @@ import { useCompactSidebar } from "./hooks/useCompactSidebar";
  * confirmations; approved changes get a 60-second Undo. */
 
 const RUN_STEPS = ["Queued", "Reading documents", "Generating"];
+
+/** One pending attachment (spec 23): a file or image dropped,
+ * pasted, or picked into the chat, shown as a preview chip above
+ * the composer before send. destination "message" sends the file
+ * with this turn only; "documents" saves it as a Document at send
+ * (.txt/.md only — the Documents store takes text). Images are
+ * thumbnails only: the text model cannot see image content yet,
+ * and the turn says so plainly. */
+interface Attachment {
+  name: string;
+  size: number;
+  kind: "text" | "image";
+  content: string;
+  thumbUrl?: string;
+  width?: number;
+  height?: number;
+  destination: "message" | "documents";
+}
 
 function stepIndex(stage: string): number {
   if (stage === "queued") return 0;
@@ -80,9 +103,7 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
-  // House rule 3 (older chats never vanish): the stored conversation
-  // list, and the Browser Agent prefill from a chat handoff offer.
-  const [conversations, setConversations] = useState<ConversationListItem[]>([]);
+  // Browser Agent prefill from a chat handoff offer.
   const [browserAgentTask, setBrowserAgentTask] = useState("");
   const [browserAgentRunId, setBrowserAgentRunId] = useState<number | null>(null);
   // Lane A (streaming + context): the live streamed text for this
@@ -140,12 +161,29 @@ export default function App() {
   }, [theme]);
   const [openDocId, setOpenDocId] = useState<number | null>(null);
   const [pendingFile, setPendingFile] = useState("");
+  // Dot v2 chat table-stakes (lane B):
+  // - editingId/editDraft: the user message being edited inline.
+  // - copiedKey: which message's Copy button just said "Copied".
+  // - temporary: the next turn is a temporary (incognito) chat.
+  // - attachments: files/images dropped, pasted, or picked into the
+  //   chat (spec 23): preview chips above the composer before send.
+  //   destination is per file — "message" (just this turn) or
+  //   "documents" (saved as a Document at send, .txt/.md only).
+  //   Images carry a thumbnail object URL, revoked on remove/send.
+  // - showOnboarding: the first-run tour, once.
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [temporary, setTemporary] = useState(false);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [chatDragging, setChatDragging] = useState(false);
   const chatDragDepth = useRef(0);
   // Plain-paper chat: the thread always stays scrolled to the
   // newest message (Teji, 2026-11-26 22:13) — on every new message,
   // unconditionally, not only when already near the bottom.
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const t = threadRef.current;
     if (t) t.scrollTop = t.scrollHeight;
@@ -161,39 +199,15 @@ export default function App() {
   // Drop Inbox: new-arrival badge count, polled with the audit log.
   const [inboxNew, setInboxNew] = useState(0);
 
-  const loadConversations = useCallback(() => {
-    api.conversations
-      .list()
-      .then((r) => setConversations(r.conversations))
-      .catch(() => {});
-  }, []);
-
-  const loadConversation = useCallback(async (id: string) => {
-    try {
-      const d = await api.conversations.get(id);
-      setChat(
-        d.messages.map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
-      );
-      setConversationId(d.id);
-      // Lane A (3.2): reopening a chat with a stored summary shows
-      // the "picking up where you left off" note once.
-      if (d.summary) setResumeSummary(d.summary);
-      setResumeDismissed(false);
-    } catch {
-      // A missing conversation is not an error to show — the chat
-      // just starts fresh.
-    }
-  }, []);
-
   // House rule 3: restore the last conversation on load — the chat
   // window must never start blank while older chats exist in the
   // database. The id lives in localStorage only (a pointer, never
   // the messages themselves).
+  // House rule 3: restore the last conversation on load. loadConversation
+  // is lane B's version (messages WITH ids, so Edit / Regenerate work
+  // on a restored chat). It is a plain function, not a useCallback, so
+  // it stays out of this effect's deps — the effect runs once on mount.
   useEffect(() => {
-    loadConversations();
     let last: string | null = null;
     try {
       last = window.localStorage.getItem("ora-dot-conversation-id");
@@ -201,7 +215,7 @@ export default function App() {
       last = null;
     }
     if (last) loadConversation(last);
-  }, [loadConversations, loadConversation]);
+  }, []);
 
   useEffect(() => {
     try {
@@ -301,6 +315,20 @@ export default function App() {
     }, 3000);
     return () => clearInterval(t);
   }, [loadAudit, loadApprovals, loadTasks, loadInboxNew]);
+
+  // First-run guided onboarding (lane B): once setup is done, show
+  // the tour unless it was already finished or skipped. The flag is
+  // localStorage only — the tour never appears again after that.
+  useEffect(() => {
+    if (setupNeeded !== false) return;
+    try {
+      if (!window.localStorage.getItem(ONBOARDING_KEY)) {
+        setShowOnboarding(true);
+      }
+    } catch {
+      // Storage unavailable — no tour this session, no error.
+    }
+  }, [setupNeeded]);
 
   // Lane A (10.1): measured reply timing as plain text, e.g.
   // "First token 0.8s · full reply 12.3s". ttft is null when the
@@ -427,6 +455,14 @@ export default function App() {
             }
             if (s.result.conversation_id) {
               setConversationId(s.result.conversation_id);
+              // Lane B: the server now knows the message ids — merge
+              // them into the local messages by position, so Edit /
+              // Regenerate can target one exact message. Actions and
+              // citations stay on the local messages; the merge only
+              // adds ids. Temporary chats have no server rows.
+              if (!s.result.conversation_id.startsWith("tmp-")) {
+                void refreshMessageIds(s.result.conversation_id);
+              }
               // Lane A (3.7): refresh the meter from the stored
               // history, which now includes this reply.
               api.conversations
@@ -437,7 +473,6 @@ export default function App() {
                 })
                 .catch(() => {});
             }
-            loadConversations();
           } else if (s.status === "cancelled") {
             // Lane A (1.15): Stop keeps the partial reply — the
             // streamed text so far, plus the marker. With no
@@ -726,6 +761,130 @@ export default function App() {
     });
   }
 
+  // Lane B: merge server message ids into the local chat, by
+  // position. Only ids are added — the local messages keep their
+  // actions, citations and structured answers. When the counts
+  // differ (a run raced the refresh), local state is left alone.
+  async function refreshMessageIds(cid: string) {
+    try {
+      const d = await api.conversations.get(cid);
+      setChat((c) => {
+        if (d.messages.length !== c.length) return c;
+        return c.map((m, i) => ({ ...m, id: d.messages[i].id }));
+      });
+    } catch {
+      // Ids stay unset; Edit / Regenerate wait for the next load.
+    }
+  }
+
+  // Lane B: open an older chat (Projects bar). Server messages carry
+  // role + content + id only — a reopened answer has no actions or
+  // citations attached, so it renders without source cards.
+  async function loadConversation(cid: string) {
+    if (running) return;
+    try {
+      const d = await api.conversations.get(cid);
+      setChat(
+        d.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+        })),
+      );
+      setConversationId(d.id);
+      // Lane A (3.2): reopening a chat with a stored summary shows
+      // the "picking up where you left off" note once.
+      if (d.summary) setResumeSummary(d.summary);
+      setResumeDismissed(false);
+      setEditingId(null);
+      setAttachments([]);
+      setError("");
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // Lane B: copy one message. Copies the plain text (for an answer,
+  // the clean export text with its sources line).
+  async function copyMessage(key: string, text: string) {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) {
+      setError("Could not copy — the clipboard is not available.");
+      return;
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((c) => (c === key ? null : c));
+    }, 1500);
+  }
+
+  // G8: copy the last assistant answer in one tap (same clipboard
+  // engine as every other Copy in Dot — see clipboard.ts).
+  const [lastCopied, setLastCopied] = useState(false);
+  const lastAssistant = [...chat]
+    .reverse()
+    .find((m) => m.role === "assistant");
+
+  async function copyLastAnswer() {
+    if (!lastAssistant) return;
+    const ok = await copyTextToClipboard(lastAssistant.content);
+    if (!ok) {
+      setError("Could not copy — the clipboard is not available.");
+      return;
+    }
+    setLastCopied(true);
+    window.setTimeout(() => setLastCopied(false), 1500);
+  }
+
+  // Lane B: re-run the turn from one user message (its reply is
+  // replaced). The local thread is cut back to that message first;
+  // the new reply arrives through the normal run poll.
+  async function regenerateFrom(userIndex: number) {
+    const userMsg = chat[userIndex];
+    if (!conversationId || !userMsg || userMsg.id === undefined || running) {
+      return;
+    }
+    try {
+      const r = await api.conversations.regenerate(conversationId);
+      setChat((c) => c.slice(0, userIndex + 1));
+      setRunning(r);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // Lane B: save an edited user message — the turn re-runs from the
+  // edited text with the same earlier history.
+  async function saveEdit(index: number) {
+    const m = chat[index];
+    const text = editDraft.trim();
+    if (
+      !conversationId ||
+      !m ||
+      m.id === undefined ||
+      !text ||
+      running
+    ) {
+      return;
+    }
+    try {
+      const r = await api.conversations.editMessage(
+        conversationId,
+        m.id,
+        text,
+      );
+      setChat((c) =>
+        c
+          .slice(0, index + 1)
+          .map((x, i) => (i === index ? { ...x, content: text } : x)),
+      );
+      setEditingId(null);
+      setRunning(r);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   // Part E spec 8: start a run for a prompt. `appendUser` is false
   // for Retry — the user message is already in the thread, and
   // duplicating it would lie about what was asked. `force` is for
@@ -743,8 +902,15 @@ export default function App() {
     setLiveText("");
     setLiveTrace([]);
     try {
-      const r = await api.chatStart(text, conversationId, skillId || null);
-      if (r.conversation_id) setConversationId(r.conversation_id);
+      const r = await api.chatStart(
+        text,
+        temporary ? null : conversationId,
+        skillId || null,
+        temporary,
+      );
+      // A temporary chat has no stored conversation — its throwaway
+      // id is never kept.
+      if (r.conversation_id && !temporary) setConversationId(r.conversation_id);
       setRunning(r);
     } catch (e) {
       // Part E spec 8: a turn that never started gets a failure
@@ -779,11 +945,60 @@ export default function App() {
     setError("");
   }
 
-  async function send(text?: string) {
-    const message = (text ?? input).trim();
-    if (!message) return;
+  async function send(prefill?: string) {
+    const text = (prefill ?? input).trim();
+    if ((!text && attachments.length === 0) || sending || running || ollamaDown) return;
+    // "Add to Documents" files are saved first, at send. A file
+    // whose save fails falls back to riding with the turn instead
+    // of blocking it — the error above says what happened.
+    const docs = attachments.filter((a) => a.destination === "documents");
+    const inline = attachments.filter((a) => a.destination === "message");
+    const savedNames: string[] = [];
+    for (const d of docs) {
+      if (await saveAttachmentAsDocument(d)) {
+        savedNames.push(d.name);
+      } else {
+        inline.push(d);
+      }
+    }
+    if (savedNames.length > 0) {
+      setPendingFile(
+        savedNames.length === 1
+          ? savedNames[0]
+          : `${savedNames.length} files — added to Documents`,
+      );
+    }
+    // Nothing to say and nothing riding along: only Documents were
+    // saved, so there is no turn to run.
+    if (!text && inline.length === 0) {
+      attachments.forEach(revokeThumb);
+      setAttachments([]);
+      setInput("");
+      return;
+    }
+    // "Just this message" files ride with this turn only: text
+    // contents are appended; images are only a note — the text
+    // model cannot see image content yet, and the turn says so.
+    let composed = text;
+    if (inline.length > 0) {
+      const parts = inline.map((a) =>
+        a.kind === "image"
+          ? `[Attached image: ${a.name}` +
+            (a.width && a.height ? ` (${a.width}×${a.height}` : "") +
+            `, ${formatBytes(a.size)}) — the text model cannot see images yet]`
+          : `--- attached file: ${a.name} ---\n${a.content}`,
+      );
+      composed = [text, "[Attached files]", ...parts]
+        .filter(Boolean)
+        .join("\n\n");
+    }
+    attachments.forEach(revokeThumb);
     setInput("");
-    await startRun(message, true);
+    setAttachments([]);
+    // One run-starter (lane A startRun): appends the composed user
+    // message, resets the live bubble, and shows a failure card in
+    // the thread if the turn never starts.
+    await startRun(composed, true);
   }
 
   // Part E spec 8: Retry resends the preserved prompt — no retype,
@@ -822,23 +1037,130 @@ export default function App() {
     // thread until a reload (the bug this fixes).
   }
 
-  // Chat upload: the file becomes a Document (.txt/.md only) and the
-  // chip confirms it. Dot can then cite it like any document.
-  async function uploadChatFile(f: File) {
-    if (!/\.txt$/i.test(f.name) && !/\.md$/i.test(f.name)) {
-      setError(
-        `Only .txt and .md files can be uploaded. “${f.name}” was not uploaded.`,
-      );
-      return;
+  // Spec 23 — attachment / file-drop preview chips. Files and
+  // images dropped, pasted, or picked into the chat become preview
+  // chips above the composer BEFORE send: name, size, × to remove,
+  // a thumbnail for images, and — for .txt/.md — a per-file choice
+  // of "just this message" vs "Add to Documents". Nothing uploads
+  // until send (no separate upload popup). Caps keep one turn sane:
+  // 5 files, 20 KB per text file, 5 MB per image. A file that is
+  // not an accepted type, or is too big, is refused plainly.
+  const TEXT_ATTACH_TYPES = /\.(txt|md|csv|json|log)$/i;
+  const IMAGE_ATTACH_TYPES = /\.(png|jpg|jpeg|gif|webp)$/i;
+  const MAX_TEXT_ATTACH_BYTES = 20 * 1024;
+  const MAX_IMAGE_ATTACH_BYTES = 5 * 1024 * 1024;
+  const MAX_ATTACHMENTS = 5;
+
+  function readImageSize(url: string): Promise<
+    { width: number; height: number } | undefined
+  > {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () =>
+        resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      img.onerror = () => resolve(undefined);
+      img.src = url;
+    });
+  }
+
+  function revokeThumb(a: Attachment) {
+    if (a.thumbUrl) URL.revokeObjectURL(a.thumbUrl);
+  }
+
+  async function addAttachmentFiles(files: File[] | FileList) {
+    const list = Array.from(files);
+    for (const f of list) {
+      const isImage = IMAGE_ATTACH_TYPES.test(f.name);
+      const isText = TEXT_ATTACH_TYPES.test(f.name);
+      if (!isImage && !isText) {
+        setError(
+          `"${f.name}" cannot be attached — only plain-text files (.txt, .md, .csv, .json, .log) and images (.png, .jpg, .gif, .webp).`,
+        );
+        continue;
+      }
+      const limit = isImage
+        ? MAX_IMAGE_ATTACH_BYTES
+        : MAX_TEXT_ATTACH_BYTES;
+      if (f.size > limit) {
+        setError(
+          `"${f.name}" is over ${formatBytes(limit)} — attach a smaller file.`,
+        );
+        continue;
+      }
+      if (attachments.length >= MAX_ATTACHMENTS) {
+        setError(
+          `At most ${MAX_ATTACHMENTS} files can be attached to one message.`,
+        );
+        break;
+      }
+      try {
+        if (isImage) {
+          const thumbUrl = URL.createObjectURL(f);
+          const dims = await readImageSize(thumbUrl);
+          setAttachments((a) => [
+            ...a,
+            {
+              name: f.name,
+              size: f.size,
+              kind: "image",
+              content: "",
+              thumbUrl,
+              width: dims?.width,
+              height: dims?.height,
+              destination: "message",
+            },
+          ]);
+        } else {
+          const content = await f.text();
+          setAttachments((a) => [
+            ...a,
+            {
+              name: f.name,
+              size: f.size,
+              kind: "text",
+              content,
+              destination: "message",
+            },
+          ]);
+        }
+      } catch (e) {
+        setError(String(e));
+      }
     }
+  }
+
+  function removeAttachment(index: number) {
+    setAttachments((list) => {
+      const removed = list[index];
+      if (removed) revokeThumb(removed);
+      return list.filter((_, j) => j !== index);
+    });
+  }
+
+  function setAttachmentDestination(
+    index: number,
+    destination: "message" | "documents",
+  ) {
+    setAttachments((list) =>
+      list.map((a, j) => (j === index ? { ...a, destination } : a)),
+    );
+  }
+
+  // Save one pending attachment as a Document (the "Add to
+  // Documents" choice). Returns true when saved; on failure the
+  // caller falls back to sending the content with the turn.
+  async function saveAttachmentAsDocument(a: Attachment): Promise<boolean> {
     try {
-      const text = await f.text();
-      const title = f.name.replace(/\.(txt|md)$/i, "") || f.name;
-      const r = await api.documents.create(title, text);
-      if (!r.ok) setError(r.error || "Could not save the document.");
-      else setPendingFile(f.name);
+      const title = a.name.replace(/\.(txt|md)$/i, "") || a.name;
+      const r = await api.documents.create(title, a.content);
+      if (!r.ok) {
+        setError(r.error || `Could not save “${a.name}” as a document.`);
+        return false;
+      }
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     }
   }
 
@@ -1086,31 +1408,11 @@ export default function App() {
 
         {section === "chat" ? (
           <>
+            <ProjectsBar
+              conversationId={conversationId}
+              onLoadConversation={(id) => void loadConversation(id)}
+            />
             <div className="actions" style={{ padding: "8px 28px 0", gap: 8 }}>
-              <select
-                className="skill-select"
-                value={conversationId ?? ""}
-                onChange={(e) => {
-                  if (e.target.value) loadConversation(e.target.value);
-                }}
-                aria-label="Past chats"
-                title="Older chats — nothing is ever deleted"
-              >
-                <option value="" disabled>
-                  {conversations.length > 0
-                    ? "Past chats — pick one to reopen"
-                    : "No past chats yet"}
-                </option>
-                {conversations.map((c) => (
-                  <option
-                    key={c.id}
-                    value={c.id}
-                    title={c.summary || undefined}
-                  >
-                    {c.title || "Chat"} ({c.message_count})
-                  </option>
-                ))}
-              </select>
               <button
                 type="button"
                 className="btn"
@@ -1138,8 +1440,12 @@ export default function App() {
                 e.preventDefault();
                 chatDragDepth.current = 0;
                 setChatDragging(false);
-                const f = e.dataTransfer.files?.[0];
-                if (f) uploadChatFile(f);
+                // Spec 23: every dropped file or image becomes a
+                // preview chip above the composer — nothing uploads
+                // until send, and the choice on the chip decides
+                // "just this message" vs "Add to Documents".
+                const files = Array.from(e.dataTransfer.files ?? []);
+                void addAttachmentFiles(files);
               }}
             >
               <div className="col">
@@ -1173,10 +1479,80 @@ export default function App() {
                     </p>
                   </div>
                 )}
-                {chat.map((m, i) =>
-                  m.role === "user" ? (
-                    <div key={i} className="msg-user">
-                      {m.content}
+                {chat.map((m, i) => {
+                  // Lane B: the user message this answer belongs to —
+                  // Regenerate re-runs the turn from it.
+                  let prevUser = -1;
+                  for (let j = i - 1; j >= 0; j--) {
+                    if (chat[j].role === "user") {
+                      prevUser = j;
+                      break;
+                    }
+                  }
+                  return m.role === "user" ? (
+                    <div key={i} className="msg-wrap">
+                      {editingId !== null &&
+                      editingId === m.id &&
+                      m.id !== undefined ? (
+                        <div className="msg-edit">
+                          <textarea
+                            value={editDraft}
+                            onChange={(e) => setEditDraft(e.target.value)}
+                            rows={3}
+                            aria-label="Edit your message"
+                          />
+                          <div className="msg-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm primary"
+                              onClick={() => void saveEdit(i)}
+                              disabled={!editDraft.trim() || !!running}
+                            >
+                              Save & re-run
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => setEditingId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="msg-user">{m.content}</div>
+                          <div className="msg-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() =>
+                                void copyMessage(`copy-user-${i}`, m.content)
+                              }
+                            >
+                              {copiedKey === `copy-user-${i}`
+                                ? "Copied"
+                                : "Copy"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={m.id === undefined || !!running}
+                              title={
+                                m.id === undefined
+                                  ? "Saving — try again in a moment"
+                                  : "Edit this message and re-run the turn"
+                              }
+                              onClick={() => {
+                                setEditingId(m.id ?? null);
+                                setEditDraft(m.content);
+                              }}
+                            >
+                              Edit
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   ) : (
                     <div
@@ -1342,9 +1718,38 @@ export default function App() {
                           verified and were not attached.
                         </p>
                       )}
+                      <div className="msg-actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            void copyMessage(
+                              `copy-assistant-${i}`,
+                              messageExportText(m),
+                            )
+                          }
+                        >
+                          {copiedKey === `copy-assistant-${i}`
+                            ? "Copied"
+                            : "Copy"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={
+                            prevUser === -1 ||
+                            chat[prevUser]?.id === undefined ||
+                            !!running
+                          }
+                          title="Run this turn again with the same history"
+                          onClick={() => void regenerateFrom(prevUser)}
+                        >
+                          Regenerate
+                        </button>
+                      </div>
                     </div>
-                  ),
-                )}
+                  );
+                })}
                 {running && (
                   <div className="running">
                     <div className="step">
@@ -1436,6 +1841,53 @@ export default function App() {
                     </button>
                   </span>
                 )}
+                {attachments.map((a, i) => (
+                  <span key={`${a.name}-${i}`} className="chip attach-chip">
+                    {a.kind === "image" && a.thumbUrl ? (
+                      <img
+                        className="attach-thumb"
+                        src={a.thumbUrl}
+                        alt={`Preview of ${a.name}`}
+                      />
+                    ) : null}
+                    <span className="attach-meta">
+                      <span className="attach-name">{a.name}</span>
+                      <span className="attach-size">
+                        {formatBytes(a.size)}
+                        {a.width && a.height
+                          ? ` · ${a.width}×${a.height}`
+                          : ""}
+                      </span>
+                    </span>
+                    {a.kind === "text" && /\.(txt|md)$/i.test(a.name) ? (
+                      <select
+                        className="attach-dest"
+                        value={a.destination}
+                        onChange={(e) =>
+                          setAttachmentDestination(
+                            i,
+                            e.target.value as "message" | "documents",
+                          )
+                        }
+                        aria-label={`Where to send ${a.name}`}
+                      >
+                        <option value="message">Just this message</option>
+                        <option value="documents">Add to Documents</option>
+                      </select>
+                    ) : (
+                      <span className="attach-dest-label">
+                        Just this message
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(i)}
+                      aria-label={`Remove attached file ${a.name}`}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
                 {ollamaDown && (
                   <p className="error" role="alert">
                     Ollama reachable nahi — chat band hai. Ollama start
@@ -1468,6 +1920,27 @@ export default function App() {
                   </div>
                 )}
                 <div className="input-row">
+                  <button
+                    type="button"
+                    className="plus"
+                    onClick={() => fileRef.current?.click()}
+                    title="Attach a file or image (.txt/.md/.csv/.json/.log, .png/.jpg/.gif/.webp)"
+                    aria-label="Attach a file or image"
+                  >
+                    +
+                  </button>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept=".txt,.md,.csv,.json,.log,.png,.jpg,.jpeg,.gif,.webp"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      if (e.target.files) {
+                        void addAttachmentFiles(e.target.files);
+                      }
+                      e.target.value = "";
+                    }}
+                  />
                   <textarea
                     ref={composerRef}
                     value={input}
@@ -1476,6 +1949,16 @@ export default function App() {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         send();
+                      }
+                    }}
+                    onPaste={(e) => {
+                      // Spec 23: pasting a file or image shows the
+                      // same preview chip as dropping it. Plain
+                      // text paste is untouched.
+                      const files = e.clipboardData?.files;
+                      if (files && files.length > 0) {
+                        e.preventDefault();
+                        void addAttachmentFiles(files);
                       }
                     }}
                     placeholder={
@@ -1492,7 +1975,10 @@ export default function App() {
                     className="send"
                     onClick={() => send()}
                     disabled={
-                      !input.trim() || sending || !!running || ollamaDown
+                      (!input.trim() && attachments.length === 0) ||
+                      sending ||
+                      !!running ||
+                      ollamaDown
                     }
                   >
                     Send
@@ -1530,9 +2016,51 @@ export default function App() {
                   </div>
                 )}
                 <p className="hint">
-                  Files upload as Documents (.txt/.md) — Dot can cite them.
+                  Drop or paste a file or image — preview it above, then
+                  choose “Just this message” or “Add to Documents”.
                   Read-aloud and push-to-talk live in the Voice section.
                 </p>
+                <div className="composer-tools">
+                  <PromptLibrary
+                    input={input}
+                    onInsert={(text) => setInput(text)}
+                  />
+                  <button
+                    type="button"
+                    className={`btn btn-sm temp-toggle${temporary ? " on" : ""}`}
+                    onClick={() => setTemporary((v) => !v)}
+                    aria-pressed={temporary}
+                    title={
+                      temporary
+                        ? "Temporary chat is on — this chat is not saved"
+                        : "Temporary chat — this chat is not saved"
+                    }
+                  >
+                    {temporary ? "Temporary: on" : "Temporary"}
+                  </button>
+                  {temporary && (
+                    <span className="hint temp-note">
+                      Temporary chat — not saved anywhere.
+                    </span>
+                  )}
+                  <ChatExportMenu
+                    chat={chat}
+                    title={
+                      chat.find((m) => m.role === "user")?.content.slice(0, 40) ??
+                      "ORA Dot chat"
+                    }
+                    disabled={chat.length === 0}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm copy-last"
+                    onClick={() => void copyLastAnswer()}
+                    disabled={!lastAssistant}
+                    title="Copy the last answer to the clipboard"
+                  >
+                    {lastCopied ? "Copied" : "Copy last answer"}
+                  </button>
+                </div>
                 <div className="actions">
                   <button
                     type="button"
@@ -1651,6 +2179,9 @@ export default function App() {
           approvalsPending={approvalsPending}
           onClose={() => setActivityOpen(false)}
         />
+      )}
+      {showOnboarding && (
+        <Onboarding onDone={() => setShowOnboarding(false)} />
       )}
     </div>
   );

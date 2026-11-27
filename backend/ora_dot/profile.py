@@ -10,6 +10,11 @@ What lives here:
   preferences table (database.py). The preference is saved and
   shown; it does NOT re-render the whole UI in Hinglish yet — the UI
   strings are hard-coded, and translating them is a separate job.
+- Custom instructions + persona name (Dot v2 chat table-stakes) —
+  the user's own words about how Dot should answer, and the name
+  Dot goes by. Stored in the preferences table, read by the agent
+  loop on every turn (agent._custom_instructions) and injected into
+  the system prompt. Plain values only, never a secret.
 - Security — the per-install desktop token. The repo has NO PIN: the
   desktop token (access.py, ``odd_`` + random, file mode 0600) is the
   app's credential, so "change PIN" here means rotating that token
@@ -35,6 +40,12 @@ LANGUAGES = {
 
 _DEFAULT_LANGUAGE = "en"
 _LANGUAGE_KEY = "language"
+_CUSTOM_INSTRUCTIONS_KEY = "custom_instructions"
+_PERSONA_NAME_KEY = "persona_name"
+# Custom instructions are injected into every turn's prompt, so
+# they are capped — a pasted essay must not flood the context.
+MAX_CUSTOM_INSTRUCTIONS = 2000
+MAX_PERSONA_NAME = 40
 
 
 def get_preference(db: Database, key: str, default: str | None = None) -> str | None:
@@ -67,6 +78,9 @@ def get_profile(db: Database) -> dict:
             {"value": value, "label": label}
             for value, label in LANGUAGES.items()
         ],
+        "custom_instructions": get_preference(
+            db, _CUSTOM_INSTRUCTIONS_KEY, ""),
+        "persona_name": get_preference(db, _PERSONA_NAME_KEY, ""),
         "security": {
             # Whether the per-install desktop token file exists. The
             # token itself is never read out here, let alone returned.
@@ -80,6 +94,8 @@ def update_profile(
     name: str | None = None,
     default_model: str | None = None,
     language: str | None = None,
+    custom_instructions: str | None = None,
+    persona_name: str | None = None,
 ) -> dict:
     """Change the display name, default model and/or language.
     Fails if the owner is not set up yet; an unknown language is
@@ -90,6 +106,18 @@ def update_profile(
             "ok": False,
             "error": f"unknown language: {language}",
         }
+    if custom_instructions is not None and (
+            len(custom_instructions) > MAX_CUSTOM_INSTRUCTIONS):
+        return {
+            "ok": False,
+            "error": f"custom instructions are over "
+                     f"{MAX_CUSTOM_INSTRUCTIONS} characters",
+        }
+    if persona_name is not None and len(persona_name) > MAX_PERSONA_NAME:
+        return {
+            "ok": False,
+            "error": f"persona name is over {MAX_PERSONA_NAME} characters",
+        }
     if name is not None or default_model is not None:
         result = pairing.update_owner(
             db, name=name, default_model=default_model)
@@ -97,4 +125,9 @@ def update_profile(
             return result
     if language is not None:
         set_preference(db, _LANGUAGE_KEY, language)
+    if custom_instructions is not None:
+        set_preference(db, _CUSTOM_INSTRUCTIONS_KEY,
+                       custom_instructions.strip())
+    if persona_name is not None:
+        set_preference(db, _PERSONA_NAME_KEY, persona_name.strip())
     return {"ok": True, "profile": get_profile(db)}
