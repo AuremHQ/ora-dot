@@ -22,8 +22,21 @@ export interface ChatMessage {
   // confirmed handoff started. Set by App from the run result.
   browser_agent_offer?: { task: string } | null;
   browser_agent_run_id?: number | null;
+  // Lane A (10.1): measured reply timing, set by App from the run
+  // result — e.g. "First token 0.8s · full reply 12.3s". Shown under
+  // the reply, never inside the reply text.
+  timing?: string;
+  // Part E spec 8/20: the structured failure for this reply, when
+  // the turn failed — the UI renders it as a failure card with
+  // Retry under the reply text. `prompt` is the preserved user
+  // message, so Retry resends it without retyping. `attempts`
+  // counts failures of this prompt in a row; the second failure
+  // changes the offer.
+  failure?: RunFailure;
+  // Part E spec 18: the tool-call trace for this turn, shown as a
+  // collapsed receipt under the reply.
+  trace?: TraceEntry[];
 }
-
 // One stored conversation (house rule 3 — older chats never vanish):
 // newest activity first, with its message count.
 export interface ConversationListItem {
@@ -32,12 +45,85 @@ export interface ConversationListItem {
   created_at: string;
   updated_at: string;
   message_count: number;
+  // Lane A (3.2): the stored session summary, so the list can show
+  // what each chat was about without reopening it.
+  summary?: string;
 }
-
 export interface ConversationDetail {
   id: string;
   title: string;
+  // Lane A (3.2/3.7): the stored session summary, the message count,
+  // and the context usage of this history against the current
+  // window (estimates — see ContextUsage).
+  summary?: string;
+  message_count?: number;
+  context?: ContextUsage;
   messages: ChatMessage[];
+}
+
+// Part E spec 8/20: one structured failure, from the server. The
+// title is plain language (never a bare code, never blame); `safe`
+// says what was not harmed; `detail` is the technical text, shown
+// only behind Details. `ollama_url` rides along for the
+// Ollama-down card's Open Ollama action.
+export interface RunFailure {
+  kind: string;
+  title: string;
+  detail: string;
+  safe: string;
+  ollama_url?: string;
+  prompt?: string;
+  attempts?: number;
+}
+
+// Part E spec 18: one tool call in the trace — verb + target label,
+// done/failed, and the plain error when it failed. Raw args never
+// leave the server.
+export interface TraceEntry {
+  tool: string;
+  label: string;
+  status: "running" | "done" | "failed";
+  error: string | null;
+}
+
+// Lane A (3.7): the context usage of one prompt, as the server
+// computed it. Part E G25: token counts are REAL when the Qwen3
+// tokenizer loaded (exact: true — shown as a plain number) and the
+// chars/4 estimate otherwise (exact: false — the UI shows ≈).
+export interface ContextUsage {
+  used_tokens_est: number;
+  limit_tokens: number;
+  reserve_tokens: number;
+  percent: number;
+  history_messages: number;
+  dropped_messages: number;
+  truncated: boolean;
+  summary_used: boolean;
+  tokenizer?: string;
+  exact?: boolean;
+}
+
+// Lane A (10.9): GPU-busy / VRAM state from the live system.
+// vram_bytes is 0 when Ollama is down or nothing is loaded.
+export interface GpuStatus {
+  ollama_available: boolean;
+  busy: boolean;
+  vram_bytes: number;
+  models_loaded: { name: string; size_vram: number; context?: number }[];
+  model: string;
+  num_ctx: number;
+  num_gpu: number;
+}
+
+// One model Ollama has installed (GET /api/models). The quant is
+// part of the tag itself (qwen3:8b vs qwen3:4b). Part E G28: each
+// model carries its own context window.
+export interface ModelInfo {
+  name: string;
+  model?: string;
+  size?: number;
+  parameter_size?: string;
+  num_ctx?: number;
 }
 
 // One tool call the run actually made: its name, its arguments, and
@@ -71,6 +157,13 @@ export interface ChatRun {
   // House rule 4 (fast replies): text streamed so far in this turn.
   // Empty until the first chunk arrives; the UI shows it live.
   partial_reply: string;
+  // Lane A (10.1/3.7): real measured latencies (ms) and the context
+  // usage of this turn's prompt. ttft_ms is null until the first
+  // token arrives (a non-streaming adapter never sets it).
+  ttft_ms: number | null;
+  total_ms: number | null;
+  first_token_at: string | null;
+  context_usage: ContextUsage | null;
   result: {
     reply: string | null;
     conversation_id: string;
@@ -87,9 +180,20 @@ export interface ChatRun {
     claims_rewritten?: number;
     claims_reframed?: number;
     repeated_previous?: boolean;
+    // Lane A (10.1/3.7): same latencies + context usage, carried on
+    // the result so the UI can show them when the run finishes.
+    ttft_ms?: number | null;
+    total_ms?: number | null;
+    context?: ContextUsage | null;
+    streamed?: boolean;
+    // Part E spec 8/20: the structured failure when status is
+    // "failed" (null on a good turn).
+    failure?: RunFailure | null;
   } | null;
   error: string | null;
   actions_count: number;
+  // Part E spec 18: the tool-call trace so far.
+  tool_trace?: TraceEntry[];
   stop_ack_ms: number | null;
   worker_free_ms: number | null;
   upstream_closed_ms: number | null;
@@ -132,6 +236,9 @@ export interface Health {
   audit_events: number;
   // P0: read-only scheduler status for the UI indicator.
   scheduler_enabled?: boolean;
+  // Lane A (3.6/10.11): context window + GPU-layer choice.
+  num_ctx?: number;
+  num_gpu?: number;
 }
 
 export interface DropInboxItem {
@@ -531,6 +638,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => req<Health>("/api/health"),
   skills: () => req<{ skills: Skill[] }>("/api/skills"),
+  // Lane A (10.9/10.11): installed models, GPU state, model switch.
+  models: () =>
+    req<{ models: ModelInfo[]; error?: string }>("/api/models"),
+  selectModel: (model: string) =>
+    req<{ ok: boolean; model: string; persisted: boolean; error?: string }>(
+      "/api/models/select",
+      { method: "POST", body: JSON.stringify({ model }) },
+    ),
+  gpu: () => req<GpuStatus>("/api/gpu-status"),
   // Chat runs (P1): start a run, poll its real stage, stop it.
   // POST /api/chat returns at once with the run — the reply arrives
   // through chatRun() once the run is done.
@@ -546,6 +662,58 @@ export const api = {
   chatRun: (run_id: string) => req<ChatRun>(`/api/chat/runs/${run_id}`),
   chatStop: (run_id: string) =>
     req<StopResult>(`/api/chat/runs/${run_id}/stop`, { method: "POST" }),
+  // Lane A (1.1): true token streaming over server-sent events.
+  // onEvent gets {type: "token", text} for each new slice (text is
+  // the NEW text only, except {reset: true} which replaces the live
+  // text — a new model round started its own stream) and
+  // {type: "done", run} at the end. Returns a cancel function.
+  // The poll loop in App stays the authority for the terminal state
+  // — if the stream drops, polling still delivers the reply.
+  chatStream: (
+    run_id: string,
+    onEvent: (e: {
+      type: string;
+      text?: string;
+      reset?: boolean;
+      run?: ChatRun;
+      // Part E spec 18: a trace snapshot whenever it changes.
+      trace?: TraceEntry[];
+    }) => void,
+  ): (() => void) => {
+    const ctrl = new AbortController();
+    (async () => {
+      try {
+        const r = await fetch(`/api/chat/runs/${run_id}/stream`, {
+          signal: ctrl.signal,
+        });
+        if (!r.ok || !r.body) return;
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buf.indexOf("\n\n")) >= 0) {
+            const raw = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            for (const line of raw.split("\n")) {
+              if (!line.startsWith("data:")) continue;
+              try {
+                onEvent(JSON.parse(line.slice(5).trim()));
+              } catch {
+                // A malformed event is skipped — polling still works.
+              }
+            }
+          }
+        }
+      } catch {
+        // Stream dropped (stop, error, navigation) — polling covers it.
+      }
+    })();
+    return () => ctrl.abort();
+  },
   // House rule 3 (older chats never vanish): list every stored
   // conversation and reopen one — the chat window restores the last
   // one on load instead of starting blank.

@@ -5,9 +5,26 @@ Defaults are for the local machine: Ollama on localhost, model qwen3:8b
 A real install points ORA_DOT_DATA_DIR at the app-data folder.
 """
 
+import json
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def _parse_size_b(text: str | None) -> float | None:
+    """Parameter count in billions from "8.19B" or "qwen3:8b".
+    None when there is no size hint to read."""
+    if not text:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)\s*b\b", text, re.IGNORECASE)
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
 
 
 def _default_data_dir() -> Path:
@@ -64,6 +81,38 @@ class Settings:
     # Empty = NOT SET — a placeholder Teji fills in; Dot never invents
     # a path on his PC. Env: ORA_DOT_DROP_INBOX_FOLDER.
     drop_inbox_folder: str = ""
+    # Lane A (Dot v2 streaming + context): the context window the
+    # model is asked for on every chat call, in tokens. Ollama reads
+    # num_ctx ONLY from the request's `options` object (a top-level
+    # num_ctx is ignored) — models.py puts it there. Default 8192:
+    # big enough for the capped history the agent sends, small enough
+    # for qwen3:8b + KV cache on an 8 GB GPU. Env: ORA_DOT_NUM_CTX.
+    # The agent never sends more than this (minus the reply reserve)
+    # in one prompt — when the history would overflow, the oldest
+    # turns are summarised, never hard-failed. See context.py.
+    num_ctx: int = 8192
+    # True when ORA_DOT_NUM_CTX was explicitly set (from_env) or a
+    # caller set num_ctx by hand: an explicit window beats the
+    # per-model size tiers in num_ctx_for(). The default 8192 is not
+    # explicit — it is just the fallback when nothing sizes the model.
+    num_ctx_explicit: bool = False
+    # Part E G28: num_ctx PER MODEL, not one constant for all. An
+    # 8b model and a 1.7b model do not have the same window on an
+    # 8 GB GPU: the small model leaves room for a big KV cache, the
+    # big model does not. Overrides (exact model name, or a family
+    # prefix like "qwen3") come from ORA_DOT_MODEL_NUM_CTX as JSON,
+    # e.g. {"qwen3:8b": 8192, "qwen3:14b": 4096}. Without an
+    # override, num_ctx_for() sizes by parameter count (see below);
+    # num_ctx above stays the fallback for a model with no size hint.
+    model_num_ctx: dict[str, int] = field(default_factory=dict)
+    # GPU layers for the model (10.11 quant / GPU-layer picker).
+    # -1 = Auto (Ollama decides — the normal case), 0 = CPU only,
+    # 999 = all layers on the GPU. Env: ORA_DOT_NUM_GPU.
+    num_gpu: int = -1
+    # Tokens held back from the context budget for the reply itself,
+    # so a full history cannot starve the answer. Env:
+    # ORA_DOT_CONTEXT_RESERVE_TOKENS.
+    context_reserve_tokens: int = 1024
 
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
@@ -139,7 +188,66 @@ class Settings:
             s.scheduler_enabled = False
         if v := _pick("ORA_DOT_DROP_INBOX_FOLDER"):
             s.drop_inbox_folder = v
+        if v := _pick("ORA_DOT_NUM_CTX"):
+            try:
+                # Never below 1024: a smaller window cannot hold the
+                # system prompt + a useful slice of history.
+                s.num_ctx = max(1024, int(v))
+                s.num_ctx_explicit = True
+            except ValueError:
+                pass
+        if v := _pick("ORA_DOT_MODEL_NUM_CTX"):
+            try:
+                parsed = json.loads(v)
+                if isinstance(parsed, dict):
+                    s.model_num_ctx = {
+                        str(k): max(1024, int(val))
+                        for k, val in parsed.items()
+                    }
+            except (ValueError, TypeError):
+                pass
+        if v := _pick("ORA_DOT_NUM_GPU"):
+            try:
+                s.num_gpu = int(v)
+            except ValueError:
+                pass
+        if v := _pick("ORA_DOT_CONTEXT_RESERVE_TOKENS"):
+            try:
+                s.context_reserve_tokens = max(0, int(v))
+            except ValueError:
+                pass
         return s
+
+    def num_ctx_for(self, model: str | None,
+                    parameter_size: str | None = None) -> int:
+        """The context window for one model (Part E G28).
+
+        Priority: exact-name override, then family-prefix override
+        ("qwen3" covers "qwen3:8b"), then an explicitly set global
+        num_ctx (ORA_DOT_NUM_CTX — Teji's word beats the heuristic),
+        then size tiers from the parameter count, then the global
+        num_ctx. The size comes from the model name ("qwen3:8b" ->
+        8, "qwen3:1.7b" -> 1.7) or from Ollama's /api/tags
+        details.parameter_size ("8.19B"). The tiers are a VRAM
+        heuristic for an 8 GB GPU, not a benchmark: a small model
+        leaves room for a large KV cache, a big model's weights
+        leave little. Teji can set exact values with
+        ORA_DOT_MODEL_NUM_CTX.
+        """
+        name = (model or "").strip()
+        for key in (name, name.split(":")[0]):
+            if key and key in self.model_num_ctx:
+                return self.model_num_ctx[key]
+        if self.num_ctx_explicit:
+            return self.num_ctx
+        size_b = _parse_size_b(parameter_size) or _parse_size_b(name)
+        if size_b is not None:
+            if size_b <= 2:
+                return 32768
+            if size_b <= 9:
+                return 8192
+            return 4096
+        return self.num_ctx
 
     @property
     def base_url(self) -> str:

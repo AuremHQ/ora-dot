@@ -37,7 +37,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -402,6 +403,24 @@ CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
 
 
+    @staticmethod
+    def _migrate_v12(conn: sqlite3.Connection) -> None:
+        """Idempotent v12 migration: session-summary column on
+        conversations (lane A, Dot v2). The auto summary of the
+        dropped earlier turns lives here, so the next turn (and the
+        next session) can pick up where the chat left off. ALTER
+        TABLE ... ADD COLUMN, only when the column is missing, so
+        running it twice (or on a fresh database, where _SCHEMA
+        already creates it) is safe.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(conversations)")}
+        if "summary" not in existing:
+            conn.execute(
+                "ALTER TABLE conversations ADD COLUMN summary "
+                "TEXT NOT NULL DEFAULT ''")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -423,6 +442,7 @@ MIGRATIONS = [
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
+    (12, Database._migrate_v12),
 ]
 
 

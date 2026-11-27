@@ -749,3 +749,58 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   .model { display: none; }
   .header-actions .skill-select { max-width: 96px; }
 }
+
+/* Lane A (Dot v2 streaming + context) — meter, GPU pill, live
+ * cursor, resume note, reply timing, model picker. Plain muted
+ * styling on purpose: these are readouts, not calls to action. */
+.ctx-meter { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.ctx-bar { flex: 1; height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.ctx-bar span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.ctx-bar span.warn { background: var(--warn); }
+.ctx-text { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.gpu-pill { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: var(--radius-pill); background: var(--surface); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+.gpu-pill.busy { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+.live-cursor { color: var(--accent); animation: live-blink 1s steps(2, start) infinite; }
+@keyframes live-blink { 50% { opacity: 0; } }
+.resume-note { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; line-height: 1.5; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 12px; }
+.resume-note b { color: var(--ink); }
+.resume-note button { margin-left: auto; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; flex: none; }
+.reply-timing { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.model-select { max-width: 150px; border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 13px; color: var(--ink); background: var(--card); border: 1px solid var(--line); }
+
+/* Part E Week 1 — failure card (spec 8/20), tool-call trace
+ * (spec 18), crash boundary (spec 21). The failure card is AMBER
+ * (paused, not red): a failure is a pause, not a disaster. The
+ * trace lines are quiet by design — small, muted, under the reply.
+ * Nothing here uses a toast: the card IS the error surface. */
+.failure-card { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--radius-md); padding: 12px; margin-top: 10px; font-size: 13.5px; line-height: 1.5; }
+.failure-card b { color: var(--ink); }
+.failure-card p { margin: 6px 0 0; color: var(--muted); }
+.failure-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+.failure-actions .btn { flex: none; }
+.failure-details { margin-left: auto; font-size: 12px; color: var(--muted); }
+.failure-details summary { cursor: pointer; }
+.failure-details p, .failure-details pre { margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
+.failure-another { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.failure-another p { margin: 0 0 8px; }
+.trace-live { margin-top: 8px; }
+.trace-line { font-size: 12.5px; color: var(--muted); margin: 3px 0; }
+.trace-line.failed { color: #dc2626; }
+.trace-line.done { color: var(--muted); }
+.trace-receipt { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.trace-receipt summary { cursor: pointer; }
+.trace-receipt .trace-line { margin-left: 4px; }
+.trace-retry { margin-left: 8px; padding: 2px 8px; font-size: 12px; }
+.error-boundary { max-width: 560px; margin: 40px auto; border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--radius-md); padding: 20px; font-size: 14px; line-height: 1.5; }
+.error-boundary b { color: var(--ink); }
+.error-boundary p { color: var(--muted); margin: 8px 0 0; }
+.error-boundary .failure-details { margin: 12px 0 0; }
+
+/* Part E G46: honour prefers-reduced-motion — the blinking live
+ * cursor goes still, and nothing else in the chat animates. The
+ * chat never smooth-scrolls (no smooth scrolling anywhere in the
+ * app), so there is no scroll behaviour to tame. */
+@media (prefers-reduced-motion: reduce) {
+  .live-cursor { animation: none; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

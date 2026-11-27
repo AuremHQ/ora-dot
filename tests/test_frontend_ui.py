@@ -371,3 +371,98 @@ def test_frontend_build_passes():
         timeout=300,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+# --- Part E Week 1 (static checks; the runtime behaviour is proven
+# by the Playwright run in the lane dir) --------------------------
+
+def test_part_e_failure_card_and_trace_present():
+    """Spec 8/18/20: the failure card, the live trace lines and the
+    collapsed receipt exist in the chat UI; the card is amber (not
+    red) and offers Retry / Try another way / Details."""
+    app = read_src("App.tsx")
+    assert "FailureCard" in app
+    assert "trace-receipt" in app
+    assert "Steps taken" in app
+    assert "trace-live" in app
+    card = read_src("components/FailureCard.tsx")
+    assert "Open Ollama" in card
+    assert "Try another way" in card
+    assert "didn&apos;t work twice" in card
+    assert "Details" in card
+    assert "Retry" in card
+    assert "failure-card" in read_src("styles.css")
+
+
+def test_part_e_live_region_and_reduced_motion():
+    """G46: the stream is a live region, the thread is a log, and
+    prefers-reduced-motion stops the blinking cursor."""
+    app = read_src("App.tsx")
+    assert 'aria-live="polite"' in app
+    assert 'role="log"' in app
+    styles = read_src("styles.css")
+    assert "@media (prefers-reduced-motion: reduce)" in styles
+    assert ".live-cursor { animation: none; }" in styles
+
+
+def test_part_e_error_boundary_keeps_sidebar():
+    """Spec 21: the boundary wraps the main chat column only — the
+    sidebar lives outside it — with the exact fallback copy."""
+    app = read_src("App.tsx")
+    assert "<ErrorBoundary>" in app
+    assert "</ErrorBoundary>" in app
+    # The sidebar is rendered before the boundary opens.
+    assert app.index("<Sidebar") < app.index("<ErrorBoundary>")
+    boundary = read_src("components/ErrorBoundary.tsx")
+    assert "Dot&apos;s screen hit a snag. Your chats are safe." in boundary
+    assert "Reload" in boundary
+    assert "Copy error" in boundary
+
+
+def test_part_e_meter_shows_exact_when_tokenizer_real():
+    """G25: the meter shows a plain number when the count is exact
+    and ≈ only for the estimate."""
+    app = read_src("App.tsx")
+    assert 'ctxUsage.exact ? "" : "≈ "' in app
+
+
+def test_part_e_no_toast_for_errors():
+    """Spec 8: never a toast for an error — no toast call anywhere
+    in the chat UI, and the failure card is the error surface."""
+    assert "toast(" not in all_src_text().lower()
+    assert "Notification(" not in all_src_text()
+
+
+def test_stop_does_not_clear_running_before_poll_sees_cancelled():
+    """Lane A (1.15): Stop must not setRunning(null) itself. The
+    poll loop owns the terminal transition — its next tick sees the
+    run "cancelled" and appends the partial reply + marker to the
+    thread. Clearing running in stop() tears the poll interval down
+    first and the partial reply vanishes from the thread until a
+    reload (caught by Playwright, 2026-11-27)."""
+    app = read_src("App.tsx")
+    start = app.index("async function stop()")
+    end = app.index("\n  }\n", start)
+    body = app[start:end]
+    assert "streamCancelRef.current?.()" in body
+    assert "api.chatStop" in body
+    # The call form (with semicolon) — the explanatory comment
+    # names setRunning(null) in prose, so assert the call, not
+    # the bare name.
+    assert "setRunning(null);" not in body
+    assert "do NOT setRunning(null)" in body
+
+
+def test_model_select_renders_below_the_boundary():
+    """Spec 21: the model picker's .map must run in its own
+    component's render (a descendant of the ErrorBoundary), never
+    in App's render. A map in App's own function body throws
+    ABOVE the boundary — no boundary can catch an error from the
+    component that renders it — and the whole page whites out
+    instead of the fallback (caught by Playwright, 2026-11-27)."""
+    app = read_src("App.tsx")
+    assert "installedModels.map" not in app
+    assert "<ModelSelect" in app
+    picker = read_src("components/ModelSelect.tsx")
+    assert "models.map((m)" in picker
+    assert 'className="model-select"' in picker

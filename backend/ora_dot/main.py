@@ -7,12 +7,13 @@ placeholder page that says the frontend is not built yet.
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+import threading
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browser, pairing, scheduler
+from . import browser, pairing, scheduler, tokenizer
 from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router, audit_router, autopilot_router, browser_agent_router,
@@ -62,6 +63,15 @@ def create_app() -> FastAPI:
         if settings.scheduler_enabled:
             task = scheduler.start_scheduler_loop(
                 app, poll_seconds=settings.scheduler_poll_seconds)
+        # Lane A (G25): warm the real Qwen tokenizer in the
+        # background so the first turn does not pay the ~0.5 s
+        # parse of the 11 MB tokenizer.json. Never blocks startup
+        # and never raises — a missing file just leaves the
+        # chars/4 estimate in place.
+        threading.Thread(
+            target=lambda: tokenizer.get_counter(
+                settings.data_dir, settings.model),
+            daemon=True).start()
         try:
             yield
         finally:

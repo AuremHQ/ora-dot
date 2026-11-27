@@ -42,6 +42,41 @@ class OllamaAdapter:
         self.base_url = settings.ollama_url
         self.model = settings.model
         self.timeout = settings.chat_timeout_seconds
+        # Lane A: the context window and GPU layers come from settings
+        # (env ORA_DOT_NUM_CTX / ORA_DOT_NUM_GPU), defaulting to the
+        # module constants below. NUM_CTX stays the default so the
+        # temp-lock payload test's 8192 still holds.
+        self.settings = settings
+        self.num_ctx = getattr(settings, "num_ctx", NUM_CTX)
+        self.num_gpu = getattr(settings, "num_gpu", -1)
+
+    def num_ctx_for(self, model: str | None = None,
+                    parameter_size: str | None = None) -> int:
+        """The context window for one model (Part E G28) — the
+        per-model value from settings, not the one global constant."""
+        settings = getattr(self, "settings", None)
+        if settings is not None and hasattr(settings, "num_ctx_for"):
+            return settings.num_ctx_for(model or self.model,
+                                        parameter_size)
+        return self.num_ctx
+
+    def _request_options(self, model: str | None = None) -> dict:
+        """Per-request model options. num_ctx and num_gpu live HERE:
+        Ollama reads them ONLY from the `options` object — a
+        top-level num_ctx in the request body is ignored by the
+        server, so the truthfulness lane's top-level value never
+        took effect. The temp lock is untouched: temperature 0 /
+        top_p 1.0 always, exactly as pinned. num_gpu is sent only
+        when the user picked something other than Auto (-1):
+        0 = CPU only, 999 = all layers on the GPU. num_ctx is the
+        PER-MODEL value (Part E G28): the model actually asked for
+        decides its window.
+        """
+        options = dict(SAMPLING_OPTIONS)
+        options["num_ctx"] = self.num_ctx_for(model)
+        if self.num_gpu is not None and self.num_gpu >= 0:
+            options["num_gpu"] = self.num_gpu
+        return options
 
     def is_available(self) -> bool:
         """True only for a real Ollama server. The harness test suite runs a
@@ -63,6 +98,20 @@ class OllamaAdapter:
         r.raise_for_status()
         return r.json().get("models", [])
 
+    def ps(self) -> list[dict]:
+        """Models currently loaded in Ollama (GET /api/ps): each has
+        name, size, size_vram and context. Never raises — the GPU
+        indicator must not break the UI when Ollama is down; it
+        just reports nothing loaded."""
+        try:
+            r = httpx.get(f"{self.base_url}/api/ps", timeout=5.0, trust_env=False)
+            if r.status_code != 200:
+                return []
+            models = r.json().get("models", [])
+            return models if isinstance(models, list) else []
+        except Exception:  # noqa: BLE001 — Ollama down is a normal state
+            return []
+
     def has_model(self, name: str | None = None) -> bool:
         name = name or self.model
         try:
@@ -80,9 +129,8 @@ class OllamaAdapter:
             "model": model or self.model,
             "messages": messages,
             "stream": False,
-            "options": dict(SAMPLING_OPTIONS),
+            "options": self._request_options(model or self.model),
             "keep_alive": KEEP_ALIVE,
-            "num_ctx": NUM_CTX,
         }
         if tools:
             payload["tools"] = tools
@@ -123,9 +171,8 @@ class OllamaAdapter:
             "model": model or self.model,
             "messages": messages,
             "stream": True,
-            "options": dict(SAMPLING_OPTIONS),
+            "options": self._request_options(model or self.model),
             "keep_alive": KEEP_ALIVE,
-            "num_ctx": NUM_CTX,
         }
         if tools:
             payload["tools"] = tools
@@ -184,9 +231,8 @@ class OllamaAdapter:
             "model": model or self.model,
             "messages": messages,
             "stream": False,
-            "options": dict(SAMPLING_OPTIONS),
+            "options": self._request_options(model or self.model),
             "keep_alive": KEEP_ALIVE,
-            "num_ctx": NUM_CTX,
         }
         if tools:
             payload["tools"] = tools
