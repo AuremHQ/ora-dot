@@ -2,6 +2,11 @@ export interface ChatMessage {
   role: string;
   content: string;
   skill?: string;
+  // The database id of this message — set only when the chat was
+  // loaded from the server (a past conversation). Live messages
+  // sent in this session have no id; the Branch button only shows
+  // on messages that have one (Lane C).
+  id?: number;
   // Client-side time the assistant reply arrived (for the answer
   // meta strip). Set by App when the run finishes; never from the
   // server.
@@ -483,6 +488,75 @@ export interface BuiltinPlugin {
   description: string;
 }
 
+// Lane C — chat history (Dot v2 items 1.5, 1.8, 1.9, 1.22): one
+// conversation row as the list/search endpoints return it.
+export interface Conversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+  pinned: boolean;
+  archived: boolean;
+  trashed: boolean;
+  parent_id: string | null;
+}
+
+// One message of a conversation loaded from the server — with its
+// database id, so the UI can branch from exactly this message.
+export interface ChatHistoryMessage {
+  id: number;
+  role: string;
+  content: string;
+  created_at: string;
+}
+
+export interface ConversationDetail extends Conversation {
+  messages: ChatHistoryMessage[];
+}
+
+// One full-text search hit: a short snippet around the match, never
+// the whole message. The hit itself is wrapped in [brackets] by
+// SQLite; the panel marks it without injecting HTML. `field` says
+// where the hit was — "title" (the chat's title matched) or
+// "content" (a message matched). One row per conversation.
+export interface SearchMatch {
+  conversation_id: string;
+  title: string;
+  role: string;
+  created_at: string;
+  snippet: string;
+  field: "title" | "content";
+  rank: number;
+}
+
+// One chat in an import preview: what the user ticks before Confirm.
+export interface ImportPreviewConversation {
+  title: string;
+  created_at: string;
+  message_count: number;
+  first_message: string;
+}
+
+export interface ImportPreview {
+  ok: boolean;
+  format?: "chatgpt" | "claude" | "gemini";
+  filename?: string;
+  conversations?: ImportPreviewConversation[];
+  total_messages?: number;
+  skipped?: number;
+  warnings?: string[];
+  error?: string;
+}
+
+export interface ImportResult {
+  ok: boolean;
+  imported?: number;
+  messages?: number;
+  conversation_ids?: string[];
+  error?: string;
+}
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -527,6 +601,64 @@ export const api = {
       req<{ citation: Citation }>(
         `/api/citations/${encodeURIComponent(passage_id)}`,
       ),
+  },
+  // Lane C — chat history: list / search / open / pin / archive /
+  // trash / restore / delete-forever / branch / import. Delete
+  // forever needs the chat in trash first plus two confirmations
+  // (the panel arms, then confirms); import previews first and
+  // writes nothing until Confirm.
+  conversations: {
+    list: (state: string = "active") =>
+      req<{ conversations: Conversation[] }>(
+        `/api/conversations?state=${encodeURIComponent(state)}`,
+      ),
+    search: (q: string, includeTrashed = false) =>
+      req<{ ok: boolean; matches: SearchMatch[]; error?: string }>(
+        `/api/conversations/search?q=${encodeURIComponent(q)}` +
+          (includeTrashed ? "&include_trashed=true" : ""),
+      ),
+    get: (id: string) =>
+      req<ConversationDetail>(
+        `/api/conversations/${encodeURIComponent(id)}`,
+      ),
+    patch: (id: string, patch: { pinned?: boolean; archived?: boolean; title?: string }) =>
+      req<{ ok: boolean; conversation?: Conversation; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}`,
+        { method: "PATCH", body: JSON.stringify(patch) },
+      ),
+    trash: (id: string) =>
+      req<{ ok: boolean; conversation?: Conversation; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}/trash`,
+        { method: "POST" },
+      ),
+    restore: (id: string) =>
+      req<{ ok: boolean; conversation?: Conversation; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}/restore`,
+        { method: "POST" },
+      ),
+    remove: (id: string, confirm: boolean, confirmAgain: boolean) =>
+      req<{ ok: boolean; deleted?: string; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again: confirmAgain }),
+        },
+      ),
+    branch: (id: string, messageId: number) =>
+      req<{ ok: boolean; conversation?: Conversation; message_count?: number; error?: string }>(
+        `/api/conversations/${encodeURIComponent(id)}/branch`,
+        { method: "POST", body: JSON.stringify({ message_id: messageId }) },
+      ),
+    importPreview: (filename: string, content: string) =>
+      req<ImportPreview>("/api/conversations/import/preview", {
+        method: "POST",
+        body: JSON.stringify({ filename, content }),
+      }),
+    importConfirm: (filename: string, content: string, selected?: number[]) =>
+      req<ImportResult>("/api/conversations/import/confirm", {
+        method: "POST",
+        body: JSON.stringify({ filename, content, selected }),
+      }),
   },
   audit: (limit = 100) =>
     req<{ events: AuditEvent[]; total: number }>(`/api/audit?limit=${limit}`),
