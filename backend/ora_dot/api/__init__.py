@@ -3,13 +3,14 @@
 
 import asyncio
 import re
+import sys
 import time
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, citations, documents, gates, gui, media, memory, notes, pairing, plugin_loader, profile, scheduler, skills, tools, vault, voice_settings
+from .. import access, agent, audit, browser, browser_agent, citations, documents, dpapi, gates, gui, hello, media, memory, notes, pairing, plugin_loader, profile, recall, scheduler, skills, tools, vault, voice_settings, wipe
 from ..voice import BargeInController, measure_barge_in_latency
 from ..autopilot import autopilot_router
 from ..config import Settings
@@ -789,8 +790,14 @@ class ApproveRequest(BaseModel):
     """POST /api/approvals/{id}/approve body. credential_authorized
     is the user's explicit checkbox on the approval card — True only
     when the user ticked "allow using my login for this step". It is
-    never set by the model; a missing body means False."""
+    never set by the model; a missing body means False.
+    hello_token is a one-time Windows Hello token (scope
+    "approval"), issued by POST /api/hello/verify after the OS
+    prompt passes. It is required — and the approval is refused
+    without executing — whenever hello_approvals is switched on in
+    Settings (hello.py). A missing body means no token."""
     credential_authorized: bool = False
+    hello_token: str | None = None
 
 
 @approvals_router.post("/api/approvals/{approval_id}/approve")
@@ -799,6 +806,23 @@ def approve_approval_endpoint(approval_id: int, request: Request,
     db = _db(request)
     settings = _settings(request)
     actor = access.request_actor(request)
+    # Windows Hello (lane F): when hello_approvals is on, a click is
+    # not enough — the approval runs ONLY with a fresh, single-use
+    # Hello token. No token (or a wrong/used/expired one) refuses
+    # the approval BEFORE gates.approve runs, so nothing executes.
+    if hello.hello_required(db, hello.PREF_HELLO_APPROVALS):
+        token = body.hello_token if body else None
+        if not hello.verification_store(request.app.state).consume(
+                token, "approval"):
+            audit.log_event(db, actor=actor, kind="approval",
+                            action="approve_denied_hello", target="",
+                            detail="hello_required", status="denied")
+            return JSONResponse(
+                {"ok": False,
+                 "error": "Windows Hello check needed — run the Hello "
+                          "prompt first, then approve again. Nothing "
+                          "was approved."},
+                status_code=403)
     return gates.approve(
         db, settings, approval_id, actor=actor,
         executor=_approval_executor(db, settings, actor),
@@ -1491,11 +1515,17 @@ class VaultDelete(BaseModel):
 
 @vault_router.get("/api/vault")
 def list_vault(request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
     return {"logins": vault.list_logins(_db(request))}
 
 
 @vault_router.post("/api/vault")
 def create_vault_login(body: VaultCreate, request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
     db = _db(request)
     result = vault.create_login(
         db, _settings(request).data_dir,
@@ -1512,6 +1542,9 @@ def create_vault_login(body: VaultCreate, request: Request):
 def delete_vault_login(login_id: int, body: VaultDelete | None = None,
                        request: Request = None):
     db = _db(request)
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
     target = vault.get_login(db, login_id)
     if target is None:
         return JSONResponse(
@@ -1533,5 +1566,500 @@ def delete_vault_login(login_id: int, body: VaultDelete | None = None,
     audit.log_event(db, actor="user", kind="vault", action="delete",
                     target=target["site"], detail="", status="ok")
     return result
+
+
+# --- Windows Hello ------------------------------------------------------------
+# Dot v2, lane F (items 13.9 / 9.7 / 9.9). The OS prompt is the only
+# proof of presence: POST /api/hello/verify runs it and, when it
+# passes, issues a one-time token (scope-bound, 120 s, single-use).
+# Approvals, the vault unlock, the wipe, and Recall snapshots each
+# consume a token of their own scope — a token for one can never
+# authorise another. Turning a protection ON is refused while Hello
+# is unavailable (it would block every approval with no way back),
+# and requires a fresh "settings" token when Hello is available
+# (proof the prompt works before it starts gating anything).
+# Nothing here stores or logs biometric data — the OS returns a
+# yes/no, and Dot keeps only the random token in process memory.
+
+hello_router = APIRouter()
+
+
+def _hello_status_payload(request: Request) -> dict:
+    db = _db(request)
+    verifier = hello.app_verifier(request.app.state)
+    vault_locked = (
+        hello.hello_required(db, hello.PREF_HELLO_VAULT)
+        and not hello.vault_unlock_state(request.app.state).is_unlocked())
+    return {
+        "available": verifier.available(),
+        "available_reason": verifier.available_reason(),
+        "platform": sys.platform,
+        "hello_approvals": hello.hello_required(db, hello.PREF_HELLO_APPROVALS),
+        "hello_vault": hello.hello_required(db, hello.PREF_HELLO_VAULT),
+        "recall_opt_in": hello.hello_required(db, hello.PREF_RECALL_OPT_IN),
+        "vault_locked": vault_locked,
+        "vault_unlocked": not vault_locked,
+        # G39: is the vault key file DPAPI-wrapped on this PC?
+        "dpapi_available": dpapi.is_available(),
+        "vault_key_wrapped": vault.vault_key_wrapped(
+            _settings(request).data_dir),
+    }
+
+
+@hello_router.get("/api/hello/status")
+def hello_status(request: Request):
+    return _hello_status_payload(request)
+
+
+class HelloVerifyRequest(BaseModel):
+    scope: str = "approval"
+    message: str | None = None
+
+
+_HELLO_MESSAGES = {
+    "approval": "Approve this action in ORA Dot",
+    "vault": "Unlock the ORA Dot vault",
+    "wipe": "Delete all ORA Dot data",
+    "recall": "Use Recall snapshots in ORA Dot",
+    "settings": "Change ORA Dot security settings",
+}
+
+
+@hello_router.post("/api/hello/verify")
+def verify_hello(body: HelloVerifyRequest, request: Request):
+    db = _db(request)
+    scope = body.scope
+    if scope not in hello.HELLO_SCOPES:
+        return JSONResponse(
+            {"ok": False, "error": f"unknown hello scope: {scope}"},
+            status_code=400)
+    verifier = hello.app_verifier(request.app.state)
+    if not verifier.available():
+        return JSONResponse(
+            {"ok": False, "error": verifier.available_reason(),
+             "reason": "unavailable"},
+            status_code=503)
+    result = verifier.verify(
+        body.message or _HELLO_MESSAGES.get(scope, "Confirm in ORA Dot"))
+    if not result.ok:
+        audit.log_event(db, actor="user", kind="hello",
+                        action="verify_failed", target=scope,
+                        detail=f"reason={result.reason}", status="denied")
+        return JSONResponse(
+            {"ok": False, "error": result.detail,
+             "reason": result.reason},
+            status_code=403)
+    token = hello.verification_store(request.app.state).issue(scope)
+    audit.log_event(db, actor="user", kind="hello", action="verify_ok",
+                    target=scope, detail="", status="ok")
+    return {"ok": True, "token": token, "scope": scope,
+            "expires_in": hello.TOKEN_TTL_SECONDS}
+
+
+class HelloSettingsRequest(BaseModel):
+    hello_approvals: bool | None = None
+    hello_vault: bool | None = None
+    recall_opt_in: bool | None = None
+    hello_token: str | None = None
+
+
+@hello_router.post("/api/hello/settings")
+def update_hello_settings(body: HelloSettingsRequest, request: Request):
+    db = _db(request)
+    verifier = hello.app_verifier(request.app.state)
+    store = hello.verification_store(request.app.state)
+    wanted = (
+        (hello.PREF_HELLO_APPROVALS, body.hello_approvals),
+        (hello.PREF_HELLO_VAULT, body.hello_vault),
+        (hello.PREF_RECALL_OPT_IN, body.recall_opt_in),
+    )
+    # Turning a protection ON needs proof Hello works — one fresh
+    # "settings" token covers the whole request. Turning one OFF
+    # never needs proof. While Hello is unavailable, turning ON is
+    # refused outright — it would lock the action with no way back.
+    turning_on = [key for key, value in wanted
+                  if value is True and not hello.hello_required(db, key)]
+    if turning_on:
+        if not verifier.available():
+            return JSONResponse(
+                {"ok": False,
+                 "error": "Windows Hello is not available on this PC — "
+                          "switching this on would block the action with "
+                          "no way to pass the check. Set up Windows Hello "
+                          "first."},
+                status_code=503)
+        if not store.consume(body.hello_token, "settings"):
+            return JSONResponse(
+                {"ok": False,
+                 "error": "Windows Hello check needed — run the Hello "
+                          "prompt first, then switch this on."},
+                status_code=403)
+    for key, value in wanted:
+        if value is None:
+            continue
+        # Turning Recall OFF deletes every stored snapshot at once:
+        # snapshots exist only under the opt-in.
+        if key == hello.PREF_RECALL_OPT_IN and value is False:
+            deleted = recall.delete_all_snapshots(db)
+            if deleted:
+                audit.log_event(db, actor="user", kind="recall",
+                                action="opt_out_purge", target="",
+                                detail=f"deleted={deleted}", status="ok")
+        hello.set_hello_preference(db, key, bool(value))
+        audit.log_event(db, actor="user", kind="hello",
+                        action="settings", target=key,
+                        detail="on" if value else "off", status="ok")
+    return {"ok": True, **_hello_status_payload(request)}
+
+
+
+
+class VaultUnlockRequest(BaseModel):
+    hello_token: str | None = None
+
+
+@hello_router.post("/api/vault/unlock")
+def unlock_vault(body: VaultUnlockRequest | None = None,
+                 request: Request = None):
+    db = _db(request)
+    if not hello.hello_required(db, hello.PREF_HELLO_VAULT):
+        # Hello is not switched on for the vault: it is already open.
+        return {"ok": True, "unlocked": True,
+                "note": "Windows Hello is not switched on for the vault — "
+                        "it is already open."}
+    token = body.hello_token if body else None
+    if not hello.verification_store(request.app.state).consume(
+            token, "vault"):
+        audit.log_event(db, actor="user", kind="vault",
+                        action="unlock_denied", target="",
+                        detail="hello_required", status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "Windows Hello check needed — run the Hello prompt "
+                      "first, then unlock the vault."},
+            status_code=403)
+    hello.vault_unlock_state(request.app.state).unlock()
+    audit.log_event(db, actor="user", kind="vault", action="unlock",
+                    target="", detail="", status="ok")
+    return {"ok": True, "unlocked": True,
+            "unlock_seconds": hello.VAULT_UNLOCK_SECONDS}
+
+
+@hello_router.post("/api/vault/lock")
+def lock_vault(request: Request):
+    hello.vault_unlock_state(request.app.state).lock()
+    audit.log_event(_db(request), actor="user", kind="vault",
+                    action="lock", target="", detail="", status="ok")
+    return {"ok": True, "unlocked": False}
+
+
+def _vault_locked_response(request: Request):
+    """423 when hello_vault is on and the vault is locked, else None.
+    Every vault route (logins, TOTP, notes) calls this first."""
+    db = _db(request)
+    if hello.hello_required(db, hello.PREF_HELLO_VAULT) and not \
+            hello.vault_unlock_state(request.app.state).is_unlocked():
+        return JSONResponse(
+            {"ok": False,
+             "error": "The vault is locked — unlock it with Windows "
+                      "Hello first."},
+            status_code=423)
+    return None
+
+
+# --- Vault: TOTP + secure notes -------------------------------------------
+# Lane F, item 13.10. Same key, same rules as logins: the secret /
+# body is encrypted at rest and never returned; only the current
+# 6-digit TOTP code (or a note body on an explicit get) is shown.
+# Delete needs the v2 double-confirm. All routes are vault-locked
+# when hello_vault is on.
+
+class VaultTotpCreate(BaseModel):
+    site: str
+    username: str
+    secret: str
+
+
+@vault_router.get("/api/vault/totp")
+def list_vault_totp(request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    return {"totp": vault.list_totp(_db(request))}
+
+
+@vault_router.post("/api/vault/totp")
+def create_vault_totp(body: VaultTotpCreate, request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    result = vault.create_totp(
+        db, _settings(request).data_dir,
+        body.site, body.username, body.secret)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="vault", action="totp_create",
+                    target=result["totp"]["site"], detail="", status="ok")
+    return result
+
+
+@vault_router.get("/api/vault/totp/{totp_id}/code")
+def vault_totp_code(totp_id: int, request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    result = vault.totp_code(db, _settings(request).data_dir, totp_id)
+    if not result.get("ok"):
+        return JSONResponse(result, status_code=404)
+    # The audit event carries the site only — never the code.
+    audit.log_event(db, actor="user", kind="vault", action="totp_code",
+                    target=result["totp"]["site"], detail="", status="ok")
+    return result
+
+
+@vault_router.delete("/api/vault/totp/{totp_id}")
+def delete_vault_totp(totp_id: int, body: VaultDelete | None = None,
+                     request: Request = None):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    target = vault.get_totp(db, totp_id)
+    if target is None:
+        return JSONResponse(
+            {"ok": False, "error": f"totp entry {totp_id} not found"},
+            status_code=404)
+    if not (body and body.confirm and body.confirm_again):
+        audit.log_event(db, actor="user", kind="vault",
+                        action="delete_denied", target=target["site"],
+                        detail="delete needs two confirmations",
+                        status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "deleting a TOTP entry needs two confirmations:"
+                      " confirm and confirm_again"},
+            status_code=400)
+    result = vault.delete_totp(db, totp_id)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="vault", action="totp_delete",
+                    target=target["site"], detail="", status="ok")
+    return result
+
+
+class VaultNoteCreate(BaseModel):
+    title: str
+    body: str
+
+
+@vault_router.get("/api/vault/notes")
+def list_vault_notes(request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    return {"notes": vault.list_notes(_db(request))}
+
+
+@vault_router.post("/api/vault/notes")
+def create_vault_note(body: VaultNoteCreate, request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    result = vault.create_note(
+        db, _settings(request).data_dir, body.title, body.body)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="vault", action="note_create",
+                    target=result["note"]["title"], detail="", status="ok")
+    return result
+
+
+@vault_router.get("/api/vault/notes/{note_id}")
+def get_vault_note(note_id: int, request: Request):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    note = vault.get_note(_db(request), _settings(request).data_dir, note_id)
+    if note is None:
+        return JSONResponse(
+            {"ok": False, "error": f"note {note_id} not found"},
+            status_code=404)
+    return {"note": note}
+
+
+@vault_router.delete("/api/vault/notes/{note_id}")
+def delete_vault_note(note_id: int, body: VaultDelete | None = None,
+                      request: Request = None):
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    row = db.query_one(
+        "SELECT id, title FROM vault_notes WHERE id = ?", (note_id,))
+    if row is None:
+        return JSONResponse(
+            {"ok": False, "error": f"note {note_id} not found"},
+            status_code=404)
+    if not (body and body.confirm and body.confirm_again):
+        audit.log_event(db, actor="user", kind="vault",
+                        action="delete_denied", target=row["title"],
+                        detail="delete needs two confirmations",
+                        status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "deleting a secure note needs two confirmations:"
+                      " confirm and confirm_again"},
+            status_code=400)
+    result = vault.delete_note(db, note_id)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="vault", action="note_delete",
+                    target=row["title"], detail="", status="ok")
+    return result
+
+
+# --- Recall snapshots -----------------------------------------------------
+# Lane F, item 9.7. There is NO capture engine: Dot does not watch
+# the screen or record anything on its own. These routes are the
+# gate a future capture feature must pass — record, list, and read
+# all refuse unless Recall is opted in AND a fresh Hello token
+# (scope "recall", header X-Hello-Token) was consumed for the call.
+# Delete needs the v2 double-confirm plus a Hello token.
+
+recall_router = APIRouter()
+
+
+def _recall_token(request: Request) -> str | None:
+    return request.headers.get("x-hello-token")
+
+
+class RecallSnapshotCreate(BaseModel):
+    kind: str
+    summary: str
+    content: str
+    hello_token: str | None = None
+
+
+@recall_router.post("/api/recall/snapshots")
+def create_recall_snapshot(body: RecallSnapshotCreate, request: Request):
+    db = _db(request)
+    token = body.hello_token or _recall_token(request)
+    verified = hello.verification_store(request.app.state).consume(
+        token, "recall")
+    result = recall.record_snapshot(
+        db, _settings(request).data_dir,
+        body.kind, body.summary, body.content,
+        hello_verified=verified)
+    if not result.get("ok"):
+        status = 403 if "Hello check" in result["error"] else 400
+        return JSONResponse(result, status_code=status)
+    audit.log_event(db, actor="user", kind="recall", action="record",
+                    target=body.kind, detail="", status="ok")
+    return result
+
+
+@recall_router.get("/api/recall/snapshots")
+def list_recall_snapshots(request: Request):
+    db = _db(request)
+    verified = hello.verification_store(request.app.state).consume(
+        _recall_token(request), "recall")
+    result = recall.list_snapshots(db, hello_verified=verified)
+    if not result.get("ok"):
+        status = 403 if "Hello check" in result["error"] else 400
+        return JSONResponse(result, status_code=status)
+    return result
+
+
+@recall_router.get("/api/recall/snapshots/{snapshot_id}")
+def get_recall_snapshot(snapshot_id: int, request: Request):
+    db = _db(request)
+    verified = hello.verification_store(request.app.state).consume(
+        _recall_token(request), "recall")
+    result = recall.get_snapshot(
+        db, _settings(request).data_dir, snapshot_id,
+        hello_verified=verified)
+    if not result.get("ok"):
+        if "not found" in result["error"]:
+            return JSONResponse(result, status_code=404)
+        status = 403 if "Hello check" in result["error"] else 400
+        return JSONResponse(result, status_code=status)
+    return result
+
+
+@recall_router.delete("/api/recall/snapshots/{snapshot_id}")
+def delete_recall_snapshot(snapshot_id: int,
+                          body: VaultDelete | None = None,
+                          request: Request = None):
+    db = _db(request)
+    if not (body and body.confirm and body.confirm_again):
+        return JSONResponse(
+            {"ok": False,
+             "error": "deleting a snapshot needs two confirmations:"
+                      " confirm and confirm_again"},
+            status_code=400)
+    verified = hello.verification_store(request.app.state).consume(
+        _recall_token(request), "recall")
+    if not verified:
+        return JSONResponse(
+            {"ok": False,
+             "error": "A Windows Hello check is needed before a Recall "
+                      "snapshot can be deleted."},
+            status_code=403)
+    result = recall.delete_snapshot(db, snapshot_id)
+    if not result.get("ok"):
+        return JSONResponse(result, status_code=404)
+    audit.log_event(db, actor="user", kind="recall", action="delete",
+                    target=result["snapshot"]["kind"], detail="",
+                    status="ok")
+    return result
+
+
+# --- Delete everything ----------------------------------------------------
+# Lane F, item 9.9. One click in Settings (two confirmations in the
+# request, per v2 rule 4) wipes ALL of Dot's data — see wipe.py for
+# exactly what goes and what stays. When hello_approvals is on, a
+# fresh Hello token (scope "wipe") is required too.
+
+data_router = APIRouter()
+
+
+class WipeRequest(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+    hello_token: str | None = None
+
+
+@data_router.post("/api/data/wipe")
+def wipe_data(body: WipeRequest, request: Request):
+    db = _db(request)
+    if not (body and body.confirm and body.confirm_again):
+        audit.log_event(db, actor="user", kind="data",
+                        action="wipe_denied", target="",
+                        detail="wipe needs two confirmations",
+                        status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "deleting everything needs two confirmations:"
+                      " confirm and confirm_again"},
+            status_code=400)
+    if hello.hello_required(db, hello.PREF_HELLO_APPROVALS):
+        if not hello.verification_store(request.app.state).consume(
+                body.hello_token, "wipe"):
+            audit.log_event(db, actor="user", kind="data",
+                            action="wipe_denied", target="",
+                            detail="hello_required", status="denied")
+            return JSONResponse(
+                {"ok": False,
+                 "error": "Windows Hello check needed — run the Hello "
+                          "prompt first, then delete everything."},
+                status_code=403)
+    # Logged BEFORE the wipe — the row itself is wiped, by design.
+    # The returned summary is the durable record.
+    audit.log_event(db, actor="user", kind="data", action="wipe",
+                    target="", detail="full wipe", status="ok")
+    return wipe.wipe_all(db, _settings(request).data_dir)
 
 

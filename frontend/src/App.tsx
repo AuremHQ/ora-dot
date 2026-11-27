@@ -6,6 +6,7 @@ import {
   type ChatMessage,
   type ChatRun,
   type Health,
+  type HelloStatus,
   type ScheduledTask,
   type Skill,
 } from "./api/client";
@@ -195,6 +196,10 @@ export default function App() {
   const [approvalsLoading, setApprovalsLoading] = useState(true);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
+  // Windows Hello (lane F): whether approvals need the OS prompt.
+  // Refreshed with the approvals poll, so flipping the switch in
+  // Profile takes effect here without a reload.
+  const [helloStatus, setHelloStatus] = useState<HelloStatus | null>(null);
   // Drop Inbox: new-arrival badge count, polled with the audit log.
   const [inboxNew, setInboxNew] = useState(0);
 
@@ -242,6 +247,10 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const loadHelloStatus = useCallback(() => {
+    api.hello.status().then(setHelloStatus).catch(() => {});
+  }, []);
+
   const loadTasks = useCallback(() => {
     api.tasks
       .list()
@@ -266,14 +275,16 @@ export default function App() {
     loadApprovals();
     loadTasks();
     loadInboxNew();
+    loadHelloStatus();
     const t = setInterval(() => {
       loadAudit();
       loadApprovals();
       loadTasks();
       loadInboxNew();
+      loadHelloStatus();
     }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew]);
+  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew, loadHelloStatus]);
 
   // Poll a running chat run for its real stage; append the reply only
   // when the run reaches a terminal state.
@@ -357,7 +368,26 @@ export default function App() {
 
   async function handleApprove(id: number, credentialAuthorized = false) {
     try {
-      const res = await api.approvals.approve(id, credentialAuthorized);
+      // Windows Hello (lane F): when hello_approvals is on, a click
+      // is not enough — the OS prompt runs first, and the one-time
+      // token it issues is what authorises the approval. If the
+      // prompt fails or is cancelled, nothing is approved and the
+      // card stays exactly as it was.
+      let helloToken: string | null = null;
+      if (helloStatus?.hello_approvals) {
+        setError("Windows Hello check — use your fingerprint or PIN…");
+        const verified = await api.hello.verify("approval");
+        if (!verified.ok || !verified.token) {
+          setError(
+            verified.error ||
+              "Windows Hello check did not pass — nothing was approved.",
+          );
+          return;
+        }
+        helloToken = verified.token;
+        setError("");
+      }
+      const res = await api.approvals.approve(id, credentialAuthorized, helloToken);
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not approve.");
         return;
@@ -1034,6 +1064,7 @@ export default function App() {
             onApprove={handleApprove}
             onReject={handleReject}
             onUndo={handleUndo}
+            helloRequired={helloStatus?.hello_approvals ?? false}
           />
         ) : section === "approvals" ? (
           <div className="section">
@@ -1043,6 +1074,7 @@ export default function App() {
               onApprove={handleApprove}
               onReject={handleReject}
               onUndo={handleUndo}
+              helloRequired={helloStatus?.hello_approvals ?? false}
             />
           </div>
         ) : section === "tasks" ? (
@@ -1098,6 +1130,7 @@ export default function App() {
               onApprove={() => handleApprove(firstWaiting.id)}
               onReject={() => handleReject(firstWaiting.id)}
               onUndo={() => handleUndo(firstWaiting.id)}
+              helloRequired={helloStatus?.hello_approvals ?? false}
             />
           </div>
         )}

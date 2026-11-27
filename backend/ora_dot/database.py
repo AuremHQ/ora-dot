@@ -28,6 +28,14 @@
 - vault_logins (v11): Password Vault saved logins. password_enc holds
   the Fernet ciphertext of the password, never the password itself —
   the key lives in <data_dir>/vault.key (0600), never in the DB.
+- vault_totp / vault_notes (v12): TOTP authenticator entries (the
+  secret is encrypted with the vault key; only the current code is
+  ever shown) and secure notes (the body is encrypted; listings
+  carry titles only).
+- recall_snapshots (v12): Recall snapshots — content encrypted with
+  the vault key. Nothing is ever recorded unless the owner opted in
+  AND a Windows Hello check passed for that request; turning the
+  opt-in off deletes every snapshot.
 
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
@@ -37,7 +45,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -401,6 +409,55 @@ CREATE TABLE IF NOT EXISTS vault_logins (
 CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
 
+    @staticmethod
+    def _migrate_v12(conn: sqlite3.Connection) -> None:
+        """Idempotent v12 migration: vault TOTP + secure notes and
+        Recall snapshots (Dot v2, lane F).
+
+        vault_totp: secret_enc holds the Fernet ciphertext of the
+        base32 TOTP secret — the secret is never returned by any
+        route; only the current 6-digit code is computed and shown.
+        vault_notes: body_enc holds the Fernet ciphertext of the
+        note body; listings carry titles only. recall_snapshots:
+        content_enc holds the Fernet ciphertext of the snapshot
+        content; nothing is recorded unless the owner opted in AND
+        a Windows Hello check passed. CREATE TABLE / CREATE INDEX
+        IF NOT EXISTS, so running it twice (or on a fresh database)
+        is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS vault_totp (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site TEXT NOT NULL,
+    username TEXT NOT NULL,
+    secret_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_totp_site ON vault_totp(site);
+
+CREATE TABLE IF NOT EXISTS vault_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_notes_title ON vault_notes(title);
+
+CREATE TABLE IF NOT EXISTS recall_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    content_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recall_created ON recall_snapshots(created_at);
+""")
+
 
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
@@ -423,6 +480,7 @@ MIGRATIONS = [
     (9, Database._migrate_v9),
     (10, Database._migrate_v10),
     (11, Database._migrate_v11),
+    (12, Database._migrate_v12),
 ]
 
 

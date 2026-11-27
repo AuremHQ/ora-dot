@@ -3,25 +3,29 @@ router-registration guard.
 
 Migration tests:
 1. MIGRATIONS is ordered by version, versions are unique, and the
-   highest version equals SCHEMA_VERSION (11 — PR #22's v11 on top of
-   PR #18's v10, PR #17's v9 and P0's v8, never renumbered).
+   highest version equals SCHEMA_VERSION (12 — lane F's v12 on top of
+   PR #22's v11, PR #18's v10, PR #17's v9 and P0's v8, never
+   renumbered).
 2. _init is idempotent: opening the same database twice leaves the
    schema (tables, columns, indexes) and schema_migrations identical.
 3. A v6 database (approvals table WITHOUT the three v8 columns, no
    row in schema_migrations) gets the columns added and versions 8,
-   9, 10 and 11 recorded on open; a v11 database is left untouched.
-   A v8 database (drop_inbox tables + version 9 removed) gets the v9
-   migration on open; a v9 database (voice_settings + version 10
-   removed) gets the v10 migration on open; a v10 database
-   (vault_logins + version 11 removed) gets the v11 migration on
-   open.
+   9, 10, 11 and 12 recorded on open; a v12 database is left
+   untouched. A v8 database (drop_inbox tables + version 9 removed)
+   gets the v9 migration on open; a v9 database (voice_settings +
+   version 10 removed) gets the v10 migration on open; a v10
+   database (vault_logins + version 11 removed) gets the v11
+   migration on open; a v11 database (vault_totp / vault_notes /
+   recall_snapshots + version 12 removed) gets the v12 migration
+   on open.
 
 Router guard (#16 incident: routers were silently missing from
 create_app(), so endpoints 404'd with no test failing):
-create_app() must register ALL 24 routers — the 20 defined in
-api/__init__.py plus autopilot_router and demo_invoices_router,
-plus profile_router (PR #21), drop_inbox_router (PR #17),
-voice_router (PR #18) and vault_router (PR #22).
+create_app() must register ALL 27 routers — the ones defined in
+api/__init__.py plus drop_inbox_router and demo_invoices_router:
+profile_router (PR #21), drop_inbox_router (PR #17),
+voice_router (PR #18), vault_router (PR #22), hello_router,
+recall_router and data_router (lane F).
 Every route path each router owns is asserted present in app.routes,
 so dropping any router (or any of its routes) fails this test.
 """
@@ -108,7 +112,7 @@ def test_migrations_ordered_unique_and_capped_by_schema_version():
     assert versions[-1] == SCHEMA_VERSION, (
         f"highest migration {versions[-1]} != SCHEMA_VERSION "
         f"{SCHEMA_VERSION}")
-    assert SCHEMA_VERSION == 11, "P1: v11 (PR #22) is the highest version"
+    assert SCHEMA_VERSION == 12, "P1: v12 (lane F) is the highest version"
     for version, fn in MIGRATIONS:
         assert callable(fn), f"migration {version} is not callable"
 
@@ -117,14 +121,14 @@ def test_init_idempotent_second_open_changes_nothing(tmp_path):
     path = tmp_path / "test.sqlite3"
     Database(path)
     first = _schema_snapshot(path)
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     assert set(V8_COLUMNS) <= {
         c[0] for c in first[1]["approvals"]}
 
     Database(path)  # second open: must be a no-op
     second = _schema_snapshot(path)
     assert second == first, "second _init changed the schema"
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
 
 
 def test_v6_database_gets_v8_migration_on_open(tmp_path):
@@ -145,30 +149,33 @@ def test_v6_database_gets_v8_migration_on_open(tmp_path):
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     cols = {
         c[1] for c in sqlite3.connect(str(path)).execute(
             "PRAGMA table_info(approvals)")}
     assert set(V8_COLUMNS) <= cols
-    # The v9, v10 and v11 migrations ran on the same open: Drop Inbox
-    # tables, the voice_settings table and the vault_logins table exist.
+    # The v9, v10, v11 and v12 migrations ran on the same open: Drop
+    # Inbox tables, the voice_settings table, the vault_logins table
+    # and the v12 vault_totp / vault_notes / recall_snapshots tables
+    # exist.
     tables = {
         r[0] for r in sqlite3.connect(str(path)).execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"drop_inbox_config", "drop_inbox_items"} <= tables
     assert "voice_settings" in tables
     assert "vault_logins" in tables
+    assert {"vault_totp", "vault_notes", "recall_snapshots"} <= tables
 
 
-def test_v11_database_skips_migration(tmp_path):
-    # Renamed from test_v10_database_skips_migration: a fresh database
-    # is v11 now, and a second open must still be a no-op.
-    path = tmp_path / "v11.sqlite3"
+def test_v12_database_skips_migration(tmp_path):
+    # Renamed from test_v11_database_skips_migration: a fresh database
+    # is v12 now, and a second open must still be a no-op.
+    path = tmp_path / "v12.sqlite3"
     Database(path)
     before = _schema_snapshot(path)
     Database(path)
     assert _schema_snapshot(path) == before
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
 
 
 def test_v10_database_gets_v11_migration_on_open(tmp_path):
@@ -177,20 +184,46 @@ def test_v10_database_gets_v11_migration_on_open(tmp_path):
     table and index on open, and version 11 is recorded."""
     path = tmp_path / "v10only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS vault_logins")
     conn.execute("DELETE FROM schema_migrations WHERE version = 11")
     conn.commit()
     conn.close()
-    assert _applied_versions(path) == {8, 9, 10}
+    assert _applied_versions(path) == {8, 9, 10, 12}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     tables, _, indexes = _schema_snapshot(path)
     assert "vault_logins" in tables
     assert "idx_vault_site" in indexes
+
+
+def test_v11_database_gets_v12_migration_on_open(tmp_path):
+    """A database that stopped at v11 (vault_totp / vault_notes /
+    recall_snapshots + version 12 removed, simulating a user DB from
+    before lane F) gains the v12 tables and indexes on open, and
+    version 12 is recorded."""
+    path = tmp_path / "v11only.sqlite3"
+    Database(path)
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
+    conn = sqlite3.connect(str(path))
+    conn.execute("DROP TABLE IF EXISTS vault_totp")
+    conn.execute("DROP TABLE IF EXISTS vault_notes")
+    conn.execute("DROP TABLE IF EXISTS recall_snapshots")
+    conn.execute("DELETE FROM schema_migrations WHERE version = 12")
+    conn.commit()
+    conn.close()
+    assert _applied_versions(path) == {8, 9, 10, 11}
+
+    Database(path)
+
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
+    tables, _, indexes = _schema_snapshot(path)
+    assert {"vault_totp", "vault_notes", "recall_snapshots"} <= tables
+    assert {"idx_vault_totp_site", "idx_vault_notes_title",
+            "idx_recall_created"} <= indexes
 
 
 def test_v9_database_gets_v10_migration_on_open(tmp_path):
@@ -199,17 +232,17 @@ def test_v9_database_gets_v10_migration_on_open(tmp_path):
     table on open, and version 10 is recorded."""
     path = tmp_path / "v9only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS voice_settings")
     conn.execute("DELETE FROM schema_migrations WHERE version = 10")
     conn.commit()
     conn.close()
-    assert _applied_versions(path) == {8, 9, 11}
+    assert _applied_versions(path) == {8, 9, 11, 12}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     tables, _, _ = _schema_snapshot(path)
     assert "voice_settings" in tables
 
@@ -220,7 +253,7 @@ def test_v8_database_gets_v9_migration_on_open(tmp_path):
     tables and indexes on open, and version 9 is recorded."""
     path = tmp_path / "v8only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS drop_inbox_items")
     conn.execute("DROP TABLE IF EXISTS drop_inbox_config")
@@ -228,11 +261,11 @@ def test_v8_database_gets_v9_migration_on_open(tmp_path):
     conn.commit()
     conn.close()
     # Versions 10 and 11 stay recorded (their tables were never removed).
-    assert _applied_versions(path) == {8, 10, 11}
+    assert _applied_versions(path) == {8, 10, 11, 12}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12}
     tables, _, indexes = _schema_snapshot(path)
     assert {"drop_inbox_config", "drop_inbox_items"} <= tables
     assert {"idx_drop_inbox_state", "idx_drop_inbox_version"} <= indexes
@@ -244,7 +277,8 @@ def test_v8_database_gets_v9_migration_on_open(tmp_path):
 # backend/ora_dot/autopilot.py and backend/ora_dot/demo_invoices.py
 # on main 2c47ce5642, PLUS the P1 additions: /api/plugins/builtin
 # (PR #19), profile_router (PR #21), drop_inbox_router (PR #17),
-# voice_router (PR #18), vault_router (PR #22).
+# voice_router (PR #18), vault_router (PR #22), hello_router,
+# recall_router and data_router (lane F).
 # If a router gains a route, add it here; if a router is dropped
 # from create_app(), this test MUST fail.
 # ------------------------------------------------------------------
@@ -360,6 +394,25 @@ EXPECTED_ROUTES = {
     "vault_router": [
         "/api/vault",
         "/api/vault/{login_id}",
+        "/api/vault/totp",
+        "/api/vault/totp/{totp_id}",
+        "/api/vault/totp/{totp_id}/code",
+        "/api/vault/notes",
+        "/api/vault/notes/{note_id}",
+    ],
+    "hello_router": [
+        "/api/hello/status",
+        "/api/hello/verify",
+        "/api/hello/settings",
+        "/api/vault/unlock",
+        "/api/vault/lock",
+    ],
+    "recall_router": [
+        "/api/recall/snapshots",
+        "/api/recall/snapshots/{snapshot_id}",
+    ],
+    "data_router": [
+        "/api/data/wipe",
     ],
     "demo_invoices_router": [
         "/demo/invoices",
@@ -392,16 +445,19 @@ def _registered_paths(app):
 
 
 def test_create_app_registers_all_routers():
-    # Identity check first: each of the 24 router objects must be
+    # Identity check first: each of the 27 router objects must be
     # among the routers create_app() included. This is the direct
     # guard against the #16 incident (a router silently dropped
     # from the include_router list in main.py).
     from ora_dot.api import (
         approvals_router, audit_router, autopilot_router,
         browser_agent_router, browser_router, chat_router,
-        citations_router, documents_router, extension_router,
-        health_router, media_router, memory_router, notes_router,
-        pairing_router, plugins_router, profile_router, setup_router,
+        citations_router, data_router, documents_router,
+        extension_router,
+        health_router, hello_router, media_router, memory_router,
+        notes_router,
+        pairing_router, plugins_router, profile_router, recall_router,
+        setup_router,
         skills_router, tasks_router, tools_router, vault_router,
         voice_router,
     )
@@ -433,9 +489,12 @@ def test_create_app_registers_all_routers():
         "drop_inbox_router": drop_inbox_router,
         "voice_router": voice_router,
         "vault_router": vault_router,
+        "hello_router": hello_router,
+        "recall_router": recall_router,
+        "data_router": data_router,
         "demo_invoices_router": demo_invoices_router,
     }
-    assert len(expected_routers) == 24
+    assert len(expected_routers) == 27
     assert set(expected_routers) == set(EXPECTED_ROUTES), (
         "router-name lists disagree — update both")
 

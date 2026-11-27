@@ -44,12 +44,15 @@ export default function BrowserAgentPane({
   onApprove,
   onReject,
   onUndo,
+  helloRequired = false,
 }: {
   approvals: Approval[];
   // P0: the credential checkbox value rides with the approval.
   onApprove: (id: number, credentialAuthorized: boolean) => Promise<void>;
   onReject: (id: number) => Promise<void>;
   onUndo: (id: number) => Promise<void>;
+  // Lane F: when Windows Hello is on for approvals, the card says so.
+  helloRequired?: boolean;
 }) {
   const [task, setTask] = useState("");
   const [run, setRun] = useState<BrowserAgentRun | null>(null);
@@ -224,6 +227,7 @@ export default function BrowserAgentPane({
                 onUndo={async () => {
                   await onUndo(pendingFromList.id);
                 }}
+                helloRequired={helloRequired}
               />
               {isCredentialStep && (
                 <div style={{ marginTop: 8 }}>
