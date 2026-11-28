@@ -19,26 +19,82 @@ Rules the scheduler keeps:
   (ORA_DOT_SCHEDULER=1, set by run.sh). Tests drive due_tasks() and
   run_task() directly, with no loop.
 
-Schedules, kept simple on purpose:
+Times are the PC's LOCAL time — the user's time, not UTC. A task set
+for 09:00 fires at the user's 9am. (Daily used to be UTC, which
+fired a "9am" task at 4am in Toronto; v2 fixes that. Old stored
+last_run_at values carry a UTC offset and still compare correctly,
+because every comparison here uses aware datetimes.)
+
+Schedules (v2):
 - daily "HH:MM" — once a day, at that time, when it has not run today.
+- weekly "Mon 09:00" — once a week, on that weekday at that time.
+- cron "M H DOM MON DOW" — standard 5-field cron (lists, ranges,
+  steps, MON-SUN / JAN-DEC names). Fires when the current minute
+  matches and it has not already run in this minute.
 - interval N — every N minutes since the last run (or at once when it
   has never run).
+- once "<ISO datetime>" — one time only, then never again. A missed
+  once-task (its time passed while Dot was off) runs at the next
+  sweep — late is better than never for a reminder.
+
+Drafts (v2 item 7.10): a scheduled run NEVER publishes or sends
+anything on its own. The browser tools that can post to a live page
+(browser_click, browser_fill) are HELD in a scheduled run — they do
+not execute, and the run records what it would have done. Every
+successful run saves its reply as a reviewable draft (see
+save_draft): the output waits for the user's eyes in the Scheduled
+Tasks pane. Local work the schedule approved (writing a file, a
+note) still runs — the standing approval covers it, and the draft
+says what ran. GUI clicks and shell commands also still run on a
+schedule (test_6 pins the GUI case); they are the user's own
+scheduled commands, not the model improvising a post — but a GUI
+click CAN press Send in a desktop app, so if Teji wants those held
+too, the held set in tools.py is the one line to change.
 """
 
 import asyncio
+import json
+import re
 from datetime import datetime, time as dtime, timedelta, timezone
 
 from . import agent, audit
 from .database import Database
 from .gates import Gate
 
+WEEKDAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+WEEKDAY_FULL = ["Monday", "Tuesday", "Wednesday", "Thursday",
+                "Friday", "Saturday", "Sunday"]
+WEEKDAY_NAMES = {name.lower(): i for i, name in enumerate(WEEKDAY_FULL)}
+WEEKDAY_NAMES.update({name.lower(): i for i, name in enumerate(WEEKDAY_SHORT)})
+
+SCHEDULE_KINDS = ("daily", "weekly", "cron", "interval", "once")
+TASK_TYPES = ("task", "digest")
+
+# The morning briefing (v2 item 7.4) is a digest task: its run is a
+# short summary that waits as a draft for the user to read. The
+# instruction is a prompt over the tools Dot already has — it checks
+# new documents and says plainly what it could not check, and it
+# never invents news. (A dedicated digest-context tool that hands
+# the model the pending approvals + today's tasks directly is a
+# small follow-up, not this build.)
+DIGEST_INSTRUCTION = (
+    "Morning briefing — keep it short, in plain words:\n"
+    "1) Any new documents since yesterday — one line each.\n"
+    "2) Anything still waiting for me, if you can see it.\n"
+    "3) What is scheduled for today.\n"
+    "If there is nothing new, say so in one line. Do not invent news."
+)
+DIGEST_NAME = "Morning briefing"
+
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    # Local time on this PC — the user's time. Aware, so it compares
+    # with stored ISO values whatever offset they carry.
+    return datetime.now().astimezone()
 
 
 def _iso(dt: datetime | None) -> str | None:
-    return dt.astimezone(timezone.utc).isoformat() if dt else None
+    return dt.isoformat() if dt else None
 
 
 def _parse_daily(value: str) -> dtime | None:
@@ -49,6 +105,170 @@ def _parse_daily(value: str) -> dtime | None:
         return None
 
 
+def _parse_weekly(value: str) -> tuple[int, dtime] | None:
+    """Weekly value "Mon 09:00" -> (weekday 0=Mon, time). Full day
+    names ("Monday 09:00") work too."""
+    try:
+        day_name, clock = str(value).strip().split(None, 1)
+        weekday = WEEKDAY_NAMES[day_name.strip().lower()]
+        at = _parse_daily(clock)
+    except (ValueError, AttributeError, KeyError):
+        return None
+    if at is None:
+        return None
+    return weekday, at
+
+
+def _parse_once(value: str) -> datetime | None:
+    """Once value is an ISO datetime. Naive means local time."""
+    try:
+        dt = datetime.fromisoformat(str(value).strip())
+    except (ValueError, AttributeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt
+
+
+# --- cron (v2 item 7.2) ----------------------------------------------------
+
+_CRON_NAMES = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    # Cron day-of-week: Sunday is 0, Monday is 1, ... Saturday is 6.
+    "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6,
+    "sun": 0,
+}
+
+
+def _cron_field(field: str, lo: int, hi: int) -> set[int] | None:
+    """One cron field -> the set of values it matches, or None for
+    "*". Understands lists (1,3,5), ranges (1-5), steps (*/15, 1-30/5)
+    and names (MON-FRI, JAN-DEC). Sunday is 0; a literal 7 is Sunday
+    too. Raises ValueError on anything it cannot read."""
+    field = field.strip().lower()
+    if field == "*":
+        return None
+    values: set[int] = set()
+    for part in field.split(","):
+        step = 1
+        if "/" in part:
+            part, step_s = part.split("/", 1)
+            step = int(step_s)
+            if step < 1:
+                raise ValueError(f"bad cron step in {field!r}")
+        if part in ("*", ""):
+            start, end = lo, hi
+        elif "-" in part:
+            start_s, end_s = part.split("-", 1)
+            start = _cron_names(start_s, lo, hi)
+            end = _cron_names(end_s, lo, hi)
+        else:
+            start = end = _cron_names(part, lo, hi)
+        if start < lo or end > hi or start > end:
+            raise ValueError(f"cron value out of range in {field!r}")
+        values.update(range(start, end + 1, step))
+    return values
+
+
+def _cron_names(token: str, lo: int, hi: int) -> int:
+    token = token.strip().lower()
+    if token in _CRON_NAMES:
+        value = _CRON_NAMES[token]
+        # "7" and "sun" both mean Sunday (0) in the day-of-week field.
+        if hi == 6 and value == 7:
+            return 0
+        return value
+    value = int(token)
+    if hi == 6 and value == 7:
+        return 0
+    return value
+
+
+def _cron_parse(expr: str) -> tuple | None:
+    """A 5-field cron expression -> (minute, hour, dom, month, dow),
+    each a set or None ("*"). None when the expression is not cron."""
+    try:
+        fields = str(expr).strip().split()
+        if len(fields) != 5:
+            return None
+        minute = _cron_field(fields[0], 0, 59)
+        hour = _cron_field(fields[1], 0, 23)
+        dom = _cron_field(fields[2], 1, 31)
+        month = _cron_field(fields[3], 1, 12)
+        dow = _cron_field(fields[4], 0, 6)
+    except (ValueError, AttributeError):
+        return None
+    return minute, hour, dom, month, dow
+
+
+def _cron_matches(expr: str, dt: datetime) -> bool:
+    """Does this cron expression fire in this minute? Standard cron
+    rule for day-of-month vs day-of-week: when both are restricted,
+    EITHER matching fires the job; when one is "*", the other decides."""
+    parsed = _cron_parse(expr)
+    if parsed is None:
+        return False
+    minute, hour, dom, month, dow = parsed
+    if minute is not None and dt.minute not in minute:
+        return False
+    if hour is not None and dt.hour not in hour:
+        return False
+    if month is not None and dt.month not in month:
+        return False
+    dom_match = dom is None or dt.day in dom
+    # Cron Sunday is 0; Python Monday is 0 — convert.
+    dow_match = dow is None or (dt.weekday() + 1) % 7 in dow
+    if dom is not None and dow is not None:
+        if not (dom_match or dow_match):
+            return False
+    elif not (dom_match and dow_match):
+        return False
+    return True
+
+
+def _validate_schedule(kind: str, value: str) -> str | None:
+    """None when the (kind, value) pair is usable, else the plain
+    error the user sees."""
+    if kind == "daily":
+        if _parse_daily(value) is None:
+            return "daily needs a time like 09:00"
+    elif kind == "weekly":
+        if _parse_weekly(value) is None:
+            return "weekly needs a day and a time like Mon 09:00"
+    elif kind == "cron":
+        if _cron_parse(value) is None:
+            return ("cron needs 5 fields like '0 9 * * 1-5' "
+                    "(minute hour day month weekday)")
+    elif kind == "interval":
+        try:
+            minutes = int(value)
+            if minutes < 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            return "interval needs whole minutes (1 or more)"
+    elif kind == "once":
+        if _parse_once(value) is None:
+            return "once needs a date and time"
+    else:
+        return ("schedule_kind must be 'daily', 'weekly', 'cron', "
+                "'interval' or 'once'")
+    return None
+
+
+def _col(row, name: str, default=None):
+    """One column, tolerating a database that has not run the v12
+    migration yet (a row read before _init adds the column)."""
+    try:
+        keys = row.keys()
+    except AttributeError:
+        return default
+    if name not in keys:
+        return default
+    value = row[name]
+    return default if value is None else value
+
+
 def _public(row) -> dict:
     return {
         "id": row["id"],
@@ -56,6 +276,7 @@ def _public(row) -> dict:
         "instruction": row["instruction"],
         "schedule_kind": row["schedule_kind"],
         "schedule_value": row["schedule_value"],
+        "task_type": _col(row, "task_type", "task"),
         "enabled": bool(row["enabled"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -66,37 +287,30 @@ def _public(row) -> dict:
 
 
 def create_task(db: Database, *, name: str, instruction: str,
-                schedule_kind: str, schedule_value: str) -> dict:
+                schedule_kind: str, schedule_value: str,
+                task_type: str = "task") -> dict:
     """Create a scheduled task. Creating it IS the one-time approval:
-    the caller (UI form, chat) showed the user the full definition
-    first. The task is stored approved-standing from here on."""
+    the caller (UI form, chat, natural-language reminder) showed the
+    user the full definition first. The task is stored
+    approved-standing from here on."""
     name = (name or "").strip()
     instruction = (instruction or "").strip()
     if not name:
         return {"ok": False, "error": "a task needs a name"}
     if not instruction:
         return {"ok": False, "error": "a task needs an instruction"}
-    if schedule_kind == "daily":
-        if _parse_daily(schedule_value) is None:
-            return {"ok": False,
-                    "error": "daily needs a time like 09:00"}
-    elif schedule_kind == "interval":
-        try:
-            minutes = int(schedule_value)
-            if minutes < 1:
-                raise ValueError
-        except (TypeError, ValueError):
-            return {"ok": False,
-                    "error": "interval needs whole minutes (1 or more)"}
-    else:
-        return {"ok": False,
-                "error": "schedule_kind must be 'daily' or 'interval'"}
+    error = _validate_schedule(schedule_kind, str(schedule_value))
+    if error:
+        return {"ok": False, "error": error}
+    if task_type not in TASK_TYPES:
+        return {"ok": False, "error": "task_type must be 'task' or 'digest'"}
     now = _iso(_now())
     db.execute(
         "INSERT INTO scheduled_tasks (name, instruction, schedule_kind, "
-        "schedule_value, enabled, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, 1, ?, ?)",
-        (name, instruction, schedule_kind, str(schedule_value), now, now))
+        "schedule_value, task_type, enabled, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+        (name, instruction, schedule_kind, str(schedule_value),
+         task_type, now, now))
     row = db.query_one(
         "SELECT * FROM scheduled_tasks ORDER BY id DESC LIMIT 1")
     audit.log_event(db, actor="user", kind="schedule", action="create",
@@ -104,6 +318,32 @@ def create_task(db: Database, *, name: str, instruction: str,
                     detail=f"{schedule_kind} {schedule_value}",
                     status="ok")
     return {"ok": True, "task": _public(row)}
+
+
+def create_digest_task(db: Database, *, time: str = "08:00",
+                       days: str = "weekdays") -> dict:
+    """The morning briefing (v2 item 7.4): one digest task, created
+    once. ``days`` is "weekdays" (Mon-Fri) or "daily". A second call
+    returns the existing digest instead of making a duplicate."""
+    at = _parse_daily(time)
+    if at is None:
+        return {"ok": False, "error": "the briefing needs a time like 08:00"}
+    if days not in ("daily", "weekdays"):
+        return {"ok": False, "error": "days must be 'weekdays' or 'daily'"}
+    existing = db.query_one(
+        "SELECT * FROM scheduled_tasks WHERE task_type = 'digest' "
+        "ORDER BY id ASC LIMIT 1")
+    if existing is not None:
+        return {"ok": True, "task": _public(existing), "created": False}
+    if days == "daily":
+        kind, value = "daily", f"{at.hour:02d}:{at.minute:02d}"
+    else:
+        kind, value = "cron", f"{at.minute} {at.hour} * * 1-5"
+    result = create_task(
+        db, name=DIGEST_NAME, instruction=DIGEST_INSTRUCTION,
+        schedule_kind=kind, schedule_value=value, task_type="digest")
+    result["created"] = result.get("ok", False)
+    return result
 
 
 def list_tasks(db: Database) -> list[dict]:
@@ -119,7 +359,7 @@ def get_task(db: Database, task_id: int) -> dict | None:
 
 def update_task(db: Database, task_id: int, *, name=None, instruction=None,
                 schedule_kind=None, schedule_value=None,
-                enabled=None) -> dict:
+                enabled=None, task_type=None) -> dict:
     row = db.query_one("SELECT * FROM scheduled_tasks WHERE id = ?",
                        (task_id,))
     if row is None:
@@ -138,19 +378,17 @@ def update_task(db: Database, task_id: int, *, name=None, instruction=None,
     kind = schedule_kind if schedule_kind is not None else row["schedule_kind"]
     value = (schedule_value if schedule_value is not None
              else row["schedule_value"])
-    if kind == "daily" and _parse_daily(value) is None:
-        return {"ok": False, "error": "daily needs a time like 09:00"}
-    if kind == "interval":
-        try:
-            if int(value) < 1:
-                raise ValueError
-        except (TypeError, ValueError):
-            return {"ok": False,
-                    "error": "interval needs whole minutes (1 or more)"}
+    error = _validate_schedule(kind, str(value))
+    if error:
+        return {"ok": False, "error": error}
     if schedule_kind is not None:
         updates["schedule_kind"] = schedule_kind
     if schedule_value is not None:
         updates["schedule_value"] = str(schedule_value)
+    if task_type is not None:
+        if task_type not in TASK_TYPES:
+            return {"ok": False, "error": "task_type must be 'task' or 'digest'"}
+        updates["task_type"] = task_type
     if enabled is not None:
         updates["enabled"] = 1 if enabled else 0
     if updates:
@@ -179,23 +417,52 @@ def is_due(row, now: datetime | None = None) -> bool:
     if not row["enabled"]:
         return False
     now = now or _now()
+    if now.tzinfo is None:
+        now = now.astimezone()
     last = None
     if row["last_run_at"]:
         try:
             last = datetime.fromisoformat(row["last_run_at"])
+            if last.tzinfo is None:
+                last = last.astimezone()
         except ValueError:
             last = None
-    if row["schedule_kind"] == "daily":
+    kind = row["schedule_kind"]
+    if kind == "daily":
         at = _parse_daily(row["schedule_value"])
         if at is None:
             return False
-        due_today = datetime.combine(now.date(), at, tzinfo=timezone.utc)
+        due_today = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
         if now < due_today:
             return False
         if last is not None and last.date() >= now.date():
             return False
         return True
-    if row["schedule_kind"] == "interval":
+    if kind == "weekly":
+        parsed = _parse_weekly(row["schedule_value"])
+        if parsed is None:
+            return False
+        weekday, at = parsed
+        if now.weekday() != weekday:
+            return False
+        due_today = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
+        if now < due_today:
+            return False
+        if last is not None and last.date() >= now.date():
+            return False
+        return True
+    if kind == "cron":
+        if not _cron_matches(row["schedule_value"], now):
+            return False
+        # Once per matching minute — the loop polls every minute, and
+        # a run takes most of it, so this also stops a second sweep
+        # in the same minute from firing the same job twice.
+        if last is not None:
+            minute_start = now.replace(second=0, microsecond=0)
+            if last >= minute_start:
+                return False
+        return True
+    if kind == "interval":
         try:
             minutes = int(row["schedule_value"])
         except (TypeError, ValueError):
@@ -203,6 +470,14 @@ def is_due(row, now: datetime | None = None) -> bool:
         if last is None:
             return True
         return now - last >= timedelta(minutes=minutes)
+    if kind == "once":
+        at = _parse_once(row["schedule_value"])
+        if at is None:
+            return False
+        if now < at:
+            return False
+        # One time only: it has never run.
+        return last is None
     return False
 
 
@@ -211,16 +486,128 @@ def due_tasks(db: Database, now: datetime | None = None) -> list[dict]:
     return [_public(r) for r in rows if is_due(r, now)]
 
 
+# --- drafts: scheduled output waits for the user's eyes (7.10) ---------
+
+def _public_draft(row) -> dict:
+    try:
+        actions = json.loads(row["actions_json"] or "[]")
+    except (TypeError, ValueError):
+        actions = []
+    try:
+        held = json.loads(row["held_json"] or "[]")
+    except (TypeError, ValueError):
+        held = []
+    return {
+        "id": row["id"],
+        "task_id": row["task_id"],
+        "title": row["title"],
+        "content": row["content"],
+        "actions": actions,
+        "held_actions": held,
+        "status": row["status"],
+        "run_at": row["run_at"],
+        "reviewed_at": row["reviewed_at"],
+        "created_at": row["created_at"],
+    }
+
+
+def save_draft(db: Database, *, task_id: int, title: str, content: str,
+               actions: list | None = None,
+               held: list | None = None) -> dict:
+    """Save a scheduled run's output as a pending draft. Nothing in
+    a draft has been published or sent — the held actions are the
+    things the run wanted to publish and did not."""
+    now = _iso(_now())
+    db.execute(
+        "INSERT INTO scheduled_drafts (task_id, title, content, "
+        "actions_json, held_json, status, run_at, created_at) "
+        "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+        (task_id, title, content,
+         json.dumps(actions or [], default=str),
+         json.dumps(held or [], default=str), now, now))
+    row = db.query_one(
+        "SELECT * FROM scheduled_drafts ORDER BY id DESC LIMIT 1")
+    audit.log_event(db, actor="schedule", kind="schedule",
+                    action="draft", target=title,
+                    detail=f"task={task_id}, held={len(held or [])}",
+                    status="ok")
+    return _public_draft(row)
+
+
+def list_drafts(db: Database, status: str | None = None,
+                task_id: int | None = None) -> list[dict]:
+    sql = "SELECT * FROM scheduled_drafts"
+    clauses, params = [], []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if task_id is not None:
+        clauses.append("task_id = ?")
+        params.append(task_id)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    rows = db.query(sql + " ORDER BY id DESC", tuple(params))
+    return [_public_draft(r) for r in rows]
+
+
+def get_draft(db: Database, draft_id: int) -> dict | None:
+    row = db.query_one("SELECT * FROM scheduled_drafts WHERE id = ?",
+                       (draft_id,))
+    return _public_draft(row) if row else None
+
+
+def _decide_draft(db: Database, draft_id: int, status: str) -> dict:
+    row = db.query_one("SELECT * FROM scheduled_drafts WHERE id = ?",
+                       (draft_id,))
+    if row is None:
+        return {"ok": False, "error": f"draft {draft_id} not found"}
+    if row["status"] != "pending":
+        return {"ok": False,
+                "error": f"draft is already {row['status']}"}
+    db.execute(
+        "UPDATE scheduled_drafts SET status = ?, reviewed_at = ? "
+        "WHERE id = ?",
+        (status, _iso(_now()), draft_id))
+    audit.log_event(db, actor="user", kind="schedule", action=status,
+                    target=row["title"], detail=f"draft={draft_id}",
+                    status="ok")
+    return {"ok": True, "draft": get_draft(db, draft_id)}
+
+
+def review_draft(db: Database, draft_id: int) -> dict:
+    """The user read the draft — it is no longer waiting."""
+    return _decide_draft(db, draft_id, "reviewed")
+
+
+def dismiss_draft(db: Database, draft_id: int) -> dict:
+    """The user threw the draft away — its held actions die with it.
+    Nothing held ever runs later on its own."""
+    return _decide_draft(db, draft_id, "dismissed")
+
+
 async def run_task(db: Database, settings, adapter, task: dict,
                    skill_registry=None, actor: str = "schedule") -> dict:
     """Run one scheduled task, silently: the standing approval means
     zero prompts. The instruction is the user's own words; the agent
-    loop runs with a schedule gate, so mutating tools execute without
-    approval cards. Returns the agent result."""
+    loop runs with a schedule gate, so local tools execute without
+    approval cards — but anything that would publish or send
+    (browser_click / browser_fill) is HELD by the gate instead of
+    running, and the run's reply is saved as a reviewable draft
+    (7.10). Returns the agent result, plus draft_id when a draft
+    was saved and held_actions when anything was held."""
     task_id = task["id"]
     try:
+        # A scheduled task's instruction is the user's own words, not
+        # a chat message to route by keyword: routing would land a
+        # generic instruction ("write hello.txt" matches casual-chat's
+        # "hello") on casual-chat, which declares no tools, and the
+        # G32 skill allowlist would then refuse every tool call. So a
+        # scheduled run uses general-assistant explicitly — its
+        # user-facing tools are exactly the standing-approval set.
+        # Publish attempts are still HELD by the gate (7.10).
         result = await agent.run_chat_async(
             db, settings, adapter, task["instruction"],
+            skill_name="general-assistant",
             skill_registry=skill_registry, actor=actor,
             gate=Gate.schedule(task_id),
         )
@@ -240,6 +627,24 @@ async def run_task(db: Database, settings, adapter, task: dict,
     # toast, OS-eligible when Dot is backgrounded. A FAILED run
     # notifies nothing: never an error in a toast.
     if status == "ok":
+        held = []
+        done = []
+        for action in result.get("actions") or []:
+            action_result = action.get("result") or {}
+            if isinstance(action_result, dict) and action_result.get(
+                    "held_for_review"):
+                held.append({
+                    "tool": action.get("tool"),
+                    "what": action_result["held_for_review"].get("what", ""),
+                })
+            else:
+                done.append({"tool": action.get("tool"),
+                             "ok": bool(action_result.get("ok"))})
+        draft = save_draft(
+            db, task_id=task_id, title=task["name"],
+            content=result.get("reply") or "", actions=done, held=held)
+        result["draft_id"] = draft["id"]
+        result["held_actions"] = held
         try:
             from .notifications import notify
 

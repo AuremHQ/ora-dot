@@ -379,21 +379,26 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_18_has_vault_logins_and_notifications(tmp_path):
-    # v18 (lane H, Dot v2, renumbered at rebase time because lanes
-    # A–F, I and L merged first and kept v12–v17): notifications +
-    # model_downloads on top of v11 (Vault pane, Lane A, PR #22):
-    # saved logins, ciphertext only. The v11 assertions below
-    # (table + columns + index) are unchanged, and the v17 (lane G:
-    # connector_tokens / local_webhooks) assertions in main's version
-    # of this test are superseded by the v18 highest-version check.
-    # Renumbered from the branch's v7 — P0 took v8, #17 took v9,
-    # #18 took v10. The vault table lives in _migrate_v11, the
-    # notification/download tables in _migrate_v18, not _SCHEMA.
+def test_schema_version_19_has_vault_logins_notifications_and_drafts(tmp_path):
+    # v19 (lane J, Dot v2, renumbered at rebase time because lanes
+    # A–C, I, F, G, H, L and N merged first and kept v12–v18):
+    # scheduled_drafts + scheduled_tasks.task_type on top of v18
+    # (lane H: notifications + model_downloads) on top of v11
+    # (Vault pane, Lane A, PR #22): saved logins, ciphertext
+    # only. The v11 assertions below (table + columns + index)
+    # are unchanged, and the v18 highest-version check is
+    # superseded by the v19 one. Renumbered from the branch's
+    # v7 — P0 took v8, #17 took v9, #18 took v10. The vault
+    # table lives in _migrate_v11, the notification/download
+    # tables in _migrate_v18, the drafts table in _migrate_v19,
+    # not _SCHEMA.
     db, settings = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 18
+    )["version"] == 19
+    dcols = [r["name"] for r in db.query("PRAGMA table_info(scheduled_drafts)")]
+    for col in ("task_id", "title", "content", "status"):
+        assert col in dcols
     vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
     for col in ("site", "username", "password_enc",
                 "created_at", "updated_at"):

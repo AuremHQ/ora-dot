@@ -475,8 +475,8 @@ TOOL_SCHEMAS = [
                 "properties": {
                     "name": {"type": "string", "description": "A short name for the task."},
                     "instruction": {"type": "string", "description": "What Dot should do, in the user's own words."},
-                    "schedule_kind": {"type": "string", "description": "'daily' or 'interval'."},
-                    "schedule_value": {"type": "string", "description": "For daily: a time like '09:00'. For interval: whole minutes, e.g. '60'."},
+                    "schedule_kind": {"type": "string", "description": "'daily' (09:00), 'weekly' (Mon 09:00), 'cron' (5 fields, e.g. '0 9 * * 1-5'), 'interval' (minutes) or 'once' (ISO date-time)."},
+                    "schedule_value": {"type": "string", "description": "For daily: a time like '09:00'. For weekly: a day and a time like 'Mon 09:00'. For cron: 5 fields like '0 9 * * 1-5'. For interval: whole minutes, e.g. '60'. For once: an ISO date-time like '2026-11-27T09:00:00'."},
                 },
                 "required": ["name", "instruction", "schedule_kind", "schedule_value"],
             },
@@ -1045,6 +1045,17 @@ def _audit_detail(result: dict) -> str:
     return f"ok={bool(result.get('ok'))}; result_chars={len(str(payload))}"
 
 
+# Tools a scheduled run NEVER executes (v2 item 7.10): they act on a
+# live web page, so they are the only tool path that can post, send
+# or publish something to the outside world from a run nobody is
+# watching. In a scheduled run they are HELD — the run records what
+# it would have done, and the output waits as a reviewable draft.
+# Local work (write_file, save_note, shell, gui_*) still runs on a
+# schedule under the standing approval; a GUI click can press Send
+# in a desktop app, so if Teji wants those held too, add them here.
+SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill"}
+
+
 def run_tool(db: Database, settings: Settings, name: str, args: dict,
              actor: str = "ora-dot", gate=None,
              skill: str | None = None) -> dict:
@@ -1110,7 +1121,29 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                 "error": f"tool '{name}' is not allowed for "
                          f"skill '{skill}'",
                 "skill": skill, "tool": name}
-    if handler is None and not is_mcp:
+    # v2 item 7.10 (lane J): a scheduled run never publishes or sends.
+    # The held check runs FIRST — before the skill allowlist (G32) —
+    # because a held action never executes at all: the run records
+    # what it would have done so the draft can show it, whatever
+    # skill routed the run. Without this, a publish attempt under a
+    # narrow skill would come back as an allowlist refusal and the
+    # draft would hold nothing to review. The typed value is never
+    # stored: a credential fill must not leak its value into the
+    # draft or the audit log.
+    if (gate is not None and gate.origin == "schedule"
+            and name in SCHEDULE_HELD_TOOLS):
+        what, _why, _files, _kind = gates.describe_tool_call(
+            name, args or {})
+        safe_args = {k: v for k, v in (args or {}).items()
+                     if k != "value"}
+        result = {"ok": False,
+                  "error": "held for review — a scheduled run "
+                           "never publishes or sends on its own; "
+                           "this action waits in the run's draft",
+                  "held_for_review": {
+                      "tool": name, "args": safe_args, "what": what}}
+        target = str(args.get("selector", "") or args.get("url", ""))[:200]
+    elif handler is None and not is_mcp:
         result = {"ok": False, "error": f"unknown tool: {name}"}
         target = ""
     elif allowlist_refusal is not None:
@@ -1284,6 +1317,8 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                 result = _mark_untrusted(_run_key(gate), name, args or {},
                                          result)
     status = "ok" if result.get("ok") else "failed"
+    if result.get("held_for_review"):
+        status = "held"
     if result.get("approval_id") and "needs approval" in str(result.get("error", "")):
         status = "pending"
     if result.get("refused_by"):

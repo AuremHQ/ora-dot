@@ -23,7 +23,8 @@ from .api import (
     health_router, hello_router, integrity_router, local_router, mcp_router, media_router,
     memory_router, notes_router, notifications_router, pairing_router, permissions_router,
     plugins_router, profile_router, projects_router, prompts_router,
-    recall_router, setup_router, settings_router, skills_router,
+    recall_router, scheduler_router, setup_router, settings_router,
+    skills_router,
     tasks_router, tools_router, vault_router, voice_router,
 )
 from .api.desktop import desktop_router
@@ -68,6 +69,18 @@ def create_app() -> FastAPI:
         if settings.scheduler_enabled:
             task = scheduler.start_scheduler_loop(
                 app, poll_seconds=settings.scheduler_poll_seconds)
+            # v2 item 7.3: on Windows, register the real Scheduled
+            # Tasks so due tasks fire with the app closed or the PC
+            # asleep. Best-effort only — a failure here must never
+            # stop the app starting, and on non-Windows it is a
+            # no-op. The user can also sync on demand from the
+            # Scheduled Tasks pane.
+            try:
+                from . import windows_scheduler
+                if windows_scheduler.is_windows():
+                    windows_scheduler.sync_windows_tasks(db)
+            except Exception:
+                pass
         # Lane A (G25): warm the real Qwen tokenizer in the
         # background so the first turn does not pay the ~0.5 s
         # parse of the 11 MB tokenizer.json. Never blocks startup
@@ -115,6 +128,7 @@ def create_app() -> FastAPI:
     app.include_router(autopilot_router)
     app.include_router(approvals_router)
     app.include_router(tasks_router)
+    app.include_router(scheduler_router)
     app.include_router(extension_router)
     app.include_router(browser_agent_router)
     app.include_router(media_router)

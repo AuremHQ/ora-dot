@@ -787,6 +787,8 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   margin-top: 2px;
   word-break: break-all;
 }
+/* Scheduled-run drafts (v2 item 7.10): the run's reply, kept readable. */
+.draft-content { white-space: pre-wrap; font-size: 14px; line-height: 1.55; margin: 8px 0 0; }
 /* Pill switches (preview) — scheduled tasks: green track when on;
  * skills: blue track when on. The native checkbox is visually
  * hidden but stays focusable; the track carries the focus ring. */
