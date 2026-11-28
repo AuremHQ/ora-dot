@@ -47,6 +47,14 @@ Dot v2 adds: ``shell`` (gated), ``delete_file`` (gated, 2x confirm),
 six GUI tools (gated, computer use), and ``schedule_task`` (creates a
 scheduled task — creating it IS the one-time approval).
 
+Lane G adds: ``gmail_search`` / ``gmail_read`` (reads — run at once
+inside a user request), ``gmail_draft`` / ``gmail_send`` (gated
+changes — a send NEVER runs without the user's explicit approval for
+that exact send), and the ``mcp__<server>__<tool>`` family: tools
+from enabled MCP servers, dispatched to mcp_servers.py. MCP tools
+are opaque, so one is mutating unless the server entry lists it in
+``read_only_tools``.
+
 Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
 ``untrusted.py`` and ``permissions.py``:
 - Untrusted content (file text, web pages, document excerpts) is
@@ -67,8 +75,8 @@ Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
 import subprocess
 from pathlib import Path
 
-from . import (audit, browser, documents, gates, gui, media, memory,
-               notes, permissions, scheduler, untrusted)
+from . import (audit, browser, documents, gates, gmail, gui, mcp_servers,
+               media, memory, notes, permissions, scheduler, untrusted)
 from .config import Settings
 from .database import Database
 
@@ -474,6 +482,67 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_search",
+            "description": "Search the user's Gmail (read-only). Needs Gmail connected in the Connectors pane first — if it is not, the tool says so plainly instead of inventing mail.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Gmail search, e.g. 'from:alex subject:invoice' or 'newer_than:7d'."},
+                    "max_results": {"type": "integer", "description": "How many messages to return (default 10, max 25)."},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_read",
+            "description": "Read one Gmail message by id (read-only) and return its subject, sender, date and plain-text body.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "string", "description": "The Gmail message id from gmail_search."},
+                },
+                "required": ["message_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_draft",
+            "description": "Save a Gmail draft. A change — the user approves the exact draft on a card before it is saved.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Recipient email address."},
+                    "subject": {"type": "string", "description": "Email subject."},
+                    "body": {"type": "string", "description": "Plain-text body."},
+                },
+                "required": ["to", "subject", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_send",
+            "description": "Send an email from the user's Gmail. SENSITIVE: the user approves this exact send (to + subject) on a card before anything goes out. Never send without that approval.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Recipient email address."},
+                    "subject": {"type": "string", "description": "Email subject."},
+                    "body": {"type": "string", "description": "Plain-text body."},
+                },
+                "required": ["to", "subject", "body"],
+            },
+        },
+    },
 ]
 
 
@@ -817,6 +886,42 @@ def _media_audio_trim(db: Database, settings: Settings, args: dict) -> dict:
         fade_out_seconds=args.get("fade_out_seconds") or 0)
 
 
+# --- Lane G: Gmail -----------------------------------------------------------
+# Reads run at once inside a user request; draft/send are gated
+# changes (gates.MUTATING_TOOLS). Bodies are capped at _OUTPUT_CAP
+# so one long email cannot flood the model's context.
+
+def _gmail_search(db: Database, settings: Settings, args: dict) -> dict:
+    return gmail.get_service(settings, db).search(
+        str(args.get("query", "")),
+        max_results=args.get("max_results") or 10)
+
+
+def _gmail_read(db: Database, settings: Settings, args: dict) -> dict:
+    result = gmail.get_service(settings, db).get_message(
+        str(args.get("message_id", "")))
+    if result.get("ok") and isinstance(result.get("message"), dict):
+        body = result["message"].get("body_text", "")
+        if len(body) > _OUTPUT_CAP:
+            result["message"] = dict(result["message"])
+            result["message"]["body_text"] = (
+                body[:_OUTPUT_CAP]
+                + f"\n...[truncated, {len(body)} chars total]")
+    return result
+
+
+def _gmail_draft(db: Database, settings: Settings, args: dict) -> dict:
+    return gmail.get_service(settings, db).create_draft(
+        str(args.get("to", "")), str(args.get("subject", "")),
+        str(args.get("body", "")))
+
+
+def _gmail_send(db: Database, settings: Settings, args: dict) -> dict:
+    return gmail.get_service(settings, db).send(
+        str(args.get("to", "")), str(args.get("subject", "")),
+        str(args.get("body", "")))
+
+
 _HANDLERS = {
     "read_file": _read_file,
     "write_file": _write_file,
@@ -845,6 +950,10 @@ _HANDLERS = {
     "media_image_resize": _media_image_resize,
     "media_video_trim": _media_video_trim,
     "media_audio_trim": _media_audio_trim,
+    "gmail_search": _gmail_search,
+    "gmail_read": _gmail_read,
+    "gmail_draft": _gmail_draft,
+    "gmail_send": _gmail_send,
 }
 
 
@@ -976,6 +1085,9 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     """
     timer = audit.Timer()
     handler = _HANDLERS.get(name)
+    # Lane G: MCP tools (mcp__<server>__<tool>) have no static
+    # handler — they dispatch to mcp_servers.call_tool.
+    is_mcp = name.startswith("mcp__")
     # G32: skill allowlist, enforced in code at dispatch. An
     # already-approved call is exempt — the user approved that exact
     # call, so re-checking its skill would only block what the user
@@ -998,7 +1110,7 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                 "error": f"tool '{name}' is not allowed for "
                          f"skill '{skill}'",
                 "skill": skill, "tool": name}
-    if handler is None:
+    if handler is None and not is_mcp:
         result = {"ok": False, "error": f"unknown tool: {name}"}
         target = ""
     elif allowlist_refusal is not None:
@@ -1028,7 +1140,10 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
             result = {"ok": False,
                       "error": "this file is never readable or writable "
                                "through tools"}
-        elif (gate is not None and name in gates.MUTATING_TOOLS
+        elif (gate is not None
+              and (name in gates.MUTATING_TOOLS
+                   or (is_mcp and mcp_servers.is_mutating_tool(
+                       settings, name)))
               and gate.origin in ("chat", "extension")):
             # Trust & honesty (v2 13.8, 5.9, 13.4) — refusals first:
             # a denied tool / denied site never runs and never opens
@@ -1151,13 +1266,19 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
             refusal = permissions.check(
                 db, name, site=_site_for_tool(settings, name, args or {}),
                 origin=origin)
-            if refusal is None and name in gates.MUTATING_TOOLS:
+            if refusal is None and (name in gates.MUTATING_TOOLS
+                    or (name.startswith("mcp__")
+                        and mcp_servers.is_mutating_tool(settings, name))):
                 refusal = untrusted.check(_run_key(gate), name, args or {})
             if refusal is not None:
                 result = refusal
             else:
                 try:
-                    result = handler(db, settings, args or {})
+                    if handler is not None:
+                        result = handler(db, settings, args or {})
+                    else:
+                        result = mcp_servers.call_tool(
+                            settings, name, args or {})
                 except Exception as e:  # noqa: BLE001 — tool errors are data, not crashes
                     result = {"ok": False, "error": str(e)}
                 result = _mark_untrusted(_run_key(gate), name, args or {},

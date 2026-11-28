@@ -576,7 +576,7 @@ def test_v14_migration_upgrades_a_v13_database(tmp_path):
     assert "title" in fts_cols
     versions = {r[0] for r in conn.execute(
         "SELECT version FROM schema_migrations")}
-    assert versions == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert versions == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn.close()
     # The pre-existing message was backfilled into FTS.
     db2 = Database(path)

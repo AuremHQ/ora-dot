@@ -461,6 +461,77 @@ export interface VaultLogin {
   created_at: string;
 }
 
+// Lane G — MCP servers, connectors (Gmail first), local API. Tokens
+// never appear in any of these shapes: the server returns account +
+// status only, and OAuth tokens stay encrypted on disk.
+export interface MCPServer {
+  name: string;
+  transport: string;
+  command: string[];
+  url: string;
+  env_names: string[];
+  read_only_tools: string[];
+  enabled: boolean;
+  added_at: string;
+}
+
+export interface MCPTool {
+  name: string;
+  dot_name: string;
+  description: string;
+  mutating: boolean;
+}
+
+export interface ConnectorEntry {
+  name: string;
+  label: string;
+  capabilities: string[];
+  configured: boolean;
+  connected: boolean;
+  account: string | null;
+  status: string;
+  setup_steps: string[];
+}
+
+export interface GmailMessage {
+  id: string;
+  subject: string;
+  from: string;
+  to?: string;
+  date: string;
+  snippet: string;
+  body_text?: string;
+}
+
+export interface GmailStatus {
+  connector: string;
+  configured: boolean;
+  connected: boolean;
+  account: string | null;
+  scopes: string[];
+  token_expires_at: number | null;
+  setup_steps: string[];
+}
+
+export interface LocalWebhook {
+  id: number;
+  url: string;
+  event: string;
+  created_at: string;
+  last_status: string | null;
+  last_delivered_at: string | null;
+}
+
+export interface LocalStatus {
+  app: string;
+  version: string;
+  model: string;
+  endpoints: Record<string, string>;
+  connectors: { name: string; status: string }[];
+  mcp_servers: { name: string; enabled: boolean }[];
+  webhooks: number;
+}
+
 // Windows Hello status (GET /api/hello/status): whether this PC can
 // show a Hello prompt, which protections are switched on, and
 // whether the vault is locked right now.
@@ -1906,5 +1977,104 @@ export const api = {
         { method: "DELETE" },
       ),
     pins: () => req<{ pins: ModelPin[] }>("/api/models/pins"),
+  },
+  // Lane G — MCP servers (14.1): add needs approved=true (the add
+  // card shows the server first); remove needs two confirmations.
+  mcp: {
+    list: () => req<{ servers: MCPServer[] }>("/api/mcp/servers"),
+    add: (body: {
+      name: string;
+      transport: string;
+      command?: string[];
+      url?: string;
+      env_names?: string[];
+      read_only_tools?: string[];
+      approved: boolean;
+    }) =>
+      req<{ ok: boolean; server?: MCPServer; error?: string }>(
+        "/api/mcp/servers",
+        { method: "POST", body: JSON.stringify(body) },
+      ),
+    enable: (name: string) =>
+      req<{ ok: boolean; server?: MCPServer; error?: string }>(
+        `/api/mcp/servers/${encodeURIComponent(name)}/enable`,
+        { method: "POST" },
+      ),
+    disable: (name: string) =>
+      req<{ ok: boolean; server?: MCPServer; error?: string }>(
+        `/api/mcp/servers/${encodeURIComponent(name)}/disable`,
+        { method: "POST" },
+      ),
+    remove: (name: string, confirm: boolean, confirm_again: boolean) =>
+      req<{ ok: boolean; removed?: string; error?: string }>(
+        `/api/mcp/servers/${encodeURIComponent(name)}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again }),
+        },
+      ),
+    tools: (name: string) =>
+      req<{ ok: boolean; server?: string; tools?: MCPTool[]; error?: string }>(
+        `/api/mcp/servers/${encodeURIComponent(name)}/tools`,
+      ),
+    callTool: (name: string, tool: string, args: Record<string, unknown>) =>
+      req<{ ok: boolean; text?: string; error?: string }>(
+        `/api/mcp/servers/${encodeURIComponent(name)}/tools/${encodeURIComponent(tool)}/call`,
+        { method: "POST", body: JSON.stringify({ arguments: args }) },
+      ),
+  },
+  // Lane G — Connectors (8.1 Gmail first). Connect opens Google's own
+  // sign-in page — Dot never asks for a Google password. A draft or
+  // send NEVER executes at once: it opens an approval card, and the
+  // response carries needs_approval + approval_id.
+  connectors: {
+    list: () => req<{ connectors: ConnectorEntry[] }>("/api/connectors"),
+    gmailStatus: () => req<GmailStatus>("/api/connectors/gmail/status"),
+    gmailConnect: () =>
+      req<{ ok: boolean; auth_url?: string; error?: string; setup_steps?: string[] }>(
+        "/api/connectors/gmail/connect",
+      ),
+    gmailDisconnect: (confirm: boolean, confirm_again: boolean) =>
+      req<{ ok: boolean; error?: string }>("/api/connectors/gmail/disconnect", {
+        method: "POST",
+        body: JSON.stringify({ confirm, confirm_again }),
+      }),
+    gmailSearch: (q: string, max_results = 10) =>
+      req<{ ok: boolean; messages?: GmailMessage[]; error?: string }>(
+        `/api/connectors/gmail/search?q=${encodeURIComponent(q)}&max_results=${max_results}`,
+      ),
+    gmailRead: (id: string) =>
+      req<{ ok: boolean; message?: GmailMessage; error?: string }>(
+        `/api/connectors/gmail/messages/${encodeURIComponent(id)}`,
+      ),
+    gmailDraft: (to: string, subject: string, body: string) =>
+      req<{ ok: boolean; needs_approval?: boolean; approval_id?: number; error?: string }>(
+        "/api/connectors/gmail/drafts",
+        { method: "POST", body: JSON.stringify({ to, subject, body }) },
+      ),
+    gmailSend: (to: string, subject: string, body: string) =>
+      req<{ ok: boolean; needs_approval?: boolean; approval_id?: number; error?: string }>(
+        "/api/connectors/gmail/send",
+        { method: "POST", body: JSON.stringify({ to, subject, body }) },
+      ),
+  },
+  // Lane G — Local API (8.12): other apps on this PC, same desktop
+  // token as the rest. Webhooks are loopback-only, by design.
+  local: {
+    status: () => req<LocalStatus>("/api/local/status"),
+    webhooks: () => req<{ webhooks: LocalWebhook[] }>("/api/local/webhooks"),
+    addWebhook: (url: string) =>
+      req<{ ok: boolean; webhook?: LocalWebhook; error?: string }>(
+        "/api/local/webhooks",
+        { method: "POST", body: JSON.stringify({ url }) },
+      ),
+    removeWebhook: (id: number, confirm: boolean, confirm_again: boolean) =>
+      req<{ ok: boolean; removed?: number; error?: string }>(
+        `/api/local/webhooks/${id}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again }),
+        },
+      ),
   },
 };

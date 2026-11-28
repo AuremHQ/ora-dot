@@ -27,9 +27,9 @@ export type SectionId =
   | "activity"
   | "studio"
   | "skills"
+  | "connectors"
   | "profile"
   | "permissions";
-
 export type SectionStatus = "live" | "approved" | "planned" | "target";
 
 export type SectionGroup = "CORE" | "WORK" | "STUDIO" | "SYSTEM";
@@ -85,6 +85,12 @@ export const SECTIONS: Section[] = [
   // SYSTEM
   { id: "memory", label: "Memory", status: "live", group: "SYSTEM" },
   { id: "vault", label: "Vault", status: "live", group: "SYSTEM" },
+  {
+    id: "connectors",
+    label: "Connectors",
+    status: "live",
+    group: "SYSTEM",
+  },
   { id: "devices", label: "Devices", status: "live", group: "SYSTEM" },
   {
     id: "permissions",
