@@ -56,6 +56,12 @@
   AND a Windows Hello check passed for that request; turning the
   opt-in off deletes every snapshot.
 
+- connector_tokens (v17): OAuth tokens for connectors (Gmail first).
+  access_token_enc / refresh_token_enc hold Fernet ciphertext —
+  the key lives in <data_dir>/vault.key, never in the DB. No token
+  ever leaves the server in an API response.
+- local_webhooks (v17): outbound webhook URLs for the local API.
+  Loopback only — enforced when registering AND at delivery time.
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
 
@@ -64,8 +70,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 16
-
+SCHEMA_VERSION = 17
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY
@@ -450,6 +455,40 @@ CREATE TABLE IF NOT EXISTS vault_logins (
 
 CREATE INDEX IF NOT EXISTS idx_vault_site ON vault_logins(site);
 """)
+    @staticmethod
+    def _migrate_v17(conn: sqlite3.Connection) -> None:
+        """Idempotent v17 migration: connector OAuth tokens + local
+        webhooks (lane G, MCP + Gmail + local API).
+
+        connector_tokens: one row per connector (Gmail first).
+        Tokens are Fernet ciphertext (vault key), never plaintext;
+        account_email is the only readable field. local_webhooks:
+        outbound webhook URLs for the local API — loopback only
+        (enforced in local_api.py at register AND delivery time).
+        CREATE TABLE IF NOT EXISTS, so running it twice (or on a
+        fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS connector_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    connector TEXT NOT NULL UNIQUE,
+    account_email TEXT NOT NULL DEFAULT '',
+    access_token_enc TEXT NOT NULL DEFAULT '',
+    refresh_token_enc TEXT NOT NULL DEFAULT '',
+    token_expires_at INTEGER NOT NULL DEFAULT 0,
+    scopes TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_webhooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    event TEXT NOT NULL DEFAULT 'chat_done',
+    created_at TEXT NOT NULL,
+    last_status TEXT,
+    last_delivered_at TEXT
+);
+""")
 
     @staticmethod
     def _migrate_v16(conn: sqlite3.Connection) -> None:
@@ -699,6 +738,8 @@ CREATE INDEX IF NOT EXISTS idx_voice_latency_started
 #   (projects / saved prompts), v14 is Lane C (chat search +
 #   pin/archive/trash + branch, Dot v2 items 1.5/1.8/1.9),
 #   v15 is lane I (voice_latency_turns).
+#   v16 is lane F (vault_totp / vault_notes / recall_snapshots),
+#   v17 is lane G (connector_tokens / local_webhooks).
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 MIGRATIONS = [
@@ -711,6 +752,7 @@ MIGRATIONS = [
     (14, Database._migrate_v14),
     (15, Database._migrate_v15),
     (16, Database._migrate_v16),
+    (17, Database._migrate_v17),
 ]
 
 

@@ -3,14 +3,15 @@ router-registration guard.
 
 Migration tests:
 1. MIGRATIONS is ordered by version, versions are unique, and the
-   highest version equals SCHEMA_VERSION (16 — lane F's v16 on top of
-   lane I's v15, Lane C's v14, lane B's v13, lane A's v12, PR #22's
-   v11, PR #18's v10, PR #17's v9 and P0's v8, never renumbered).
+   highest version equals SCHEMA_VERSION (17 — lane G's v17 on top of
+   lane F's v16, lane I's v15, Lane C's v14, lane B's v13, lane A's
+   v12, PR #22's v11, PR #18's v10, PR #17's v9 and P0's v8, never
+   renumbered).
 2. _init is idempotent: opening the same database twice leaves the
    schema (tables, columns, indexes) and schema_migrations identical.
 3. A v6 database (approvals table WITHOUT the three v8 columns, no
    row in schema_migrations) gets the columns added and versions 8,
-   9, 10, 11, 12, 13, 14, 15 and 16 recorded on open; a v16
+   9, 10, 11, 12, 13, 14, 15, 16 and 17 recorded on open; a v17
    database is left untouched.
    A v8 database (drop_inbox tables + version 9 removed) gets the v9
    migration on open; a v9 database (voice_settings + version 10
@@ -18,17 +19,20 @@ Migration tests:
    (vault_logins + version 11 removed) gets the v11 migration on
    open; a v15 database (vault_totp / vault_notes /
    recall_snapshots + version 16 removed) gets the v16 migration
+   on open; a v16 database (connector_tokens +
+   local_webhooks + version 17 removed) gets the v17 migration
    on open.
 
 Router guard (#16 incident: routers were silently missing from
 create_app(), so endpoints 404'd with no test failing):
-create_app() must register ALL 29 routers — the 22 defined in
+create_app() must register ALL 32 routers — the 25 defined in
 api/__init__.py plus autopilot_router and demo_invoices_router,
 plus profile_router (PR #21), drop_inbox_router (PR #17),
 voice_router (PR #18) and vault_router (PR #22),
 plus projects_router and prompts_router (Dot v2 lane B),
-plus hello_router, recall_router and data_router (lane F). Lane C
-adds no router — its routes live on chat_router (list/search/pin/
+plus hello_router, recall_router and data_router (lane F),
+plus mcp_router, connectors_router and local_router (lane G).
+Lane C adds no router — its routes live on chat_router (list/search/pin/
 trash/branch/import), and each one is listed in EXPECTED_ROUTES
 below.
 Every route path each router owns is asserted present in app.routes,
@@ -117,7 +121,7 @@ def test_migrations_ordered_unique_and_capped_by_schema_version():
     assert versions[-1] == SCHEMA_VERSION, (
         f"highest migration {versions[-1]} != SCHEMA_VERSION "
         f"{SCHEMA_VERSION}")
-    assert SCHEMA_VERSION == 16, "lane F: v16 (vault TOTP/notes + Recall) is the highest version"
+    assert SCHEMA_VERSION == 17, "lane G: v17 (connector_tokens + local_webhooks) is the highest version"
     for version, fn in MIGRATIONS:
         assert callable(fn), f"migration {version} is not callable"
 
@@ -126,15 +130,14 @@ def test_init_idempotent_second_open_changes_nothing(tmp_path):
     path = tmp_path / "test.sqlite3"
     Database(path)
     first = _schema_snapshot(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     assert set(V8_COLUMNS) <= {
         c[0] for c in first[1]["approvals"]}
 
     Database(path)  # second open: must be a no-op
     second = _schema_snapshot(path)
     assert second == first, "second _init changed the schema"
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
-
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
 
 def test_v6_database_gets_v8_migration_on_open(tmp_path):
     path = tmp_path / "v6.sqlite3"
@@ -154,7 +157,7 @@ def test_v6_database_gets_v8_migration_on_open(tmp_path):
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     cols = {
         c[1] for c in sqlite3.connect(str(path)).execute(
             "PRAGMA table_info(approvals)")}
@@ -165,7 +168,7 @@ def test_v6_database_gets_v8_migration_on_open(tmp_path):
     # v12 summary column — and the lane-B projects / saved_prompts
     # tables exist, plus Lane C's v14 flag columns and messages_fts,
     # plus the v15 voice_latency_turns table and the v16 vault_totp /
-    # vault_notes / recall_snapshots tables.
+    # vault_notes / recall_snapshots tables. and the v17 connector_tokens / local_webhooks tables.
     tables = {
         r[0] for r in sqlite3.connect(str(path)).execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -182,20 +185,42 @@ def test_v6_database_gets_v8_migration_on_open(tmp_path):
     assert {"pinned", "archived", "trashed", "parent_id"} <= summary_cols
     assert "messages_fts" in tables
     assert "voice_latency_turns" in tables
+    assert "connector_tokens" in tables
+    assert "local_webhooks" in tables
 
 
-def test_v16_database_skips_migration(tmp_path):
-    # Renamed from test_v15_database_skips_migration: a fresh database
-    # is v16 now, and a second open must still be a no-op.
-    path = tmp_path / "v16.sqlite3"
+def test_v17_database_skips_migration(tmp_path):
+    # Renamed from test_v16_database_skips_migration: a fresh database
+    # is v17 now, and a second open must still be a no-op.
+    path = tmp_path / "v17.sqlite3"
     Database(path)
     before = _schema_snapshot(path)
     Database(path)
     assert _schema_snapshot(path) == before
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+
+
+def test_v16_database_gets_v17_migration_on_open(tmp_path):
+    """A database that stopped at v16 (connector_tokens +
+    local_webhooks + version 17 removed, simulating a user DB from
+    before lane G) gains the v17 tables on open, and version 17 is
+    recorded."""
+    path = tmp_path / "v16only.sqlite3"
+    Database(path)
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+    conn = sqlite3.connect(str(path))
+    conn.execute("DROP TABLE IF EXISTS connector_tokens")
+    conn.execute("DROP TABLE IF EXISTS local_webhooks")
+    conn.execute("DELETE FROM schema_migrations WHERE version = 17")
+    conn.commit()
+    conn.close()
     assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    Database(path)
 
-
-
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+    tables, _, _ = _schema_snapshot(path)
+    assert "connector_tokens" in tables
+    assert "local_webhooks" in tables
 
 
 def test_v12_database_gets_v13_migration_on_open(tmp_path):
@@ -204,19 +229,19 @@ def test_v12_database_gets_v13_migration_on_open(tmp_path):
     v13 tables and columns on open, and version 13 is recorded."""
     path = tmp_path / "v12only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS saved_prompts")
     conn.execute("DROP TABLE IF EXISTS projects")
     conn.execute("DELETE FROM schema_migrations WHERE version = 13")
     conn.commit()
     conn.close()
-    # v14, v15 and v16 stay recorded: only v13 was removed, so only v13 re-runs.
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 14, 15, 16}
+    # v14, v15, v16 and v17 stay recorded: only v13 was removed, so only v13 re-runs.
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 14, 15, 16, 17}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     tables, columns, indexes = _schema_snapshot(path)
     assert {"projects", "saved_prompts"} <= tables
     conv_cols = {c[0] for c in columns["conversations"]}
@@ -231,7 +256,7 @@ def test_v13_database_gets_v14_migration_on_open(tmp_path):
     is recorded."""
     path = tmp_path / "v13only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS messages_fts")
     for trigger in ("messages_fts_insert",
@@ -241,11 +266,11 @@ def test_v13_database_gets_v14_migration_on_open(tmp_path):
     conn.execute("DELETE FROM schema_migrations WHERE version = 14")
     conn.commit()
     conn.close()
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 15, 16, 17}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     tables, columns, indexes = _schema_snapshot(path)
     assert "messages_fts" in tables
     conv_cols = {c[0] for c in columns["conversations"]}
@@ -264,18 +289,18 @@ def test_v14_database_gets_v15_migration_on_open(tmp_path):
     v15 table and index on open, and version 15 is recorded."""
     path = tmp_path / "v14only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS voice_latency_turns")
     conn.execute("DELETE FROM schema_migrations WHERE version = 15")
     conn.commit()
     conn.close()
-    # v14 and v16 stay recorded: only v15 was removed, so only v15 re-runs.
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 16}
+    # v14, v16 and v17 stay recorded: only v15 was removed, so only v15 re-runs.
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 16, 17}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     tables, _, indexes = _schema_snapshot(path)
     assert "voice_latency_turns" in tables
     assert "idx_voice_latency_started" in indexes
@@ -287,18 +312,18 @@ def test_v10_database_gets_v11_migration_on_open(tmp_path):
     table and index on open, and version 11 is recorded."""
     path = tmp_path / "v10only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS vault_logins")
     conn.execute("DELETE FROM schema_migrations WHERE version = 11")
     conn.commit()
     conn.close()
-    # v12, v13, v14, v15 and v16 stay recorded: only v11 was removed, so only v11 re-runs.
-    assert _applied_versions(path) == {8, 9, 10, 12, 13, 14, 15, 16}
+    # v12, v13, v14, v15, v16 and v17 stay recorded: only v11 was removed, so only v11 re-runs.
+    assert _applied_versions(path) == {8, 9, 10, 12, 13, 14, 15, 16, 17}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     tables, _, indexes = _schema_snapshot(path)
     assert "vault_logins" in tables
     assert "idx_vault_site" in indexes
@@ -311,7 +336,7 @@ def test_v15_database_gets_v16_migration_on_open(tmp_path):
     version 16 is recorded."""
     path = tmp_path / "v15only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS vault_totp")
     conn.execute("DROP TABLE IF EXISTS vault_notes")
@@ -320,11 +345,11 @@ def test_v15_database_gets_v16_migration_on_open(tmp_path):
     conn.commit()
     conn.close()
     # v15 stays recorded: only v16 was removed, so only v16 re-runs.
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 17}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     tables, _, indexes = _schema_snapshot(path)
     assert {"vault_totp", "vault_notes", "recall_snapshots"} <= tables
     assert {"idx_vault_totp_site", "idx_vault_notes_title",
@@ -337,17 +362,17 @@ def test_v9_database_gets_v10_migration_on_open(tmp_path):
     table on open, and version 10 is recorded."""
     path = tmp_path / "v9only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS voice_settings")
     conn.execute("DELETE FROM schema_migrations WHERE version = 10")
     conn.commit()
     conn.close()
-    assert _applied_versions(path) == {8, 9, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 11, 12, 13, 14, 15, 16, 17}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     tables, _, _ = _schema_snapshot(path)
     assert "voice_settings" in tables
 
@@ -358,7 +383,7 @@ def test_v8_database_gets_v9_migration_on_open(tmp_path):
     tables and indexes on open, and version 9 is recorded."""
     path = tmp_path / "v8only.sqlite3"
     Database(path)
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     conn = sqlite3.connect(str(path))
     conn.execute("DROP TABLE IF EXISTS drop_inbox_items")
     conn.execute("DROP TABLE IF EXISTS drop_inbox_config")
@@ -366,11 +391,11 @@ def test_v8_database_gets_v9_migration_on_open(tmp_path):
     conn.commit()
     conn.close()
     # Versions 10 and 11 stay recorded (their tables were never removed).
-    assert _applied_versions(path) == {8, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 10, 11, 12, 13, 14, 15, 16, 17}
 
     Database(path)
 
-    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     tables, _, indexes = _schema_snapshot(path)
     assert {"drop_inbox_config", "drop_inbox_items"} <= tables
     assert {"idx_drop_inbox_state", "idx_drop_inbox_version"} <= indexes
@@ -542,6 +567,31 @@ EXPECTED_ROUTES = {
         "/api/prompts",
         "/api/prompts/{prompt_id}",
     ],
+    "mcp_router": [
+        "/api/mcp/servers",
+        "/api/mcp/servers/{name}",
+        "/api/mcp/servers/{name}/enable",
+        "/api/mcp/servers/{name}/disable",
+        "/api/mcp/servers/{name}/tools",
+        "/api/mcp/servers/{name}/tools/{tool}/call",
+    ],
+    "connectors_router": [
+        "/api/connectors",
+        "/api/connectors/gmail/status",
+        "/api/connectors/gmail/connect",
+        "/api/connectors/gmail/callback",
+        "/api/connectors/gmail/disconnect",
+        "/api/connectors/gmail/search",
+        "/api/connectors/gmail/messages/{message_id}",
+        "/api/connectors/gmail/drafts",
+        "/api/connectors/gmail/send",
+    ],
+    "local_router": [
+        "/api/local/status",
+        "/api/local/chat",
+        "/api/local/webhooks",
+        "/api/local/webhooks/{webhook_id}",
+    ],
     "demo_invoices_router": [
         "/demo/invoices",
         "/demo/invoices/login",
@@ -580,10 +630,10 @@ def test_create_app_registers_all_routers():
     from ora_dot.api import (
         approvals_router, audit_router, autopilot_router,
         browser_agent_router, browser_router, chat_router,
-        citations_router, data_router, documents_router,
-        extension_router,
-        health_router, hello_router, media_router, memory_router,
-        notes_router,
+        citations_router, connectors_router, data_router,
+        documents_router, extension_router,
+        health_router, hello_router, local_router, mcp_router,
+        media_router, memory_router, notes_router,
         pairing_router, plugins_router, profile_router,
         projects_router, prompts_router, recall_router, setup_router,
         skills_router, tasks_router, tools_router, vault_router,
@@ -620,11 +670,14 @@ def test_create_app_registers_all_routers():
         "voice_router": voice_router,
         "vault_router": vault_router,
         "hello_router": hello_router,
+        "connectors_router": connectors_router,
+        "local_router": local_router,
+        "mcp_router": mcp_router,
         "recall_router": recall_router,
         "data_router": data_router,
         "demo_invoices_router": demo_invoices_router,
     }
-    assert len(expected_routers) == 29
+    assert len(expected_routers) == 32
     assert set(expected_routers) == set(EXPECTED_ROUTES), (
         "router-name lists disagree — update both")
 

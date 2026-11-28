@@ -81,6 +81,15 @@ class Settings:
     # Empty = NOT SET — a placeholder Teji fills in; Dot never invents
     # a path on his PC. Env: ORA_DOT_DROP_INBOX_FOLDER.
     drop_inbox_folder: str = ""
+    # Gmail connector (lane G): the user's OWN Google OAuth client
+    # (desktop-app credentials from Google Cloud Console). Empty =
+    # not configured — Gmail reports "not_configured" with the setup
+    # steps instead of failing. Env: ORA_DOT_GOOGLE_CLIENT_ID /
+    # ORA_DOT_GOOGLE_CLIENT_SECRET (or local.env). The secret is a
+    # credential: it lives in env/local.env only, never in code, the
+    # database, or a log.
+    google_client_id: str = ""
+    google_client_secret: str = ""
     # Lane A (Dot v2 streaming + context): the context window the
     # model is asked for on every chat call, in tokens. Ollama reads
     # num_ctx ONLY from the request's `options` object (a top-level
@@ -113,7 +122,6 @@ class Settings:
     # so a full history cannot starve the answer. Env:
     # ORA_DOT_CONTEXT_RESERVE_TOKENS.
     context_reserve_tokens: int = 1024
-
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
         """A gitignored local.env that survives updates: values set
@@ -188,6 +196,10 @@ class Settings:
             s.scheduler_enabled = False
         if v := _pick("ORA_DOT_DROP_INBOX_FOLDER"):
             s.drop_inbox_folder = v
+        if v := _pick("ORA_DOT_GOOGLE_CLIENT_ID"):
+            s.google_client_id = v
+        if v := _pick("ORA_DOT_GOOGLE_CLIENT_SECRET"):
+            s.google_client_secret = v
         if v := _pick("ORA_DOT_NUM_CTX"):
             try:
                 # Never below 1024: a smaller window cannot hold the

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from .. import access, agent, audit, browser, browser_agent, chat_history, citations, context, documents, dpapi, gates, gui, hello, live_voice, local_voice, media, memory, model_integrity, notes, pairing, permissions, plugin_loader, profile, projects, prompts, recall, scheduler, skills, tokenizer, tools, vault, voice_settings, wipe
+from .. import access, agent, audit, browser, browser_agent, chat_history, citations, connectors, context, documents, dpapi, gates, gmail, gui, hello, live_voice, local_api, local_voice, mcp_servers, media, memory, model_integrity, notes, pairing, permissions, plugin_loader, profile, projects, prompts, recall, scheduler, skills, tokenizer, tools, vault, voice_settings, wipe
 from ..live_voice import (
     EngineUnavailable, LiveVoiceHub, LiveVoiceSession, get_engines,
 )
@@ -2725,6 +2725,99 @@ def delete_vault_login(login_id: int, body: VaultDelete | None = None,
 
 
 
+
+# --- MCP servers / Connectors / Local API (lane G) -------------------------
+# 14.1 MCP servers plug in as tools (mcp__<server>__<tool>); 8.1 Gmail
+# is the first connector (Calendar 8.2 + Outlook/IMAP 8.3 are planned
+# follow-ups on the same interface); 8.12 is the local API other apps
+# on this PC use, with the same desktop-token auth as the rest.
+#
+# Gate rules, same as everywhere else in v2:
+# - Adding an MCP server needs approved=True (the add card shows it
+#   first). Removing one needs two confirmations.
+# - A Gmail draft / send through this API NEVER executes at once: it
+#   opens a pending approval (to + subject on the card) and returns
+#   needs_approval + the approval id. Approving it in Approvals (or
+#   POST /api/approvals/{id}/approve) runs it through tools.run_tool.
+#   Dot never sends an email without that explicit approval.
+# - Reads (Gmail search / read, MCP tool list) run at once.
+# - Local API routes are desktop-only: another app on the PC proves
+#   itself with the desktop token, like the chat pane does.
+
+mcp_router = APIRouter()
+connectors_router = APIRouter()
+local_router = APIRouter()
+
+
+class MCPServerAdd(BaseModel):
+    name: str
+    transport: str
+    command: list[str] | None = None
+    args: list[str] | None = None
+    env_names: list[str] | None = None
+    url: str | None = None
+    read_only_tools: list[str] | None = None
+    approved: bool = False
+
+
+class MCPServerRemove(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+class MCPToolCall(BaseModel):
+    arguments: dict | None = None
+
+
+@mcp_router.get("/api/mcp/servers")
+def list_mcp_servers_endpoint(request: Request):
+    return {"servers": mcp_servers.list_servers(_settings(request))}
+
+
+@mcp_router.post("/api/mcp/servers")
+def add_mcp_server_endpoint(body: MCPServerAdd, request: Request):
+    denied = _local_only(request, "MCP server install")
+    if denied is not None:
+        return denied
+    result = mcp_servers.add_server(
+        _settings(request), name=body.name, transport=body.transport,
+        command=body.command, args=body.args, env_names=body.env_names,
+        url=body.url, read_only_tools=body.read_only_tools,
+        approved=body.approved)
+    audit.log_event(
+        _db(request), actor="user", kind="mcp", action="add_server",
+        target=body.name,
+        detail=str(result.get("error") or "")[:500],
+        status="ok" if result.get("ok") else "failed")
+    return result
+
+
+@mcp_router.post("/api/mcp/servers/{name}/enable")
+def enable_mcp_server_endpoint(name: str, request: Request):
+    denied = _local_only(request, "MCP server changes")
+    if denied is not None:
+        return denied
+    result = mcp_servers.set_server_enabled(_settings(request), name, True)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="mcp",
+                        action="enable_server", target=name, detail="",
+                        status="ok")
+    return result
+
+
+@mcp_router.post("/api/mcp/servers/{name}/disable")
+def disable_mcp_server_endpoint(name: str, request: Request):
+    denied = _local_only(request, "MCP server changes")
+    if denied is not None:
+        return denied
+    result = mcp_servers.set_server_enabled(_settings(request), name, False)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="mcp",
+                        action="disable_server", target=name, detail="",
+                        status="ok")
+    return result
+
+
 # --- Permissions (trust & honesty, lane L) ------------------------------
 # Per-tool and per-site permission rules (v2 items 5.9, 13.4). Written
 # ONLY by the user through these token-protected routes — never by the
@@ -2777,6 +2870,271 @@ def set_site_permission_endpoint(site: str, tool: str, body: PermissionSet,
                         action="set-site",
                         target=f"{site}:{tool}={body.mode}", detail="",
                         status="ok")
+    return result
+
+
+@mcp_router.delete("/api/mcp/servers/{name}")
+def remove_mcp_server_endpoint(name: str, body: MCPServerRemove | None = None,
+                               request: Request = None):
+    denied = _local_only(request, "MCP server removal")
+    if denied is not None:
+        return denied
+    result = mcp_servers.remove_server(
+        _settings(request), name,
+        confirm=bool(body.confirm) if body else False,
+        confirm_again=bool(body.confirm_again) if body else False)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="mcp",
+                        action="remove_server", target=name, detail="",
+                        status="ok")
+    return result
+
+
+@mcp_router.get("/api/mcp/servers/{name}/tools")
+def list_mcp_server_tools_endpoint(name: str, request: Request):
+    return mcp_servers.list_server_tools(_settings(request), name)
+
+
+@mcp_router.post("/api/mcp/servers/{name}/tools/{tool}/call")
+def call_mcp_tool_endpoint(name: str, tool: str, body: MCPToolCall | None = None,
+                           request: Request = None):
+    denied = _local_only(request, "MCP tool call")
+    if denied is not None:
+        return denied
+    # A direct call from the desktop IS the user doing it themselves,
+    # so it runs without a card — same rule as POST /api/tools/run.
+    # The chat path is different: there the gate opens a card first.
+    result = mcp_servers.call_tool(
+        _settings(request), mcp_servers.dot_tool_name(name, tool),
+        (body.arguments if body else None) or {})
+    audit.log_event(
+        _db(request), actor=access.request_actor(request), kind="mcp",
+        action="call_tool", target=f"{name}/{tool}", detail="",
+        status="ok" if result.get("ok") else "failed")
+    return result
+
+
+# --- Connectors -------------------------------------------------------------
+
+@connectors_router.get("/api/connectors")
+def list_connectors_endpoint(request: Request):
+    return {"connectors": connectors.list_connectors(
+        _settings(request), _db(request))}
+
+
+@connectors_router.get("/api/connectors/gmail/status")
+def gmail_status_endpoint(request: Request):
+    return gmail.status(_settings(request), _db(request))
+
+
+@connectors_router.get("/api/connectors/gmail/connect")
+def gmail_connect_endpoint(request: Request):
+    denied = _local_only(request, "Gmail connect")
+    if denied is not None:
+        return denied
+    return gmail.start_connect(_settings(request))
+
+
+@connectors_router.get("/api/connectors/gmail/callback")
+def gmail_callback_endpoint(request: Request, code: str = "",
+                            state: str = ""):
+    # Google redirects the user's own browser here after sign-in.
+    # The browser holds the desktop cookie (token-gated like every
+    # /api/ route); if it does not, the page says to reload Dot and
+    # press Connect again instead of failing silently.
+    result = gmail.finish_connect(_settings(request), _db(request),
+                                  code, state)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="connector",
+                        action="gmail_connect",
+                        target=result.get("account") or "", detail="",
+                        status="ok")
+        body = ("<h1>Gmail connected</h1><p>Dot can now read, search, "
+                "draft and (with your approval each time) send Gmail as "
+                f"{result.get('account') or 'your account'}.</p>"
+                "<p>You can close this tab and go back to Dot.</p>")
+    else:
+        body = (f"<h1>Gmail sign-in failed</h1><p>{result.get('error', '')}"
+                "</p><p>Go back to Dot's Connectors pane and press "
+                "Connect again.</p>")
+    return HTMLResponse(
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>ORA dot — Gmail</title></head><body "
+        "style='font-family:sans-serif;max-width:560px;margin:60px auto'>"
+        f"{body}</body></html>")
+
+
+class GmailDisconnect(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+@connectors_router.post("/api/connectors/gmail/disconnect")
+def gmail_disconnect_endpoint(body: GmailDisconnect, request: Request):
+    denied = _local_only(request, "Gmail disconnect")
+    if denied is not None:
+        return denied
+    result = gmail.disconnect(_settings(request), _db(request),
+                              confirm=body.confirm,
+                              confirm_again=body.confirm_again)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="connector",
+                        action="gmail_disconnect", target="gmail",
+                        detail="", status="ok")
+    return result
+
+
+@connectors_router.get("/api/connectors/gmail/search")
+def gmail_search_endpoint(request: Request, q: str = "",
+                          max_results: int = 10):
+    result = gmail.get_service(
+        _settings(request), _db(request)).search(q, max_results=max_results)
+    return result
+
+
+@connectors_router.get("/api/connectors/gmail/messages/{message_id}")
+def gmail_read_endpoint(message_id: str, request: Request):
+    return gmail.get_service(
+        _settings(request), _db(request)).get_message(message_id)
+
+
+class GmailCompose(BaseModel):
+    to: str
+    subject: str = ""
+    body: str = ""
+
+
+def _gmail_gated(request: Request, tool: str, args: dict) -> dict:
+    """A Gmail draft/send from the API: open the approval card, do
+    NOT execute. Returns needs_approval + approval id; the user
+    approves it in Approvals, which runs it through tools.run_tool."""
+    db = _db(request)
+    what, why, files, kind = gates.describe_tool_call(tool, args)
+    approval = gates.create_approval(
+        db, tool=tool, args=args, what=what, why=why, files=files,
+        kind=kind, source="api", run_id=None, conversation_id=None)
+    audit.log_event(db, actor=access.request_actor(request),
+                    kind="connector", action=f"{tool}_needs_approval",
+                    target=str(args.get("to", ""))[:200], detail="",
+                    status="pending")
+    return {"ok": False, "needs_approval": True,
+            "approval_id": approval["id"], "approval": approval,
+            "error": "needs approval — approve this exact action in "
+                     "Approvals before anything is drafted or sent"}
+
+
+@connectors_router.post("/api/connectors/gmail/drafts")
+def gmail_draft_endpoint(body: GmailCompose, request: Request):
+    denied = _local_only(request, "Gmail draft")
+    if denied is not None:
+        return denied
+    return _gmail_gated(request, "gmail_draft", {
+        "to": body.to, "subject": body.subject, "body": body.body})
+
+
+@connectors_router.post("/api/connectors/gmail/send")
+def gmail_send_endpoint(body: GmailCompose, request: Request):
+    denied = _local_only(request, "Gmail send")
+    if denied is not None:
+        return denied
+    return _gmail_gated(request, "gmail_send", {
+        "to": body.to, "subject": body.subject, "body": body.body})
+
+
+# --- Local API (other apps on this PC) --------------------------------------
+
+class LocalChatRequest(BaseModel):
+    message: str
+    conversation_id: str | None = None
+
+
+class WebhookAdd(BaseModel):
+    url: str
+    event: str = "chat_done"
+
+
+class WebhookDelete(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+async def _execute_local_run(app, run) -> None:
+    """A local-API chat run: same worker as chat, then tell the
+    registered loopback webhooks what happened (never the tokens,
+    never a secret — reply text only, to a loopback URL)."""
+    await _execute_run(app, run)
+    result = (run.public().get("result") or {})
+    try:
+        await asyncio.to_thread(
+            local_api.notify_webhooks, app.state.db, "chat_done", {
+                "run_id": run.id,
+                "conversation_id": run.conversation_id,
+                "status": run.status,
+                "reply": result.get("reply"),
+            })
+    except Exception:  # noqa: BLE001 — a dead webhook never fails chat
+        pass
+
+
+@local_router.get("/api/local/status")
+def local_status_endpoint(request: Request):
+    denied = _local_only(request, "Local API")
+    if denied is not None:
+        return denied
+    return local_api.local_status(_settings(request), _db(request))
+
+
+@local_router.post("/api/local/chat", status_code=202)
+async def local_chat_endpoint(body: LocalChatRequest, request: Request):
+    denied = _local_only(request, "Local API chat")
+    if denied is not None:
+        return denied
+    registry: RunRegistry = request.app.state.runs
+    run = registry.create(
+        message=body.message,
+        conversation_id=body.conversation_id,
+        skill=None,
+        actor=access.request_actor(request),
+    )
+    registry.start(run, _execute_local_run(request.app, run))
+    return run.public()
+
+
+@local_router.get("/api/local/webhooks")
+def list_webhooks_endpoint(request: Request):
+    denied = _local_only(request, "Local API webhooks")
+    if denied is not None:
+        return denied
+    return {"webhooks": local_api.list_webhooks(_db(request))}
+
+
+@local_router.post("/api/local/webhooks")
+def add_webhook_endpoint(body: WebhookAdd, request: Request):
+    denied = _local_only(request, "Local API webhooks")
+    if denied is not None:
+        return denied
+    result = local_api.register_webhook(_db(request), body.url, body.event)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="local_api",
+                        action="webhook_add", target=body.url, detail="",
+                        status="ok")
+    return result
+
+
+@local_router.delete("/api/local/webhooks/{webhook_id}")
+def delete_webhook_endpoint(webhook_id: int, body: WebhookDelete | None = None,
+                            request: Request = None):
+    denied = _local_only(request, "Local API webhooks")
+    if denied is not None:
+        return denied
+    result = local_api.delete_webhook(
+        _db(request), webhook_id,
+        confirm=bool(body.confirm) if body else False,
+        confirm_again=bool(body.confirm_again) if body else False)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="local_api",
+                        action="webhook_delete", target=str(webhook_id),
+                        detail="", status="ok")
     return result
 
 
@@ -3355,5 +3713,3 @@ def wipe_data(body: WipeRequest, request: Request):
     audit.log_event(db, actor="user", kind="data", action="wipe",
                     target="", detail="full wipe", status="ok")
     return wipe.wipe_all(db, _settings(request).data_dir)
-
-

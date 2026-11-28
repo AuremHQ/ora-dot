@@ -18,10 +18,10 @@ from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router, audit_router, autopilot_router, browser_agent_router,
     browser_router,
-    chat_router, citations_router, data_router, documents_router,
+    chat_router, citations_router, connectors_router, data_router, documents_router,
     extension_router,
-    health_router, hello_router, integrity_router, media_router, memory_router,
-    notes_router, pairing_router, permissions_router,
+    health_router, hello_router, integrity_router, local_router, mcp_router, media_router,
+    memory_router, notes_router, pairing_router, permissions_router,
     plugins_router, profile_router, projects_router, prompts_router,
     recall_router, setup_router, skills_router,
     tasks_router, tools_router, vault_router, voice_router,
@@ -122,6 +122,10 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(voice_router)
     app.include_router(vault_router)
+    # Lane G: MCP servers + connectors (Gmail first) + local API.
+    app.include_router(mcp_router)
+    app.include_router(connectors_router)
+    app.include_router(local_router)
     app.include_router(permissions_router)
     app.include_router(integrity_router)
     app.include_router(hello_router)

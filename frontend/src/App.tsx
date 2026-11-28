@@ -26,10 +26,11 @@ import BrowserAgentPane from "./components/BrowserAgentPane";
 import ChatExportMenu from "./components/ChatExportMenu";
 import ChatHistoryPanel from "./components/ChatHistoryPanel";
 import CitedSourcesPane from "./components/CitedSourcesPane";
-import ComposerVoice from "./components/ComposerVoice";
 import CommandPalette, {
   type PaletteCommand,
 } from "./components/CommandPalette";
+import ComposerVoice from "./components/ComposerVoice";
+import ConnectorsPane from "./components/ConnectorsPane";
 import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
@@ -2724,6 +2725,10 @@ export default function App() {
         ) : section === "sources" ? (
           <div className="section">
             <CitedSourcesPane />
+          </div>
+        ) : section === "connectors" ? (
+          <div className="section">
+            <ConnectorsPane />
           </div>
         ) : section === "profile" ? (
           <div className="section">
