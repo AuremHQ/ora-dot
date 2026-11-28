@@ -13,9 +13,11 @@ import {
   type HelloStatus,
   type ModelInfo,
   type RunFailure,
+  type ScheduledDraft,
   type ScheduledTask,
   type Skill,
   type TraceEntry,
+  type WindowsSchedulerStatus,
 } from "./api/client";
 import ApprovalCard from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
@@ -227,6 +229,11 @@ export default function App() {
   const [approvalsError, setApprovalsError] = useState("");
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
+  // v2 scheduler extras (lane J): reviewable drafts from scheduled
+  // runs (7.10) + Windows wake status (7.3), polled with the tasks.
+  const [drafts, setDrafts] = useState<ScheduledDraft[]>([]);
+  const [windowsStatus, setWindowsStatus] =
+    useState<WindowsSchedulerStatus | null>(null);
   const [tasksError, setTasksError] = useState("");
   // Chat-empty starter chips (spec 9b): three real questions built
   // from the user's actual documents — first run only. A returning
@@ -370,6 +377,20 @@ export default function App() {
       });
   }, []);
 
+  const loadDrafts = useCallback(() => {
+    api.drafts
+      .list("pending")
+      .then((r) => setDrafts(r.drafts))
+      .catch(() => {});
+  }, []);
+
+  const loadWindowsStatus = useCallback(() => {
+    api.windowsScheduler
+      .status()
+      .then(setWindowsStatus)
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     api.health().then(setHealth).catch((e) => setError(String(e)));
     api.autonomy.get().then(setAutonomy).catch(() => undefined);
@@ -384,6 +405,8 @@ export default function App() {
     loadAudit();
     loadApprovals();
     loadTasks();
+    loadDrafts();
+    loadWindowsStatus();
     loadInboxNew();
     loadHelloStatus();
     loadDesktop();
@@ -391,12 +414,13 @@ export default function App() {
       loadAudit();
       loadApprovals();
       loadTasks();
+      loadDrafts();
       loadInboxNew();
       loadDesktop();
       loadHelloStatus();
     }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit, loadApprovals, loadTasks, loadInboxNew, loadDesktop, loadHelloStatus]);
+  }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus]);
 
   // Deep links (tray companion, shell extension, dot://): consumed
   // once on load, then stripped from the URL so a reload does not
@@ -955,7 +979,82 @@ export default function App() {
       setTasks((prev) =>
         prev.map((t) => (t.id === id ? res.task! : t)),
       );
+      loadDrafts();
       loadAudit();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // v2 scheduler extras (lane J): plain-words reminders, the morning
+  // briefing, draft review, and the Windows sync button.
+  async function handleTaskFromText(text: string) {
+    try {
+      const res = await api.tasks.fromText(text);
+      if (!res.ok || !res.task) {
+        setError(res.error || "Could not add the task.");
+        return;
+      }
+      setTasks((prev) => [...prev, res.task!]);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleCreateDigest(time: string, days: string) {
+    try {
+      const res = await api.tasks.createDigest(time, days);
+      if (!res.ok || !res.task) {
+        setError(res.error || "Could not set up the briefing.");
+        return;
+      }
+      setTasks((prev) => {
+        const exists = prev.some((t) => t.id === res.task!.id);
+        return exists
+          ? prev.map((t) => (t.id === res.task!.id ? res.task! : t))
+          : [...prev, res.task!];
+      });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleReviewDraft(id: number) {
+    try {
+      const res = await api.drafts.review(id);
+      if (!res.ok) {
+        setError(res.error || "Could not review the draft.");
+        return;
+      }
+      setDrafts((prev) => prev.filter((d) => d.id !== id));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleDismissDraft(id: number) {
+    try {
+      const res = await api.drafts.dismiss(id);
+      if (!res.ok) {
+        setError(res.error || "Could not dismiss the draft.");
+        return;
+      }
+      setDrafts((prev) => prev.filter((d) => d.id !== id));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleSyncWindows() {
+    try {
+      const res = await api.windowsScheduler.sync();
+      if (!res.ok) {
+        setError(
+          res.error || res.errors?.join("; ") || "Windows sync failed.",
+        );
+        return;
+      }
+      loadWindowsStatus();
     } catch (e) {
       setError(String(e));
     }
@@ -2767,6 +2866,13 @@ export default function App() {
               onToggle={handleTaskToggle}
               onDelete={handleTaskDelete}
               onRunNow={handleTaskRunNow}
+              drafts={drafts}
+              onCreateFromText={handleTaskFromText}
+              onCreateDigest={handleCreateDigest}
+              onReviewDraft={handleReviewDraft}
+              onDismissDraft={handleDismissDraft}
+              windowsStatus={windowsStatus}
+              onSyncWindows={handleSyncWindows}
             />
           </div>
         ) : section === "settings" ? (
