@@ -2,9 +2,12 @@
 
 A run is a row in ``browser_agent_runs``: the task in plain words, a
 status, the ordered steps taken, the pending approval (if any), and
-the Done summary. The loop is the existing chat loop
-(``run_chat_async``) with the ``browser-agent`` skill, whose tools are
-ONLY the five browser tools. Reads run at once; a sensitive action
+the Done summary. Status is 'running', 'awaiting_approval',
+'stopped', 'done', 'failed', or 'needs_user' (lane K, 5.4: the run
+hit a CAPTCHA / login wall and stopped honestly for the user to take
+over — never reported as done, never a fake pass). The loop is the
+existing chat loop (``run_chat_async``) with the ``browser-agent`` skill, whose tools are
+ONLY the browser tools. Reads run at once; a sensitive action
 opens an approval card and the run PAUSES (status
 ``awaiting_approval``) until the user approves or rejects it. On
 approve, the run resumes and the model re-calls the same tool — the
@@ -28,13 +31,18 @@ from . import audit, gates
 from .agent import run_chat_async
 from .config import Settings
 from .database import Database
+from .wall_detection import wall_message
 
 # run id -> {secret name: value}, memory only. Cleared on terminal status.
 _RUN_SECRETS: dict[int, dict[str, str]] = {}
 # agent run id -> live chat run id, for Stop.
 _LIVE_CHAT_RUN: dict[int, str] = {}
 
-TERMINAL_STATUSES = ("stopped", "done", "failed")
+# Lane K (5.4): a run that stops at a CAPTCHA / login wall ends in
+# 'needs_user' — a terminal status, like 'stopped', but honest about
+# WHY: Dot hit a wall it cannot get through, and the user has to take
+# over in the browser. It is never reported as 'done'.
+TERMINAL_STATUSES = ("stopped", "done", "failed", "needs_user")
 _URL_HOST_RE = re.compile(r"https?://([^/:\s]+)")
 
 
@@ -111,10 +119,10 @@ def _set_run(db: Database, run_id: int, **fields) -> None:
 
 def _finish(db: Database, run_id: int, status: str, detail: str = "",
             summary: dict | None = None) -> None:
-    # A run that ends stopped or failed must not leave its approval
-    # card hanging: a rejected step is a plain stop, not a lingering
-    # "waiting" card.
-    if status in ("stopped", "failed"):
+    # A run that ends stopped, failed, or at a wall must not leave its
+    # approval card hanging: a rejected step is a plain stop, not a
+    # lingering "waiting" card.
+    if status in ("stopped", "failed", "needs_user"):
         row = db.query_one(
             "SELECT pending_approval_id FROM browser_agent_runs "
             "WHERE id = ?", (run_id,))
@@ -325,6 +333,27 @@ async def drive_run(db: Database, settings: Settings, adapter,
             if row["conversation_id"] is None:
                 _set_run(db, run_id, conversation_id=cid)
             _append_steps(db, run_id, result.get("actions") or [])
+            # Lane K (5.4): a CAPTCHA / login wall on any step just
+            # taken ends the run as 'needs_user' — an honest hand-off,
+            # never a fake pass. Checked before pending approvals: a
+            # step proposed against a walled page is meaningless.
+            wall = None
+            wall_url = ""
+            for action in result.get("actions") or []:
+                found = (action.get("result") or {}).get("wall")
+                if found:
+                    wall = found
+                    wall_url = str((action.get("result") or {}).get("url", ""))
+                    break
+            if wall:
+                detail = wall_message(wall, wall_url)
+                summary = build_summary(db, run_id,
+                                        result.get("structured"),
+                                        result.get("reply", ""), started_at)
+                summary["outstanding"] = [detail] + list(
+                    summary.get("outstanding") or [])
+                _finish(db, run_id, "needs_user", detail, summary)
+                return get_run(db, run_id)
             pending = result.get("pending_approvals") or []
             if result.get("status") == "cancelled":
                 _finish(db, run_id, "stopped",
@@ -374,4 +403,25 @@ def stop_run(db: Database, run_id: int) -> dict | None:
     if row["status"] in TERMINAL_STATUSES:
         return row
     _finish(db, run_id, "stopped", "Stopped by the user.")
+    return get_run(db, run_id)
+
+
+def take_control(db: Database, run_id: int) -> dict | None:
+    """Lane K (5.3): the user takes over the browser mid-task. The
+    run stops — Dot will not touch the page again — but the browser
+    itself stays OPEN (headed when the user is watching) so the user
+    can click and type themselves. The detail says exactly that, so
+    the UI never implies Dot is still driving."""
+    row = get_run(db, run_id)
+    if row is None:
+        return None
+    if row["status"] in TERMINAL_STATUSES:
+        return row
+    _finish(db, run_id, "stopped",
+            "You took control — the run stopped and the browser stays "
+            "open for you. Dot will not touch the page again.")
+    audit.log_event(db, actor="user", kind="browser-agent",
+                    action="take-control", target=f"run {run_id}",
+                    detail="user took over the browser mid-task",
+                    status="ok")
     return get_run(db, run_id)

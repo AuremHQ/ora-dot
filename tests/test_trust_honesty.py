@@ -454,8 +454,11 @@ def test_prose_claim_of_an_action_is_never_shown_as_ran(tmp_path):
 
 def test_skill_allowlist_contents():
     allowed = skills.allowed_tools("browser-agent")
+    # Lane K (4.5): browser_screenshot joins the skill — a read, no
+    # gate. The set is still pinned exactly; shell stays out.
     assert allowed == {"browser_open", "browser_read", "browser_click",
-                       "browser_fill", "browser_download"}
+                       "browser_fill", "browser_download",
+                       "browser_screenshot"}
     assert "shell" not in allowed
     assert skills.allowed_tools("casual-chat") == frozenset()
     assert skills.allowed_tools("no-such-skill") is None

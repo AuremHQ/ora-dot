@@ -31,6 +31,7 @@ worker connects directly. The proxy username/password are read from
 the environment at start-up and are never logged anywhere.
 """
 
+import base64
 import ipaddress
 import json
 import os
@@ -148,6 +149,9 @@ class BrowserWorker:
         self._reader: threading.Thread | None = None
         self._lock = threading.Lock()
         self._log_file = None
+        # Lane K (5.3): whether the running worker is headed (a
+        # visible window the user can watch) or headless.
+        self.headed = False
 
     @property
     def running(self) -> bool:
@@ -160,11 +164,16 @@ class BrowserWorker:
         except Exception:  # noqa: BLE001 — the process died; reads stop
             pass
 
-    def start(self) -> None:
-        """Start the worker (no-op when it is already running)."""
+    def start(self, headed: bool | None = None) -> None:
+        """Start the worker (no-op when it is already running with
+        the same headed-ness). A headed request while a headless
+        worker runs — or the reverse — restarts the worker, because
+        Playwright cannot flip a running browser's visibility."""
         with self._lock:
             if self.running:
-                return
+                if headed is None or headed == self.headed:
+                    return
+                self._kill_locked()
             self._kill_locked()
             backend_dir = str(Path(__file__).resolve().parent.parent)
             env = dict(os.environ)
@@ -193,6 +202,7 @@ class BrowserWorker:
                         "profile_dir": str(self.settings.browser_profile_dir),
                         "proxy": _proxy_config(),
                         "ignore_https_errors": _ignore_https_errors(),
+                        "headed": bool(headed) if headed is not None else False,
                     },
                     timeout=_WORKER_START_TIMEOUT,
                 )
@@ -203,6 +213,7 @@ class BrowserWorker:
                 self._kill_locked()
                 raise BrowserError(
                     f"browser worker did not start: {reply.get('error')}")
+            self.headed = bool(reply.get("headed", False))
 
     def _send_locked(self, payload: dict, timeout: int) -> dict:
         if not self.running:
@@ -294,10 +305,29 @@ class BrowserWorker:
         return self.send({"cmd": "download", "url": url,
                           "downloads_dir": str(downloads_dir)})
 
+    def screenshot(self) -> dict:
+        """Capture the open page as PNG. The reply carries the bytes
+        as base64 plus width/height/url/title — the caller saves the
+        bytes to disk and never forwards the blob to the model."""
+        reply = self.send({"cmd": "screenshot"})
+        if not reply.get("ok"):
+            return reply
+        try:
+            png = base64.b64decode(reply.get("png_base64") or "")
+        except Exception:  # noqa: BLE001 — a bad reply is a failed capture
+            return {"ok": False, "error": "browser sent a bad screenshot"}
+        if not png:
+            return {"ok": False, "error": "browser sent an empty screenshot"}
+        reply["png_bytes"] = png
+        return reply
+
     def status(self) -> dict:
         if not self.running:
-            return {"ok": True, "running": False, "url": None, "title": None}
-        return self.send({"cmd": "status"})
+            return {"ok": True, "running": False, "url": None, "title": None,
+                    "headed": False}
+        result = self.send({"cmd": "status"})
+        result["headed"] = bool(result.get("headed", self.headed))
+        return result
 
 
 _WORKER: BrowserWorker | None = None
@@ -313,6 +343,47 @@ def get_worker(settings: Settings) -> BrowserWorker:
         if not _WORKER.running:
             _WORKER.start()
         return _WORKER
+
+
+def ensure_headed(settings: Settings, headed: bool) -> dict:
+    """Lane K (5.3, watchable browser): make the worker headed (a
+    visible Chromium window the user can watch) or headless again.
+    A running worker restarts when its mode must change — the open
+    page is lost, and the reply says so. On a machine with no
+    desktop (this Linux VM) a headed start fails, and the error is
+    returned honestly."""
+    global _WORKER
+    with _WORKER_LOCK:
+        if _WORKER is None:
+            _WORKER = BrowserWorker(settings)
+        was_running = _WORKER.running
+        was_headed = _WORKER.headed
+        try:
+            _WORKER.start(headed=bool(headed))
+        except BrowserError as e:
+            return {"ok": False, "error": str(e),
+                    "headed": was_headed if was_running else False}
+        return {"ok": True, "headed": _WORKER.headed,
+                "restarted": bool(was_running and was_headed != bool(headed)),
+                "note": ("browser restarted — the open page was lost"
+                         if was_running and was_headed != bool(headed)
+                         else "browser is now visible"
+                         if headed else "browser is headless again")}
+
+
+def capture_page_screenshot(settings: Settings) -> dict:
+    """Screenshot the open page via the active driver. The Playwright
+    worker captures real pixels; the browser-use driver has no
+    screenshot yet and says so (no fake image). Returns the worker
+    reply with png_bytes decoded, or {ok: False, error}."""
+    if _is_browser_use(settings):
+        return {"ok": False,
+                "error": "the browser-use driver cannot take screenshots yet — "
+                         "switch the browser driver to playwright"}
+    try:
+        return get_worker(settings).screenshot()
+    except BrowserError as e:
+        return {"ok": False, "error": str(e)}
 
 
 def close_worker() -> None:
@@ -560,32 +631,36 @@ def close_browser(db: Database, settings: Settings) -> dict:
 
 
 def browser_status(settings: Settings) -> dict:
-    """Is the driver running, and what page is open? (Read-only.)"""
+    """Is the driver running, and what page is open? (Read-only.)
+    ``headed`` says whether the browser window is visible to the
+    user (lane K, 5.3)."""
     driver_name = "browser-use" if _is_browser_use(settings) else "playwright"
     if _is_browser_use(settings):
         driver = _BU_DRIVER
         if driver is None or not driver.running:
             return {"ok": True, "running": False, "url": None,
-                    "title": None, "driver": driver_name,
+                    "title": None, "driver": driver_name, "headed": False,
                     "downloads_dir": str(settings.downloads_dir)}
         try:
             result = driver.status()
         except BrowserError as e:
             return {"ok": False, "running": False, "url": None,
                     "title": None, "error": str(e), "driver": driver_name,
+                    "headed": False,
                     "downloads_dir": str(settings.downloads_dir)}
         result["driver"] = driver_name
+        result["headed"] = False
         result["downloads_dir"] = str(settings.downloads_dir)
         return result
     if _WORKER is None or not _WORKER.running:
         return {"ok": True, "running": False, "url": None, "title": None,
-                "driver": driver_name,
+                "driver": driver_name, "headed": False,
                 "downloads_dir": str(settings.downloads_dir)}
     try:
         result = _WORKER.status()
     except BrowserError as e:
         return {"ok": False, "running": False, "url": None, "title": None,
-                "error": str(e), "driver": driver_name,
+                "error": str(e), "driver": driver_name, "headed": False,
                 "downloads_dir": str(settings.downloads_dir)}
     result["driver"] = driver_name
     result["downloads_dir"] = str(settings.downloads_dir)

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
-from .. import access, agent, app_settings, audit, browser, browser_agent, chat_history, citations, connectors, context, documents, dpapi, gates, gmail, gui, hello, live_voice, local_api, local_voice, mcp_servers, media, memory, model_integrity, notes, pairing, permissions, plugin_loader, profile, projects, prompts, recall, reminders, scheduler, skills, tokenizer, tools, vault, voice_settings, windows_scheduler, wipe
+from .. import access, agent, app_settings, audit, browser, browser_agent, chat_history, citations, connectors, context, documents, dpapi, gates, gmail, gui, hello, live_voice, local_api, local_voice, mcp_servers, media, memory, model_integrity, notes, pairing, permissions, plugin_loader, profile, projects, prompts, recall, reminders, scheduler, screenshots, skills, tokenizer, tools, vault, voice_settings, windows_scheduler, wipe
 from ..live_voice import (
     EngineUnavailable, LiveVoiceHub, LiveVoiceSession, get_engines,
 )
@@ -854,6 +854,10 @@ def get_citation_endpoint(passage_id: str, request: Request):
 # --- Phase 4: browser ------------------------------------------------------
 # The isolated browser worker (Playwright/Chromium, separate process).
 # Status is read-only; close stops the worker (audited, actor "user").
+# Lane K: screenshot (4.5) saves a PNG of the open page for the user
+# to see; watch (5.3) makes the browser window visible so the user
+# can watch Dot work; ask (5.5) answers a question about the page
+# open right now, from its real text.
 
 browser_router = APIRouter()
 
@@ -866,6 +870,108 @@ def get_browser_status(request: Request):
 @browser_router.post("/api/browser/close")
 def close_browser_endpoint(request: Request):
     return browser.close_browser(_db(request), _settings(request))
+
+
+class WatchRequest(BaseModel):
+    headed: bool = True
+
+
+@browser_router.post("/api/browser/watch")
+def watch_browser_endpoint(body: WatchRequest, request: Request):
+    """Make the browser visible (headed=True, a real Chromium window
+    the user can watch) or headless again. A running browser restarts
+    when its mode changes, and the reply says the open page was lost.
+    On a machine with no desktop the headed start fails honestly."""
+    return browser.ensure_headed(_settings(request), bool(body.headed))
+
+
+@browser_router.post("/api/browser/screenshot")
+def take_browser_screenshot(request: Request):
+    """Screenshot the page open in the browser. Returns metadata
+    (filename, size, page URL/title) — the PNG is saved on disk and
+    served back through GET /api/browser/screenshots/{name}."""
+    out = screenshots.capture_browser_screenshot(
+        _db(request), _settings(request))
+    if not out.get("ok"):
+        return JSONResponse(out, status_code=400)
+    return out
+
+
+@browser_router.get("/api/browser/screenshots")
+def list_browser_screenshots(request: Request):
+    return {"screenshots": screenshots.list_screenshots(
+        _settings(request))}
+
+
+@browser_router.get("/api/browser/screenshots/{name}")
+def get_browser_screenshot(name: str, request: Request):
+    from fastapi.responses import FileResponse
+
+    target = screenshots.resolve_screenshot(_settings(request), name)
+    if target is None:
+        return JSONResponse(
+            {"error": f"screenshot {name} not found"}, status_code=404)
+    return FileResponse(str(target), media_type="image/png",
+                        filename=name)
+
+
+@browser_router.post("/api/screen/screenshot")
+def take_screen_screenshot(request: Request):
+    """Screenshot the whole desktop (Windows only, lane K 4.6).
+    On Linux the reply is an honest error — there is no Windows
+    desktop here to capture."""
+    out = screenshots.capture_screen(_settings(request))
+    if not out.get("ok"):
+        return JSONResponse(out, status_code=400)
+    audit.log_event(_db(request), actor=access.request_actor(request),
+                    kind="screenshot", action="screen", target="",
+                    detail=f"file={out['filename']} ({out['bytes']} bytes)",
+                    status="ok")
+    return out
+
+
+class BrowserAskRequest(BaseModel):
+    question: str
+
+
+@browser_router.post("/api/browser/ask")
+async def ask_about_current_page(body: BrowserAskRequest, request: Request):
+    """Chat with the current page (lane K, 5.5): ask Dot about the
+    page open in the browser right now. The page text is read live
+    and given to the model with the question — the answer comes from
+    that text, and says so when the page has nothing on it. No
+    browser is open, or the page is empty, is an honest error, never
+    an invented answer."""
+    question = (body.question or "").strip()
+    if not question:
+        return JSONResponse({"error": "question is empty"}, status_code=400)
+    page = browser.read_page(_db(request), _settings(request))
+    if not page.get("ok"):
+        return JSONResponse(
+            {"error": "no page is open in the browser — open one first"},
+            status_code=400)
+    text = (page.get("text") or "").strip()
+    if not text:
+        return JSONResponse(
+            {"error": "the open page has no readable text to ask about"},
+            status_code=400)
+    message = (
+        "The user is asking about the web page open in the browser "
+        f"right now: {page.get('url', '')} — {page.get('title', '')}.\n"
+        f"Page text:\n{text[:4000]}\n\n"
+        f"Question: {question}\n"
+        "Answer from the page text above. If the page does not say, "
+        "say so plainly — do not guess.")
+    result = await agent.run_chat_async(
+        _db(request), _settings(request), _adapter(request), message,
+        actor=access.request_actor(request))
+    if result.get("status") == "failed":
+        return JSONResponse(
+            {"error": str(result.get("reply", "the model could not be reached"))},
+            status_code=502)
+    return {"ok": True, "reply": result.get("reply", ""),
+            "url": page.get("url", ""), "title": page.get("title", ""),
+            "conversation_id": result.get("conversation_id")}
 
 
 # --- Phase 5: owner setup + device pairing ------------------------------
@@ -1444,7 +1550,7 @@ def delete_note(note_id: int, request: Request):
 # --- Dot v2: approvals -----------------------------------------------------
 # The approval gate (Permission Model v2). A change proposed by the
 # model sits here as a pending approval until the user clicks Approve
-# — approving executes it at once and opens the 60-second Undo window.
+# — approving executes it at once and opens the 24-hour Undo window.
 # A live delete takes two separate approvals. Every route is
 # token-gated by the middleware like all other /api/ routes.
 
@@ -1568,6 +1674,25 @@ def reject_approval_endpoint(approval_id: int, request: Request,
 def undo_approval_endpoint(approval_id: int, request: Request):
     return gates.undo(_db(request), _settings(request), approval_id,
                       actor=access.request_actor(request))
+
+
+class RewindRequest(BaseModel):
+    """POST /api/approvals/rewind body: the gate run id to rewind
+    ("browser-agent-3" for a browser run, a chat run id for a chat
+    turn)."""
+    run_id: str
+
+
+@approvals_router.post("/api/approvals/rewind")
+def rewind_approvals_endpoint(body: RewindRequest, request: Request):
+    """Rewind one run (lane K, 4.7): undo every undoable change the
+    run executed, newest first. Items that cannot be undone are
+    listed in "skipped" with their reason — never silently dropped.
+    Undoing a delete is not possible (deletes have no snapshot); a
+    rewind never deletes anything itself."""
+    return gates.rewind_run(_db(request), _settings(request),
+                            body.run_id,
+                            actor=access.request_actor(request))
 
 
 # --- Dot v2: scheduled tasks ----------------------------------------------
@@ -1991,6 +2116,26 @@ async def stop_browser_agent_run(run_id: int, request: Request):
     if chat_run_id:
         registry.request_stop(chat_run_id)
     row = browser_agent.stop_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    return {"ok": True, "run": row}
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/take-control")
+async def take_control_browser_agent_run(run_id: int, request: Request):
+    """Take control (lane K, 5.3): the user takes over the browser
+    mid-task. The run stops and Dot will not touch the page again,
+    but the browser stays OPEN for the user to click and type in.
+    Idempotent like stop: taking control of a finished run reports
+    its real state."""
+    db = _db(request)
+    registry: RunRegistry = request.app.state.runs
+    chat_run_id = browser_agent._LIVE_CHAT_RUN.get(run_id)
+    if chat_run_id:
+        registry.request_stop(chat_run_id)
+    row = browser_agent.take_control(db, run_id)
     if row is None:
         return JSONResponse(
             {"error": f"browser-agent run {run_id} not found"},
