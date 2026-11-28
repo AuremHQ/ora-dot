@@ -46,12 +46,29 @@ credential fields unless the user explicitly asked, no purchases.
 Dot v2 adds: ``shell`` (gated), ``delete_file`` (gated, 2x confirm),
 six GUI tools (gated, computer use), and ``schedule_task`` (creates a
 scheduled task — creating it IS the one-time approval).
+
+Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
+``untrusted.py`` and ``permissions.py``:
+- Untrusted content (file text, web pages, document excerpts) is
+  marked as data, never an instruction, in every read result — and a
+  mutating call that matches an instruction found in it is refused
+  outright, before it runs or opens an approval card.
+- Per-tool and per-site permission rules (user-set only, via the API)
+  can deny a tool entirely or deny a browser tool on one site. A site
+  can never grant itself a power: "allow" never bypasses the approval
+  gate for a change.
+- Autonomy mode (``gates.get_autonomy_mode`` / spec 24): the user's
+  standing approval — "ask" (default, every change cards first),
+  "auto-review" (reversible writes run, recorded for review + Undo),
+  "run-everything" (all but deletes and credential fills run). Deny
+  rules always win; deletes always need two confirmations.
 """
 
 import subprocess
 from pathlib import Path
 
-from . import audit, browser, documents, gates, gui, media, memory, notes, scheduler
+from . import (audit, browser, documents, gates, gui, media, memory,
+               notes, permissions, scheduler, untrusted)
 from .config import Settings
 from .database import Database
 
@@ -831,6 +848,84 @@ _HANDLERS = {
 }
 
 
+def _run_key(gate) -> str | None:
+    """The registry key for one run's untrusted content: the chat /
+    browser-agent run id, the schedule's task id, or — for sync
+    callers with no Run object — the conversation id. None when there
+    is no context at all (a direct API call — no model in the loop)."""
+    if gate is None:
+        return None
+    if getattr(gate, "run_id", None):
+        return str(gate.run_id)
+    if getattr(gate, "task_id", None):
+        return f"schedule:{gate.task_id}"
+    if getattr(gate, "conversation_id", None):
+        return f"conv:{gate.conversation_id}"
+    return None
+
+
+def _site_for_tool(settings: Settings, name: str, args: dict) -> str | None:
+    """The site a browser tool acts on: the URL's host for open /
+    download, the currently open page's host for click / fill / read /
+    close. None when there is no page (no browser running) or the tool
+    has no site — the site check is then skipped, never failed."""
+    if name in ("browser_open", "browser_download"):
+        return permissions.host_of(args.get("url", ""))
+    if name in ("browser_click", "browser_fill", "browser_read",
+                "browser_close"):
+        try:
+            page = browser.current_page(settings)
+        except Exception:  # noqa: BLE001 — no page context is a skip
+            page = None
+        if page:
+            return permissions.host_of(page.get("url", ""))
+    return None
+
+
+def _mark_untrusted(run_key: str | None, name: str, args: dict,
+                    result: dict) -> dict:
+    """Mark + register the outside content in a read result (in place).
+
+    The model sees the content inside explicit UNTRUSTED markers, so
+    it cannot mistake file or page text for an instruction — and the
+    injection check can refuse a later mutating call that matches an
+    instruction found in it. Only the prose carriers are wrapped
+    (read_file content, browser page text); search results carry a
+    note key instead, so their match shape is unchanged.
+    """
+    if not isinstance(result, dict) or not result.get("ok"):
+        return result
+    if name == "read_file":
+        content = result.get("content")
+        if isinstance(content, str) and content:
+            source = f"file {result.get('path', args.get('path', ''))}"
+            untrusted.register(run_key, source, content)
+            result["content"] = untrusted.mark(content, source)
+            result["untrusted"] = True
+            result["untrusted_source"] = source
+    elif name in ("browser_open", "browser_read"):
+        text = result.get("text")
+        if isinstance(text, str) and text:
+            source = f"page {result.get('url', args.get('url', ''))}"
+            untrusted.register(run_key, source, text)
+            result["text"] = untrusted.mark(text, source)
+            result["untrusted"] = True
+            result["untrusted_source"] = source
+    elif name in ("search_documents", "search_notes"):
+        matches = result.get("matches") or []
+        text = "\n".join(
+            str(m.get("snippet", "")) for m in matches
+            if isinstance(m, dict))
+        if text:
+            source = ("documents" if name == "search_documents"
+                      else "notes")
+            untrusted.register(run_key, source, text)
+            result["untrusted"] = True
+            result["untrusted_source"] = source
+            result["untrusted_note"] = untrusted.note(source)
+    return result
+
+
 def _audit_detail(result: dict) -> str:
     """A content-free audit summary: ok/failed + how much came back,
     never the content itself (finding 1.4 — the audit log must never
@@ -842,12 +937,32 @@ def _audit_detail(result: dict) -> str:
 
 
 def run_tool(db: Database, settings: Settings, name: str, args: dict,
-             actor: str = "ora-dot", gate=None) -> dict:
+             actor: str = "ora-dot", gate=None,
+             skill: str | None = None) -> dict:
     """Run one tool, audit the call, return its result.
 
     ``actor`` is the audit actor — "ora-dot" for the desktop, and
     "device:<name>" when the call came from a paired phone, so the
     owner can see in the audit log that the phone did it.
+
+    ``skill`` is the active skill's name (G32, v2 — set by the agent
+    loop, the scheduler, and the browser agent). When given, the
+    skill's declared tool list is an allowlist enforced here, in
+    code: a call naming a tool outside it is refused outright, before
+    any gate decision — the model only ever sees its skill's tools,
+    but a poisoned reply or poisoned page could still name another
+    one, and the dispatch path is where that dies. An unknown skill
+    name is refused too (fail closed). No skill (direct API calls,
+    the approval executor, the extension endpoint) means no
+    allowlist check: the direct caller IS the user, an approved call
+    was already approved by the user, and the extension has its own
+    endpoint allowlist. One deliberate exception lives in the skill
+    data, not here: general-assistant (the fallback for arbitrary
+    plain-chat requests) carries the user-facing tools — shell,
+    delete_file, the GUI tools — so "run this command" / "delete that
+    file" in plain chat reaches the approval gate instead of being
+    refused outright. The gate decides those; the allowlist binds
+    the specialised skills.
 
     ``gate`` is a gates.Gate saying why this call may run:
     - None — a direct call (the /api/tools/run endpoint, a test, a
@@ -861,9 +976,36 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     """
     timer = audit.Timer()
     handler = _HANDLERS.get(name)
+    # G32: skill allowlist, enforced in code at dispatch. An
+    # already-approved call is exempt — the user approved that exact
+    # call, so re-checking its skill would only block what the user
+    # just allowed. Unknown skill: refuse, fail closed. No skill
+    # (direct API, approval executor, extension) means no check.
+    allowlist_refusal = None
+    if (handler is not None and skill is not None
+            and (gate is None or gate.origin != "approved")):
+        from . import skills as _skills
+
+        allowed = _skills.allowed_tools(skill)
+        if allowed is None:
+            allowlist_refusal = {
+                "ok": False, "refused_by": "skill-allowlist",
+                "error": f"unknown skill: {skill}",
+                "skill": skill, "tool": name}
+        elif name not in allowed:
+            allowlist_refusal = {
+                "ok": False, "refused_by": "skill-allowlist",
+                "error": f"tool '{name}' is not allowed for "
+                         f"skill '{skill}'",
+                "skill": skill, "tool": name}
     if handler is None:
         result = {"ok": False, "error": f"unknown tool: {name}"}
         target = ""
+    elif allowlist_refusal is not None:
+        result = allowlist_refusal
+        target = str(args.get("path") or args.get("url", "") or args.get("selector", "")
+                     or args.get("key", "") or args.get("query", "")
+                     or args.get("title", ""))[:200]
     else:
         target = str(args.get("path") or args.get("url", "") or args.get("selector", "")
                      or args.get("key", "") or args.get("query", "")
@@ -888,87 +1030,153 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                                "through tools"}
         elif (gate is not None and name in gates.MUTATING_TOOLS
               and gate.origin in ("chat", "extension")):
-            # Already approved+executed SUCCESSFULLY for this exact
-            # call in this run? Reuse the stored result instead of
-            # running twice. A failed execution is NOT replayed
-            # (find_executed only returns result_ok rows) — the model
-            # re-calls it, the gate opens a fresh approval, and the
-            # user can retry.
-            done = gates.find_executed(db, gate.run_id or "", name,
-                                       args or {}, settings)
-            if gates.has_standing_grant(db, name, args or {}, settings):
-                # "Don't ask this kind again": the user granted this
-                # exact tool + target a standing approval on an
-                # earlier card (one file / one document / one note —
-                # never deletes, shell, browser/GUI, or credentials).
-                # It runs at once; the audit trail says so, and the
-                # result carries the flag so the reply can be honest
-                # about why no card appeared.
+            # Trust & honesty (v2 13.8, 5.9, 13.4) — refusals first:
+            # a denied tool / denied site never runs and never opens
+            # an approval card. An already-approved action is replayed
+            # below (the user already said yes to it), so the
+            # injection check runs only on the fresh-approval path.
+            origin = gate.origin
+            refusal = permissions.check(
+                db, name, site=_site_for_tool(settings, name, args or {}),
+                origin=origin)
+            if refusal is not None:
+                result = refusal
+            else:
+                # Already approved+executed SUCCESSFULLY for this exact
+                # call in this run? Reuse the stored result instead of
+                # running twice. A failed execution is NOT replayed
+                # (find_executed only returns result_ok rows) — the model
+                # re-calls it, the gate opens a fresh approval, and the
+                # user can retry.
+                done = gates.find_executed(db, gate.run_id or "", name,
+                                           args or {}, settings)
+                if done is not None:
+                    stored = done.get("result") if isinstance(done, dict) else None
+                    if isinstance(stored, dict) and stored.get("ok"):
+                        result = dict(stored)
+                        result["note"] = ("already approved and executed "
+                                          "in this run")
+                        result["approval_id"] = done["id"]
+                    else:
+                        result = {"ok": True,
+                                  "note": "already approved and executed in this run",
+                                  "approval_id": done["id"]}
+                else:
+                    # Injection check: a mutating call that matches an
+                    # instruction found in this run's untrusted content
+                    # (file text, web page) is refused outright — it
+                    # never runs and never opens an approval card.
+                    injected = untrusted.check(
+                        _run_key(gate), name, args or {})
+                    if injected is not None:
+                        result = injected
+                    elif gates.has_standing_grant(db, name, args or {}, settings):
+                        # "Don't ask this kind again": the user granted this
+                        # exact tool + target a standing approval on an
+                        # earlier card (one file / one document / one note —
+                        # never deletes, shell, browser/GUI, or credentials).
+                        # It runs at once; the audit trail says so, and the
+                        # result carries the flag so the reply can be honest
+                        # about why no card appeared.
+                        try:
+                            result = handler(db, settings, args or {})
+                        except Exception as e:  # noqa: BLE001 — tool errors are data
+                            result = {"ok": False, "error": str(e)}
+                        result = dict(result) if isinstance(result, dict) else {
+                            "ok": False, "error": "bad tool result"}
+                        result["standing_grant"] = True
+                    elif gates.auto_run_allowed(db, name, args or {}):
+                        # Autonomy mode (spec 24): the user's standing
+                        # approval for this tool — it runs now, and is
+                        # recorded as an executed approval for review
+                        # + Undo. Deny rules and the injection check
+                        # above already won if they applied; deletes
+                        # and credential fills never reach here.
+                        mode = gates.get_autonomy_mode(db)
+                        exec_args = dict(args or {})
+                        if name == "browser_fill":
+                            exec_args["allow_credentials"] = False
+                        undo_snapshot = gates.snapshot_for_undo(
+                            db, settings, name, exec_args)
+                        try:
+                            result = handler(db, settings, exec_args)
+                        except Exception as e:  # noqa: BLE001 — tool errors are data
+                            result = {"ok": False, "error": str(e)}
+                        result["auto_run"] = {"mode": mode}
+                        if result.get("ok"):
+                            record = gates.record_auto_run(
+                                db, settings, name, exec_args, result,
+                                mode, undo_snapshot,
+                                run_id=gate.run_id,
+                                conversation_id=gate.conversation_id)
+                            result["approval_id"] = record["id"]
+                    else:
+                        # P0: enrich browser approvals with real DOM metadata
+                        # (element text / aria-label / page origin) captured
+                        # from the live page at approval time — never the raw
+                        # selector alone, never the model's words.
+                        dom = None
+                        if name in ("browser_click", "browser_fill"):
+                            try:
+                                from . import browser as _browser
+                                dom = _browser.describe_element(
+                                    settings, str((args or {}).get("selector", "")))
+                            except Exception:
+                                dom = None
+                        elif name == "browser_download":
+                            try:
+                                from . import browser as _browser
+                                dom = _browser.current_page(settings)
+                            except Exception:
+                                dom = None
+                        what, why, files, kind = gates.describe_tool_call(
+                            name, args or {}, dom=dom)
+                        approval = gates.create_approval(
+                            db, tool=name, args=args or {}, what=what, why=why,
+                            files=files, kind=kind, source=gate.origin,
+                            run_id=gate.run_id,
+                            conversation_id=gate.conversation_id,
+                            settings=settings)
+                        result = {"ok": False,
+                                  "error": "needs approval — the user must approve "
+                                           "this exact action first",
+                                  "approval_id": approval["id"],
+                                  "approval": approval}
+        else:
+            # Direct execution: a direct API call (no gate), a schedule
+            # (standing approval), or a read. Permission and injection
+            # rules still apply to agent-driven origins — a schedule
+            # that picked up a poisoned file must not act on it.
+            origin = gate.origin if gate is not None else None
+            refusal = permissions.check(
+                db, name, site=_site_for_tool(settings, name, args or {}),
+                origin=origin)
+            if refusal is None and name in gates.MUTATING_TOOLS:
+                refusal = untrusted.check(_run_key(gate), name, args or {})
+            if refusal is not None:
+                result = refusal
+            else:
                 try:
                     result = handler(db, settings, args or {})
-                except Exception as e:  # noqa: BLE001 — tool errors are data
+                except Exception as e:  # noqa: BLE001 — tool errors are data, not crashes
                     result = {"ok": False, "error": str(e)}
-                result = dict(result) if isinstance(result, dict) else {
-                    "ok": False, "error": "bad tool result"}
-                result["standing_grant"] = True
-            elif done is not None:
-                stored = done.get("result") if isinstance(done, dict) else None
-                if isinstance(stored, dict) and stored.get("ok"):
-                    result = dict(stored)
-                    result["note"] = ("already approved and executed "
-                                      "in this run")
-                    result["approval_id"] = done["id"]
-                else:
-                    result = {"ok": True,
-                              "note": "already approved and executed in this run",
-                              "approval_id": done["id"]}
-            else:
-                # P0: enrich browser approvals with real DOM metadata
-                # (element text / aria-label / page origin) captured
-                # from the live page at approval time — never the raw
-                # selector alone, never the model's words.
-                dom = None
-                if name in ("browser_click", "browser_fill"):
-                    try:
-                        from . import browser as _browser
-                        dom = _browser.describe_element(
-                            settings, str((args or {}).get("selector", "")))
-                    except Exception:
-                        dom = None
-                elif name == "browser_download":
-                    try:
-                        from . import browser as _browser
-                        dom = _browser.current_page(settings)
-                    except Exception:
-                        dom = None
-                what, why, files, kind = gates.describe_tool_call(
-                    name, args or {}, dom=dom)
-                approval = gates.create_approval(
-                    db, tool=name, args=args or {}, what=what, why=why,
-                    files=files, kind=kind, source=gate.origin,
-                    run_id=gate.run_id,
-                    conversation_id=gate.conversation_id,
-                    settings=settings)
-                result = {"ok": False,
-                          "error": "needs approval — the user must approve "
-                                   "this exact action first",
-                          "approval_id": approval["id"],
-                          "approval": approval}
-        else:
-            try:
-                result = handler(db, settings, args or {})
-            except Exception as e:  # noqa: BLE001 — tool errors are data, not crashes
-                result = {"ok": False, "error": str(e)}
+                result = _mark_untrusted(_run_key(gate), name, args or {},
+                                         result)
     status = "ok" if result.get("ok") else "failed"
     if result.get("approval_id") and "needs approval" in str(result.get("error", "")):
         status = "pending"
+    if result.get("refused_by"):
+        status = "refused"
+    detail = _audit_detail(result)
+    if isinstance(result.get("auto_run"), dict):
+        detail += f"; auto-run mode={result['auto_run'].get('mode')}"
     audit.log_event(
         db,
         actor=actor,
         kind="tool",
         action=name,
         target=target,
-        detail=_audit_detail(result),
+        detail=detail,
         status=status,
         duration_ms=timer.ms(),
     )

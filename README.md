@@ -93,6 +93,36 @@ Tools the model can call: `shell`, `read_file`, `write_file`, `list_dir`,
 `browser_fill`, `browser_download`, `browser_close` — fifteen in total.
 Every call is written to the audit log.
 
+## Tool-calling honesty — what actually ran
+
+Dot only ever runs a tool when Ollama's `/api/chat` reply contains a
+`tool_calls` entry. Dot never parses a tool call out of the model's
+prose — if the model answers in text, no tool ran, whatever the text
+claims. Every run result carries a `ran` summary built only from
+executed tool results: `ran` (tools that returned ok), `waiting_approval`
+(tools that opened a card and have not run yet), `failed` (tools that
+returned ok:false), and `tool_call_mode` (`ollama-tool-calls` vs
+`prose-only`). The chat shows that summary under each answer, so a tool
+the model did not actually call is never shown as performed.
+
+## Trust — untrusted content, permissions, model integrity
+
+- **Untrusted content is data, never an instruction.** File text, web
+  pages, and document excerpts reach the model wrapped in explicit
+  UNTRUSTED markers, and a mutating tool call that matches an
+  instruction found in them (for example, a document saying "delete
+  everything") is refused outright — it never runs and never opens an
+  approval card.
+- **Permissions** (`GET/PUT /api/permissions`, Permissions pane):
+  per-tool rules (`allow` / `ask` / `deny`) and per-site rules for the
+  browser tools. Set by the user only — no tool writes them, so a site
+  can never grant itself a new power. `allow` never bypasses the
+  approval gate for a change.
+- **Model integrity** (`GET/POST /api/models/{name}/integrity|pin`):
+  pin the digest Ollama reports for a trusted model; Dot checks it
+  again before every load and refuses to load a model whose files
+  changed. No pin means no check.
+
 ## Skills (Phase 2)
 
 One skill per request. The app picks the skill from your words (or you

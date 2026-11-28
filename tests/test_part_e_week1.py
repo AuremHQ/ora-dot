@@ -431,7 +431,7 @@ def test_tool_trace_records_calls_live(tmp_path):
     ])
     client = _client(tmp_path, adapter)
     run = client.post("/api/chat", json={
-        "message": "check the invoice"}).json()
+        "message": "examine the files"}).json()
     final = _wait_for(client, run["run_id"], "done", timeout=10)
     assert final["result"]["status"] == "ok"
     trace_entries = final["tool_trace"]
@@ -462,7 +462,7 @@ def test_sse_delivers_tool_trace(tmp_path):
     ])
     client = _client(tmp_path, adapter)
     run = client.post("/api/chat", json={
-        "message": "check the invoice"}).json()
+        "message": "examine the files"}).json()
     seen: list[list[dict]] = []
     deadline = time.monotonic() + 10
     with client.stream("GET",

@@ -662,7 +662,7 @@ async def run_chat_async(
                     if run is not None else None)
                 result = await asyncio.to_thread(
                     tools.run_tool, db, settings, name, args, actor=actor,
-                    gate=gate)
+                    gate=gate, skill=skill.name)
                 if run is not None and trace_id is not None:
                     failed, err = trace.is_failure_result(result)
                     run.trace_finish(trace_id, not failed, err)

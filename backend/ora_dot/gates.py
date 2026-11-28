@@ -48,6 +48,43 @@ from .database import Database
 
 UNDO_WINDOW_SECONDS = 60
 
+# Autonomy mode (presentation spec 24, graduated autonomy — Part B).
+# The user's standing approval for changes, stored in the preferences
+# table (key "autonomy_mode"), default "ask". The mode NEVER weakens
+# the gate — it only ever narrows what still needs a card:
+# - "ask" (default): every change opens an approval card first.
+# - "auto-review": reversible writes (file / document / note / media)
+#   run without a card, recorded as executed approvals with their
+#   60-second Undo window — the review happens after, in Approvals.
+#   Shell, GUI, browser actions, deletes, credentials still ask.
+# - "run-everything": every mutating tool runs without a card EXCEPT
+#   deletes (rule 4: two confirmations, always) and credential fills
+#   (the checkbox on the card IS the authorisation — a fill that
+#   would use a credential always asks). There is no money tool in
+#   Dot, and the browser agent already refuses buys, so "not for
+#   money" is already true; if a money tool ever appears it must be
+#   added to NEVER_AUTO_RUN here.
+# Deny rules (permissions.py) always win, in every mode: a denied
+# tool or site is refused before the mode is even consulted.
+AUTONOMY_MODES = ("ask", "auto-review", "run-everything")
+AUTONOMY_MODE_KEY = "autonomy_mode"
+AUTONOMY_DEFAULT = "ask"
+AUTONOMY_LABELS = {
+    "ask": "Ask before acting",
+    "auto-review": "Auto-review",
+    "run-everything": "Run everything",
+}
+
+# Reversible writes: the only tools auto-review lets run uncarded.
+AUTO_REVIEW_TOOLS = {
+    "write_file", "save_document", "save_note",
+    "media_banner", "media_image_resize", "media_video_trim",
+    "media_audio_trim",
+}
+
+# Tools that NEVER auto-run, in any mode.
+NEVER_AUTO_RUN = {"delete_file"}
+
 # Tools that only read: they run at once inside a user request or a
 # schedule. Everything else is a change and needs an approval card
 # (or standing approval from a schedule / a direct API call).
@@ -114,6 +151,92 @@ def _now() -> datetime:
 
 def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(timezone.utc).isoformat() if dt else None
+
+
+def get_autonomy_mode(db: Database) -> str:
+    """The user's autonomy mode, "ask" when never set."""
+    from . import profile
+
+    mode = profile.get_preference(db, AUTONOMY_MODE_KEY, AUTONOMY_DEFAULT)
+    return mode if mode in AUTONOMY_MODES else AUTONOMY_DEFAULT
+
+
+def set_autonomy_mode(db: Database, mode: str) -> dict:
+    """Store the user's autonomy mode. Returns {"ok", "mode"} or an
+    error for an unknown mode. Audit-logged by the API caller."""
+    from . import profile
+
+    if mode not in AUTONOMY_MODES:
+        return {"ok": False,
+                "error": f"mode must be one of {AUTONOMY_MODES}"}
+    profile.set_preference(db, AUTONOMY_MODE_KEY, mode)
+    return {"ok": True, "mode": mode,
+            "label": AUTONOMY_LABELS[mode]}
+
+
+def auto_run_allowed(db: Database, tool: str, args: dict) -> bool:
+    """May this mutating tool run without an approval card under the
+    user's current autonomy mode? Deny rules are checked BEFORE this
+    (in tools.run_tool), so a denial always wins. Deletes never
+    auto-run; a credential fill never auto-runs."""
+    mode = get_autonomy_mode(db)
+    if mode == AUTONOMY_DEFAULT:
+        return False
+    if tool in NEVER_AUTO_RUN:
+        return False
+    if tool == "browser_fill" and bool((args or {}).get("allow_credentials")):
+        return False
+    if mode == "auto-review":
+        return tool in AUTO_REVIEW_TOOLS
+    if mode == "run-everything":
+        return tool in MUTATING_TOOLS
+    return False
+
+
+def snapshot_for_undo(db: Database, settings, tool: str,
+                      args: dict) -> dict | None:
+    """The pre-execution snapshot for a run that will execute without
+    a card, so its Undo window can be recorded afterwards."""
+    return _snapshot_before(db, settings, tool, args or {})
+
+
+def record_auto_run(db: Database, settings, tool: str, args: dict,
+                    result: dict, mode: str,
+                    snapshot: dict | None,
+                    run_id: str | None = None,
+                    conversation_id: str | None = None) -> dict:
+    """Record an action that ran under the user's standing mode
+    approval as an EXECUTED approval row — so it shows in Approvals
+    History with its 60-second Undo window (file writes), exactly
+    like an approved action. The review surface for auto-review /
+    run-everything: nothing runs silently and unlisted.
+    Mirrors approve()'s outcome columns."""
+    what, why, files, kind = describe_tool_call(tool, args or {})
+    undo_until = None
+    if result.get("ok") and snapshot is not None:
+        undo_until = _iso(_now() + timedelta(seconds=UNDO_WINDOW_SECONDS))
+    safe_result = dict(result) if isinstance(result, dict) else {"ok": False}
+    safe_result.pop("value", None)
+    db.execute(
+        "INSERT INTO approvals (kind, tool, args_json, what, why, "
+        "files_json, status, confirmations, confirmations_required, "
+        "source, run_id, conversation_id, decided_at, executed_at, "
+        "undo_until, undo_data_json, result_ok, result_json, "
+        "credential_authorized, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'executed', 1, 1, ?, ?, ?, ?, ?, ?, "
+        "?, ?, ?, 0, ?)",
+        (kind, tool, json.dumps(args, default=str), what, why,
+         json.dumps(files, default=str), f"auto:{mode}", run_id,
+         conversation_id, _iso(_now()), _iso(_now()), undo_until,
+         json.dumps(snapshot, default=str) if snapshot is not None else None,
+         1 if safe_result.get("ok") else 0,
+         json.dumps(safe_result, default=str)[:4000], _iso(_now())),
+    )
+    row = db.query_one(
+        "SELECT * FROM approvals ORDER BY id DESC LIMIT 1")
+    audit.log_event(db, actor="gate", kind="approval", action="auto-run",
+                    target=tool, detail=f"mode={mode}", status="ok")
+    return _public(row)
 
 
 # --- approval records ------------------------------------------------------
