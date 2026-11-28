@@ -5,6 +5,7 @@ import {
   type PluginEntry,
   type PluginRefusal,
 } from "../api/client";
+import EmptyState from "./EmptyState";
 
 /** Skills & Plugins — LIVE (Phase 2, wired to /api/plugins/*).
  *
@@ -35,6 +36,10 @@ export default function SkillsPane() {
   const [builtin, setBuiltin] = useState<BuiltinPlugin[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // Empty-state kinds (spec 9b): a failed list load gets the error
+  // kind with Retry — it must not look like "no skills installed".
+  const [loadError, setLoadError] = useState("");
+  const [hadItems, setHadItems] = useState(false);
   const [installPath, setInstallPath] = useState("");
   // The install the user is being asked to approve (path + label).
   const [pendingInstall, setPendingInstall] = useState<{ path: string; label: string } | null>(null);
@@ -50,9 +55,14 @@ export default function SkillsPane() {
         setPlugins(listed.plugins);
         setRefused(listed.refused);
         setBuiltin(built.builtin);
+        if (listed.plugins.length > 0) setHadItems(true);
         setError("");
+        setLoadError("");
       })
-      .catch((e) => setError(String(e)))
+      .catch((e) => {
+        setError(String(e));
+        setLoadError(String(e));
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -126,7 +136,7 @@ export default function SkillsPane() {
         for safety before anything is installed.
       </p>
       {loading && <p className="hint">Loading…</p>}
-      {error && (
+      {error && !(loadError && plugins.length === 0) && (
         <p className="hint">
           <b>Something went wrong:</b> {error}
         </p>
@@ -165,6 +175,7 @@ export default function SkillsPane() {
         </small>
         <div className="form row">
           <input
+            id="skill-install-path"
             value={installPath}
             onChange={(e) => setInstallPath(e.target.value)}
             placeholder="Skill folder path, e.g. C:\Users\Teji\skills\my-skill"
@@ -200,9 +211,38 @@ export default function SkillsPane() {
       </div>
 
       <h3>Installed skills</h3>
-      {plugins.length === 0 && !loading && (
-        <p className="hint">No extra skills installed yet.</p>
+      {loadError && plugins.length === 0 && !loading && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load installed skills."
+          body={`The list failed to load (${loadError}). No skill was uninstalled — try again.`}
+          onRetry={refresh}
+        />
       )}
+      {!loadError &&
+        plugins.length === 0 &&
+        !loading &&
+        (hadItems ? (
+          <EmptyState
+            kind="cleared"
+            title="No extra skills installed."
+            body="The last extra skill was uninstalled. Built-in skills still ship with Dot."
+            actionLabel="Install a skill"
+            onAction={() => {
+              document.getElementById("skill-install-path")?.focus();
+            }}
+          />
+        ) : (
+          <EmptyState
+            kind="first-use"
+            title="No extra skills installed yet."
+            body="Built-in skills ship with Dot. Install an extra one from a local folder above — it is scanned first, and a critical or high finding blocks the install."
+            actionLabel="Install your first skill"
+            onAction={() => {
+              document.getElementById("skill-install-path")?.focus();
+            }}
+          />
+        ))}
       {plugins.map((p) => (
         <div key={p.name} className="card">
           <b>{p.name}</b>

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type MemoryItem } from "../api/client";
+import EmptyState from "./EmptyState";
 
 const KINDS = ["preference", "fact", "instruction", "project"];
 
@@ -16,12 +17,27 @@ export default function MemoryPane() {
   const [content, setContent] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Empty-state kinds (spec 9b): never "No memory" while loading,
+  // and a failed load gets the error kind with Retry.
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const [loadError, setLoadError] = useState("");
+  const [hadItems, setHadItems] = useState(false);
 
   const refresh = useCallback(() => {
     api.memory
       .list()
-      .then((d) => setItems(d.memory))
-      .catch((e) => setError(String(e)));
+      .then((d) => {
+        setItems(d.memory);
+        if (d.memory.length > 0) setHadItems(true);
+        setLoadError("");
+        loadedRef.current = true;
+        setLoaded(true);
+      })
+      .catch((e) => {
+        if (!loadedRef.current) setLoadError(String(e));
+        else setError(String(e));
+      });
   }, []);
 
   useEffect(refresh, [refresh]);
@@ -78,6 +94,7 @@ export default function MemoryPane() {
       {error && <p className="error">{error}</p>}
       <div className="form">
         <input
+          id="new-memory-key"
           value={key}
           onChange={(e) => setKey(e.target.value)}
           placeholder="Key — e.g. preferred editor"
@@ -99,7 +116,39 @@ export default function MemoryPane() {
           Add memory
         </button>
       </div>
-      {items.length === 0 && <p className="hint">No memory yet.</p>}
+      {!loaded && !loadError && <p className="hint">Loading…</p>}
+      {loadError && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load memory."
+          body={`The list failed to load (${loadError}). Nothing was forgotten — try again.`}
+          onRetry={refresh}
+        />
+      )}
+      {!loadError &&
+        loaded &&
+        items.length === 0 &&
+        (hadItems ? (
+          <EmptyState
+            kind="cleared"
+            title="No memory left."
+            body="You deleted the last memory. Add a new one above."
+            actionLabel="Add a memory"
+            onAction={() => {
+              document.getElementById("new-memory-key")?.focus();
+            }}
+          />
+        ) : (
+          <EmptyState
+            kind="first-use"
+            title="No memory yet."
+            body="Add your first memory — only approved items are used, and things Dot proposes wait here until you approve them."
+            actionLabel="Add your first memory"
+            onAction={() => {
+              document.getElementById("new-memory-key")?.focus();
+            }}
+          />
+        ))}
       {items.map((m) => (
         <div key={m.id} className="card">
           <b>{m.key}</b>

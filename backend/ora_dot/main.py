@@ -23,7 +23,7 @@ from .api import (
     health_router, hello_router, integrity_router, local_router, mcp_router, media_router,
     memory_router, notes_router, notifications_router, pairing_router, permissions_router,
     plugins_router, profile_router, projects_router, prompts_router,
-    recall_router, setup_router, skills_router,
+    recall_router, setup_router, settings_router, skills_router,
     tasks_router, tools_router, vault_router, voice_router,
 )
 from .api.desktop import desktop_router
@@ -111,6 +111,7 @@ def create_app() -> FastAPI:
     app.include_router(setup_router)
     app.include_router(pairing_router)
     app.include_router(profile_router)
+    app.include_router(settings_router)
     app.include_router(autopilot_router)
     app.include_router(approvals_router)
     app.include_router(tasks_router)

@@ -4,6 +4,7 @@ import {
   type DocumentMatch,
   type DocumentRow,
 } from "../api/client";
+import EmptyState from "./EmptyState";
 
 interface LocalLink {
   id: number;
@@ -39,6 +40,15 @@ export default function DocumentsPane({
   const [regPath, setRegPath] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Empty-state kinds (spec 9b): the list is never called empty
+  // while it is still loading, and a failed load never looks like a
+  // true empty — it gets the error kind with Retry. `hadItems`
+  // tells first-use apart from cleared: once this session has seen
+  // a document, an empty list means the user cleared it.
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const [loadError, setLoadError] = useState("");
+  const [hadItems, setHadItems] = useState(false);
   const [fileName, setFileName] = useState("");
   const [dragging, setDragging] = useState(false);
   const [links, setLinks] = useState<LocalLink[]>([]);
@@ -51,9 +61,20 @@ export default function DocumentsPane({
     (q?: string) => {
       api.documents
         .list(q || undefined)
-        .then((d) => setDocs(d.documents))
+        .then((d) => {
+          setDocs(d.documents);
+          if (d.documents.length > 0) setHadItems(true);
+          setLoadError("");
+          loadedRef.current = true;
+          setLoaded(true);
+        })
         .catch((e) => {
-          setError(String(e));
+          // Only the first load becomes the error empty — a later
+          // search failure keeps the list and shows the error line.
+          // The error card names the failure, so the top error line
+          // stays silent for the first load (no double reporting).
+          if (!loadedRef.current) setLoadError(String(e));
+          else setError(String(e));
           onError?.(String(e));
         });
     },
@@ -228,6 +249,7 @@ export default function DocumentsPane({
       </div>
       <div className="form">
         <input
+          id="new-doc-title"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="New document title"
@@ -287,7 +309,53 @@ export default function DocumentsPane({
           Register file
         </button>
       </div>
-      {docs.length === 0 && <p className="hint">No documents yet.</p>}
+      {!loaded && !loadError && <p className="hint">Loading…</p>}
+      {loadError && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load documents."
+          body={`The list failed to load (${loadError}). No document was deleted — try again.`}
+          onRetry={() => refresh(query || undefined)}
+        />
+      )}
+      {!loadError && loaded && docs.length === 0 && query.trim() !== "" && (
+        <EmptyState
+          kind="no-results"
+          title="Nothing matched that search."
+          body="The search looked at titles and content."
+          query={query.trim()}
+          actionLabel="Clear search"
+          onAction={() => {
+            setQuery("");
+            refresh();
+          }}
+        />
+      )}
+      {!loadError &&
+        loaded &&
+        docs.length === 0 &&
+        query.trim() === "" &&
+        (hadItems ? (
+          <EmptyState
+            kind="cleared"
+            title="No documents left."
+            body="You deleted the last document. Add a new one below, or drop a .txt or .md file on this panel."
+            actionLabel="Add a document"
+            onAction={() => {
+              document.getElementById("new-doc-title")?.focus();
+            }}
+          />
+        ) : (
+          <EmptyState
+            kind="first-use"
+            title="No documents yet."
+            body="Add your first document — Dot can summarize, draft, and compare what you add here, and cite it in chat."
+            actionLabel="Add your first document"
+            onAction={() => {
+              document.getElementById("new-doc-title")?.focus();
+            }}
+          />
+        ))}
       {docs.map((d) => (
         <div key={d.id} className="card">
           <b>{d.title}</b>
@@ -326,6 +394,7 @@ export default function DocumentsPane({
       </div>
       <div className="form">
         <input
+          id="new-link-label"
           value={linkLabel}
           onChange={(e) => setLinkLabel(e.target.value)}
           placeholder="Link name — e.g. Proposal PDF"
@@ -339,7 +408,17 @@ export default function DocumentsPane({
           Add link
         </button>
       </div>
-      {links.length === 0 && <p className="hint">No links added yet.</p>}
+      {links.length === 0 && (
+        <EmptyState
+          kind="first-use"
+          title="No links added yet."
+          body="Links live only in this browser session, and Dot does not read them yet — add one above as a bookmark."
+          actionLabel="Add your first link"
+          onAction={() => {
+            document.getElementById("new-link-label")?.focus();
+          }}
+        />
+      )}
       {links.map((l) => (
         <div key={l.id} className="card">
           <b>{l.label}</b>

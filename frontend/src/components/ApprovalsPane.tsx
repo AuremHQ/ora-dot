@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, formatBytes, type Approval, type StandingGrant } from "../api/client";
 import ApprovalCard, { displayApprovalWhat } from "./ApprovalCard";
+import EmptyState from "./EmptyState";
 
 /** Approvals — LIVE (Dot v2). The list comes from the server
  * (GET /api/approvals): pending cards first, then history. A delete
@@ -14,6 +15,8 @@ import ApprovalCard, { displayApprovalWhat } from "./ApprovalCard";
 export default function ApprovalsPane({
   approvals,
   loading,
+  loadError,
+  onRetryApprovals,
   onApprove,
   onReject,
   onUndo,
@@ -21,6 +24,10 @@ export default function ApprovalsPane({
 }: {
   approvals: Approval[];
   loading: boolean;
+  /** The last load failed — the pane shows the error empty (Retry),
+   * never a bare "nothing waiting". */
+  loadError: string;
+  onRetryApprovals: () => void;
   // P0: the credential checkbox value rides with the approval.
   onApprove: (
     id: number,
@@ -96,8 +103,21 @@ export default function ApprovalsPane({
           Decided
         </button>
       </div>
-      {showWaiting && waiting.length === 0 && !loading && (
-        <div className="empty">No approvals waiting.</div>
+      {loadError && !loading && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load approvals."
+          body={`The list failed to load (${loadError}). Nothing was decided — try again.`}
+          onRetry={onRetryApprovals}
+        />
+      )}
+      {showWaiting && !loadError && waiting.length === 0 && !loading && (
+        <EmptyState
+          kind="cleared"
+          title="No approvals waiting."
+          body="Dot asks here when it needs you — nothing is waiting right now."
+        />
+
       )}
       {showWaiting &&
         waiting.map((a) => (
