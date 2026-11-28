@@ -236,6 +236,20 @@ async def run_task(db: Database, settings, adapter, task: dict,
     audit.log_event(db, actor=actor, kind="schedule", action="run",
                     target=task["name"], detail=f"status={status}",
                     status=status)
+    # Lane H (spec 6): a finished scheduled task is a long job — one
+    # toast, OS-eligible when Dot is backgrounded. A FAILED run
+    # notifies nothing: never an error in a toast.
+    if status == "ok":
+        try:
+            from .notifications import notify
+
+            notify(db, "task",
+                   f"Scheduled task finished: {task['name']}",
+                   f"Status: {status}. {detail}",
+                   os_eligible=True, long_task=True,
+                   job_key=f"task:{task_id}")
+        except Exception:
+            pass
     return result
 
 

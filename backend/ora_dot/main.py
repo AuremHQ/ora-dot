@@ -16,12 +16,12 @@ from fastapi.staticfiles import StaticFiles
 from . import browser, pairing, scheduler, tokenizer
 from .access import DeviceAuthMiddleware
 from .api import (
-    approvals_router, audit_router, autopilot_router, browser_agent_router,
-    browser_router,
+    approvals_router, audit_router, autopilot_router, backup_router,
+    browser_agent_router, browser_router,
     chat_router, citations_router, connectors_router, data_router, documents_router,
-    extension_router,
+    downloads_router, extension_router,
     health_router, hello_router, integrity_router, local_router, mcp_router, media_router,
-    memory_router, notes_router, pairing_router, permissions_router,
+    memory_router, notes_router, notifications_router, pairing_router, permissions_router,
     plugins_router, profile_router, projects_router, prompts_router,
     recall_router, setup_router, skills_router,
     tasks_router, tools_router, vault_router, voice_router,
@@ -122,6 +122,9 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(voice_router)
     app.include_router(vault_router)
+    app.include_router(notifications_router)
+    app.include_router(backup_router)
+    app.include_router(downloads_router)
     # Lane G: MCP servers + connectors (Gmail first) + local API.
     app.include_router(mcp_router)
     app.include_router(connectors_router)
