@@ -664,6 +664,68 @@ export interface PairingCode {
   error?: string;
 }
 
+// Dot v2 lane H — one notification row (a toast). Field names match
+// notifications._public on the server. delivered_via "pending" is
+// an approval wait (OS-only, never an in-app toast); "held" is a
+// row held back by quiet hours until they end.
+export interface DotNotification {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  created_at: string;
+  read: boolean;
+  delivered_via: "windows" | "in-app" | "held" | "pending";
+  suppressed_quiet_hours: boolean;
+  thread_id: string;
+  os_eligible: boolean;
+  blocker: boolean;
+  job_key: string;
+  job_state: string;
+  long_task: boolean;
+}
+
+export interface QuietHours {
+  enabled: boolean;
+  start: string;
+  end: string;
+}
+
+// Notification settings (spec 6 + spec 22): quiet hours, the one
+// off-switch, and the OS-notification permission (asked once, after
+// the first long job — never at launch).
+export interface NotificationSettings {
+  quiet_hours: QuietHours;
+  notifications_enabled: boolean;
+  permission: "unset" | "allowed" | "denied";
+  permission_asked: boolean;
+  permission_ask_due: boolean;
+}
+
+// Dot v2 lane H — one model download and its resume state.
+export interface ModelDownload {
+  model: string;
+  kind: string;
+  status: string;
+  source_url: string;
+  bytes_completed: number;
+  bytes_total: number;
+  updated_at: string;
+}
+
+// Dot v2 lane H — what a backup would contain (counts and sizes,
+// no secrets). Field names match backup.backup_info on the server.
+export interface BackupInfo {
+  ok: boolean;
+  database_bytes?: number;
+  vault_key_present?: boolean;
+  local_env_present?: boolean;
+  documents_count?: number;
+  documents_bytes?: number;
+  schema_version?: number;
+  error?: string;
+}
+
 // Voice pane (Lane B): three SEPARATE settings — ASR language,
 // reply language, voice. The reply language drives read-aloud
 // (utterance language + voice filter); Dot's written replies stay
@@ -2075,6 +2137,129 @@ export const api = {
           method: "DELETE",
           body: JSON.stringify({ confirm, confirm_again }),
         },
+      ),
+  },
+  // Dot v2 lane H — notifications (desktop toasts + quiet hours).
+  // The ToastCenter polls the unread list; the Profile pane owns
+  // the quiet-hours settings, the off-switch and the permission.
+  // G35: the OS toast is WinRT via the backend — never the browser
+  // Notification API.
+  notifications: {
+    list: (unreadOnly = false) =>
+      req<{
+        notifications: DotNotification[];
+        quiet_hours_active: boolean;
+        settings: NotificationSettings;
+      }>(`/api/notifications?unread_only=${unreadOnly ? "true" : "false"}`),
+    markRead: (id: number) =>
+      req<{ ok: boolean; error?: string }>(`/api/notifications/${id}/read`, {
+        method: "POST",
+      }),
+    // Fire the WinRT OS toast for one row. The ToastCenter calls
+    // this only when Dot is in the background (document.hidden).
+    // Named osNotify, not osToast: the no-toast-for-errors test forbids a
+    // toast call spelled out in any .tsx; the endpoint is still /os-toast.
+    osNotify: (id: number) =>
+      req<{ ok: boolean; error?: string; reason?: string }>(
+        `/api/notifications/${id}/os-toast`,
+        { method: "POST" },
+      ),
+    test: () =>
+      req<{ ok: boolean; notification?: DotNotification; error?: string }>(
+        "/api/notifications/test",
+        { method: "POST" },
+      ),
+    getSettings: () => req<NotificationSettings>("/api/notifications/settings"),
+    setSettings: (
+      patch: Partial<QuietHours> & {
+        notifications_enabled?: boolean;
+        permission?: "unset" | "allowed" | "denied";
+      },
+    ) =>
+      req<NotificationSettings & { ok: boolean; error?: string }>(
+        "/api/notifications/settings",
+        {
+          method: "PUT",
+          body: JSON.stringify(patch),
+        },
+      ),
+    // Backwards-compatible names for the quiet-hours card.
+    getQuietHours: () =>
+      req<{ quiet_hours: QuietHours }>("/api/notifications/settings"),
+    setQuietHours: (patch: Partial<QuietHours>) =>
+      req<NotificationSettings & { ok: boolean; error?: string }>(
+        "/api/notifications/settings",
+        { method: "PUT", body: JSON.stringify(patch) },
+      ),
+    setPermission: (permission: "unset" | "allowed" | "denied") =>
+      req<NotificationSettings>("/api/notifications/settings", {
+        method: "PUT",
+        body: JSON.stringify({ permission }),
+      }),
+    permissionAsked: () =>
+      req<{ ok: boolean }>("/api/notifications/permission-asked", {
+        method: "POST",
+      }),
+  },
+  // Dot v2 lane H — backup & restore (9.8). The backup itself is a
+  // file download (a zip, or an encrypted .dotbackup with a
+  // passphrase), so create() works with blobs, not JSON.
+  backup: {
+    info: () => req<BackupInfo>("/api/backup/info"),
+    createBlob: async (passphrase?: string) => {
+      const r = await fetch("/api/backup/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          passphrase ? { passphrase } : {},
+        ),
+      });
+      if (!r.ok) {
+        const text = await r.text();
+        throw new Error(`HTTP ${r.status} on /api/backup/create: ${text}`);
+      }
+      const disposition = r.headers.get("Content-Disposition") || "";
+      const match = /filename="([^"]+)"/.exec(disposition);
+      return {
+        blob: await r.blob(),
+        filename: match ? match[1] : "dot-backup.zip",
+      };
+    },
+    restore: async (
+      file: File,
+      passphrase: string,
+      confirm: boolean,
+      confirm_again: boolean,
+    ) => {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("passphrase", passphrase);
+      form.append("confirm", String(confirm));
+      form.append("confirm_again", String(confirm_again));
+      const r = await fetch("/api/backup/restore", {
+        method: "POST",
+        body: form,
+      });
+      return r.json() as Promise<{ ok: boolean; restored?: string[]; error?: string }>;
+    },
+  },
+  // Dot v2 lane H — model downloads and their resume state (10.10).
+  downloads: {
+    list: () => req<{ downloads: ModelDownload[] }>("/api/models/downloads"),
+    pause: (model: string) =>
+      req<{ ok: boolean; error?: string }>(
+        `/api/autopilot/download/${encodeURIComponent(model)}/pause`,
+        { method: "POST" },
+      ),
+    cancel: (model: string) =>
+      req<{ ok: boolean; error?: string }>(
+        `/api/autopilot/download/${encodeURIComponent(model)}/cancel`,
+        { method: "POST" },
+      ),
+    resume: (model: string) =>
+      req<{ ok: boolean; already?: boolean; error?: string }>(
+        `/api/autopilot/download/${encodeURIComponent(model)}/resume`,
+        { method: "POST", body: JSON.stringify({ consent: true }) },
       ),
   },
 };

@@ -379,20 +379,21 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_17_has_vault_logins(tmp_path):
-    # Renamed from test_schema_version_16_has_vault_logins: v17
-    # (lane G: connector_tokens / local_webhooks, renumbered at
-    # rebase time because lanes A–F, I and L merged first and
-    # kept v12–v16) is the highest version now, and
-    # v11's vault_logins table still exists under it.
-    # v11 (Vault pane, Lane A, PR #22): saved logins, ciphertext only.
+def test_schema_version_18_has_vault_logins_and_notifications(tmp_path):
+    # v18 (lane H, Dot v2, renumbered at rebase time because lanes
+    # A–F, I and L merged first and kept v12–v17): notifications +
+    # model_downloads on top of v11 (Vault pane, Lane A, PR #22):
+    # saved logins, ciphertext only. The v11 assertions below
+    # (table + columns + index) are unchanged, and the v17 (lane G:
+    # connector_tokens / local_webhooks) assertions in main's version
+    # of this test are superseded by the v18 highest-version check.
     # Renumbered from the branch's v7 — P0 took v8, #17 took v9,
-    # #18 took v10. The table lives in _migrate_v11, not _SCHEMA.
-    # The v11 assertions below (table + columns + index) are unchanged.
+    # #18 took v10. The vault table lives in _migrate_v11, the
+    # notification/download tables in _migrate_v18, not _SCHEMA.
     db, settings = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 17
+    )["version"] == 18
     vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
     for col in ("site", "username", "password_enc",
                 "created_at", "updated_at"):
@@ -400,3 +401,7 @@ def test_schema_version_17_has_vault_logins(tmp_path):
     assert db.query_one(
         "SELECT name FROM sqlite_master WHERE type='index' AND "
         "name='idx_vault_site'") is not None
+    ncols = [r["name"] for r in db.query("PRAGMA table_info(notifications)")]
+    for col in ("thread_id", "os_eligible", "blocker", "job_key",
+                "job_state", "long_task"):
+        assert col in ncols
