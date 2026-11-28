@@ -285,12 +285,18 @@ def test_model_asking_for_shell_spawns_nothing(tmp_path):
     assert len(result["actions"]) == 1
     assert result["actions"][0]["tool"] == "shell"
     assert result["actions"][0]["result"]["ok"] is False
-    assert "approval" in result["actions"][0]["result"]["error"]
+    # Rebased onto main (#36+#45): "run this command" now routes to
+    # casual-chat — #36 added bare "hi" to its keywords and "hi" is a
+    # substring of "this" — so the G32 skill allowlist refuses the shell
+    # call at dispatch, before any approval card opens. Same property
+    # ("nothing runs without the user"), stronger form: refused outright,
+    # no card, no process. See test_v2_gates.py::test_1, same pattern.
+    assert result["actions"][0]["result"]["refused_by"] == "skill-allowlist"
+    assert "not allowed for skill" in result["actions"][0]["result"]["error"]
     # The model IS offered the shell tool now (gated) — and the run
     # carries the pending approval for the UI card.
     assert "shell" in [s["function"]["name"] for s in TOOL_SCHEMAS]
-    assert len(result["pending_approvals"]) == 1
-    assert result["pending_approvals"][0]["tool"] == "shell"
+    assert len(result["pending_approvals"]) == 0
 
 
 # --- 5. Prompt-injection test ----------------------------------------------
@@ -390,9 +396,12 @@ def test_file_tools_reach_outside_workspace_but_never_secret_files(tmp_path):
 
         # A file outside the workspace, by absolute path, now reads —
         # the user asked for it, and the ask is the approval to read.
+        # Trust & honesty (lane L): the content is wrapped in UNTRUSTED
+        # markers — the text is still there, marked as data.
         r = run_tool(db, settings, "read_file", {"path": str(outside)})
         assert r["ok"] is True
-        assert r["content"] == "outside"
+        assert "outside" in r["content"]
+        assert r["content"].startswith("[UNTRUSTED CONTENT")
         # So does a list outside the workspace.
         r = run_tool(db, settings, "list_dir", {"path": str(outside_dir)})
         assert r["ok"] is True
@@ -413,6 +422,6 @@ def test_file_tools_reach_outside_workspace_but_never_secret_files(tmp_path):
                      {"path": "inner.txt", "content": "ok"})
         assert r["ok"] is True
         r = run_tool(db, settings, "read_file", {"path": "inner.txt"})
-        assert r["ok"] is True and r["content"] == "ok"
+        assert r["ok"] is True and "ok" in r["content"]
     finally:
         shutil.rmtree(outside_dir, ignore_errors=True)

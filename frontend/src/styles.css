@@ -153,6 +153,23 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   padding: 5px 9px;
   border-radius: var(--radius-pill);
 }
+/* Autonomy mode pill (spec 24): always visible next to the model
+ * pill, a button into trust settings. Same pill shape as Local, but
+ * a button — never green, never alarming, because "ask" is the
+ * default and the mode itself is not a warning. */
+.pill-mode {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 13px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pill-mode:hover { border-color: var(--accent); }
+
 /* Ollama is down: same pill shape, muted — never green. Shown only
  * once /api/health has answered, so the pill is a real check. */
 .pill-offline {
@@ -263,6 +280,9 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .src-gone { color: var(--danger); font-size: 13px; margin-top: 6px; }
 .missing-note { color: var(--warn); font-size: 13px; margin-top: 8px; }
 .invalid-note { color: var(--danger); font-size: 13px; margin-top: 8px; }
+/* What actually ran (v2 lane L): plain line under an answer, built
+ * only from executed tool results — never from the reply text. */
+.ran-note { color: var(--muted); font-size: 13px; margin-top: 8px; }
 .answer ul { margin: 0 0 10px 20px; line-height: 1.6; font-size: 15px; }
 .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .btn {

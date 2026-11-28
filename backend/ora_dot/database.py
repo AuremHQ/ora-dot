@@ -28,6 +28,9 @@
 - vault_logins (v11): Password Vault saved logins. password_enc holds
   the Fernet ciphertext of the password, never the password itself —
   the key lives in <data_dir>/vault.key (0600), never in the DB.
+- tool_permissions / site_permissions (v12, version-neutral like
+  preferences): per-tool and per-site permission rules, user-set only
+  via the API — a site can never grant itself a power.
 - conversations.summary (v12, lane A streaming-context): the auto
   summary of the dropped earlier turns, so the next turn (and the
   next session) can pick up where the chat left off.
@@ -258,6 +261,28 @@ CREATE TABLE IF NOT EXISTS preferences (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+-- v12 (Dot v2 trust & honesty, lane L): per-tool and per-site
+-- permission rules. Written ONLY by the user through the
+-- token-protected API — never by the model, never by page or file
+-- content (no tool writes them). mode is 'allow' | 'ask' | 'deny';
+-- no row means 'ask' (the existing gate behaviour). A site rule
+-- covers browser tools only, keyed by lowercased host. Like the
+-- `preferences` table, these are created idempotently on every init,
+-- so no version bump is needed.
+CREATE TABLE IF NOT EXISTS tool_permissions (
+    tool TEXT PRIMARY KEY,
+    mode TEXT NOT NULL DEFAULT 'ask',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS site_permissions (
+    site TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'ask',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (site, tool)
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);

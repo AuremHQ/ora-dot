@@ -6,6 +6,19 @@ user's own machine needs none.
 
 Chat uses Ollama's /api/chat with native tool calling. If a model cannot do
 tool calls, the agent loop still works: it treats the reply as plain text.
+
+Tool-calling honesty (v2 item 15.7): Dot only ever runs a tool when
+Ollama's /api/chat reply contains a ``tool_calls`` entry. Dot NEVER
+parses a tool call out of the model's prose — if the model answers in
+text, no tool ran, whatever the text claims. ``last_tool_call_mode``
+records, per call, whether the reply carried Ollama tool calls
+("ollama-tool-calls") or was prose only ("prose-only"), so the run
+result can show what actually ran instead of what the reply says ran.
+
+Model integrity (v2 item 9.10): before every chat call, the adapter
+checks the model's manifest digest against the user's pin (see
+model_integrity.py). A pinned model whose digest no longer matches
+refuses to load — OllamaError, no reply, no silent fallback.
 """
 
 import asyncio
@@ -13,6 +26,7 @@ import json
 
 import httpx
 
+from . import model_integrity
 from .config import Settings
 
 # HOUSE RULE 1 — TEMP LOCK (Teji, 2026-11-26, in-house rule, all
@@ -39,16 +53,25 @@ class OllamaError(RuntimeError):
 
 class OllamaAdapter:
     def __init__(self, settings: Settings):
+        self.settings = settings
         self.base_url = settings.ollama_url
         self.model = settings.model
         self.timeout = settings.chat_timeout_seconds
+        # Honesty record for the last chat call: "ollama-tool-calls"
+        # when Ollama's reply carried tool_calls, "prose-only" when
+        # it did not. Set by chat()/achat() on every call.
+        self.last_tool_call_mode: str | None = None
         # Lane A: the context window and GPU layers come from settings
         # (env ORA_DOT_NUM_CTX / ORA_DOT_NUM_GPU), defaulting to the
         # module constants below. NUM_CTX stays the default so the
         # temp-lock payload test's 8192 still holds.
-        self.settings = settings
         self.num_ctx = getattr(settings, "num_ctx", NUM_CTX)
         self.num_gpu = getattr(settings, "num_gpu", -1)
+
+    def verify_model(self, name: str | None = None) -> dict:
+        """The integrity verdict for one model (see model_integrity)."""
+        return model_integrity.verify_model(
+            self.settings, self, name or self.model)
 
     def num_ctx_for(self, model: str | None = None,
                     parameter_size: str | None = None) -> int:
@@ -125,6 +148,11 @@ class OllamaAdapter:
         {"role": "assistant", "content": "...", "tool_calls": [...]}.
         Raises OllamaError on any failure — the caller decides what to do.
         """
+        # Integrity first: a pinned model whose files changed refuses
+        # to load (model_integrity raises OllamaError). No pin means
+        # no check — the model loads as before.
+        model_integrity.require_verified(
+            self.settings, self, model or self.model)
         payload: dict = {
             "model": model or self.model,
             "messages": messages,
@@ -150,6 +178,11 @@ class OllamaAdapter:
         msg = r.json().get("message", {})
         if not isinstance(msg, dict):
             raise OllamaError(f"unexpected Ollama reply: {str(r.json())[:300]}")
+        # Honesty: record how this reply's tool calls were produced.
+        # Tool calls come ONLY from Ollama's tool_calls field — never
+        # parsed out of prose.
+        self.last_tool_call_mode = (
+            "ollama-tool-calls" if msg.get("tool_calls") else "prose-only")
         return msg
 
     async def achat_stream(self, messages: list[dict],
@@ -227,6 +260,10 @@ class OllamaAdapter:
         cancelled mid-flight, so it stays for callers that do not need
         Stop (smoke tests, one-shot scripts).
         """
+        # Integrity first, same as chat(): a tampered pinned model
+        # refuses to load.
+        model_integrity.require_verified(
+            self.settings, self, model or self.model)
         payload: dict = {
             "model": model or self.model,
             "messages": messages,
@@ -255,4 +292,6 @@ class OllamaAdapter:
         msg = r.json().get("message", {})
         if not isinstance(msg, dict):
             raise OllamaError(f"unexpected Ollama reply: {str(r.json())[:300]}")
+        self.last_tool_call_mode = (
+            "ollama-tool-calls" if msg.get("tool_calls") else "prose-only")
         return msg
