@@ -9,7 +9,13 @@ stderr only, so stdout stays clean JSON.
 Commands: start, open, read, describe, click, fill, download, status, close.
 ``describe`` reads one element's tag / visible text / aria-label
 without acting on it — the approval gate uses it so the card names
-the real element instead of a raw CSS selector.
+the real element instead of a raw CSS selector. ``screenshot``
+captures the open page as PNG (lane K, 4.5). Every open / read /
+click / fill reply also carries ``wall`` — a detected CAPTCHA or
+login wall, or None (lane K, 5.4): the agent loop stops honestly on
+a wall instead of claiming it got through. ``start`` takes
+``headed``: a visible Chromium window so the user can watch Dot
+work (lane K, 5.3); headless stays the default.
 
 Bounds (Phase 4 — the worker enforces them where the page is visible):
 - A field that looks like a login / one-time-code field is NOT filled
@@ -25,11 +31,14 @@ and ``safe_filename`` are pure functions so the unit tests can check
 them without launching a browser.
 """
 
+import base64
 import json
 import re
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
+
+from .wall_detection import detect_wall
 
 _TEXT_CAP = 6000
 
@@ -109,6 +118,23 @@ def _page_text(page) -> str:
     return text
 
 
+def _wall(page) -> dict | None:
+    """A CAPTCHA / login wall on the current page, if any — from the
+    same text the model sees. None on a normal page. Attached to
+    every open/read/click/fill reply so the parent (and the agent
+    loop) can stop honestly instead of claiming progress."""
+    try:
+        text = _page_text(page)
+    except Exception:  # noqa: BLE001 — no text, no wall
+        return None
+    try:
+        title = page.title() or ""
+        url = page.url or ""
+    except Exception:  # noqa: BLE001 — title/url unreadable
+        title, url = "", ""
+    return detect_wall(text, title, url)
+
+
 def _reply(obj: dict) -> None:
     sys.stdout.write(json.dumps(obj, default=str) + "\n")
     sys.stdout.flush()
@@ -124,6 +150,7 @@ def main() -> int:
     context = None
     page = None
     pw = None
+    headed = False
     try:
         for line in sys.stdin:
             line = line.strip()
@@ -144,24 +171,46 @@ def main() -> int:
                     profile_dir = str(cmd.get("profile_dir", ""))
                     proxy = cmd.get("proxy") or None
                     ignore_https_errors = bool(cmd.get("ignore_https_errors"))
+                    # Lane K (5.3, watchable browser): headed=True
+                    # opens a real, visible Chromium window on the PC
+                    # so the user can watch Dot work. Default stays
+                    # headless — headed needs a desktop, and the VM
+                    # has none (the launch then fails honestly).
+                    headed = bool(cmd.get("headed"))
                     pw = sync_playwright().start()
                     context = pw.chromium.launch_persistent_context(
                         profile_dir,
-                        headless=True,
+                        headless=not headed,
                         args=["--no-sandbox", "--disable-dev-shm-usage"],
                         proxy=proxy,
                         ignore_https_errors=ignore_https_errors,
                     )
                     page = context.new_page()
-                    _reply({"ok": True, "started": True})
+                    _reply({"ok": True, "started": True, "headed": headed})
                 elif name == "open":
                     page.goto(str(cmd.get("url", "")),
                               wait_until="domcontentloaded", timeout=30000)
                     _reply({"ok": True, "title": page.title(),
-                            "url": page.url, "text": _page_text(page)})
+                            "url": page.url, "text": _page_text(page),
+                            "wall": _wall(page)})
                 elif name == "read":
                     _reply({"ok": True, "title": page.title(),
-                            "url": page.url, "text": _page_text(page)})
+                            "url": page.url, "text": _page_text(page),
+                            "wall": _wall(page)})
+                elif name == "screenshot":
+                    # Lane K (4.5): capture the open page as PNG.
+                    # Bytes travel as base64 on the worker protocol
+                    # only — the parent saves them to disk and hands
+                    # the model metadata, never the blob.
+                    shot = page.screenshot(full_page=False)
+                    viewport = page.viewport_size or {}
+                    _reply({"ok": True,
+                            "png_base64": base64.b64encode(shot).decode("ascii"),
+                            "bytes": len(shot),
+                            "width": viewport.get("width"),
+                            "height": viewport.get("height"),
+                            "url": page.url, "title": page.title(),
+                            "wall": _wall(page)})
                 elif name == "describe":
                     # P0: describe an element WITHOUT acting on it —
                     # the gate uses this at approval time so the card
@@ -218,7 +267,8 @@ def main() -> int:
                             "element": {"tag": str(tag),
                                         "text": str(text)[:200],
                                         "aria_label": aria,
-                                        "href": href}})
+                                        "href": href},
+                            "wall": _wall(page)})
                 elif name == "fill":
                     selector = str(cmd.get("selector", ""))
                     value = str(cmd.get("value", ""))
@@ -249,7 +299,8 @@ def main() -> int:
                     _reply({"ok": True, "url": page.url,
                             "element": {"tag": str(_fill_tag),
                                         "text": str(_fill_text)[:200],
-                                        "aria_label": _fill_aria}})
+                                        "aria_label": _fill_aria},
+                            "wall": _wall(page)})
                 elif name == "download":
                     url = str(cmd.get("url", ""))
                     downloads_dir = Path(str(cmd.get("downloads_dir", ".")))
@@ -279,7 +330,8 @@ def main() -> int:
                 elif name == "status":
                     _reply({"ok": True, "running": True,
                             "url": page.url if page else None,
-                            "title": page.title() if page else None})
+                            "title": page.title() if page else None,
+                            "headed": headed})
                 elif name == "close":
                     _reply({"ok": True, "closed": True})
                     break

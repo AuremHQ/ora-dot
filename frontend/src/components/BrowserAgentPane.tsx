@@ -3,6 +3,7 @@ import {
   api,
   type Approval,
   type BrowserAgentRun,
+  type ScreenshotInfo,
 } from "../api/client";
 import ApprovalCard from "./ApprovalCard";
 import FileCard from "./FileCard";
@@ -37,6 +38,8 @@ function statusLabel(run: BrowserAgentRun): string {
       return "Stopped";
     case "failed":
       return "Failed";
+    case "needs_user":
+      return "Needs you — wall";
   }
 }
 
@@ -75,6 +78,17 @@ export default function BrowserAgentPane({
   const [secretName] = useState("password");
   const [secretValue, setSecretValue] = useState("");
   const [secretNote, setSecretNote] = useState("");
+  // Lane K — watch (5.3), screenshot (4.5/4.6), ask (5.5), rewind (4.7).
+  const [headed, setHeaded] = useState(false);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [watchNote, setWatchNote] = useState("");
+  const [shot, setShot] = useState<ScreenshotInfo | null>(null);
+  const [shotError, setShotError] = useState("");
+  const [shotBusy, setShotBusy] = useState(false);
+  const [askQ, setAskQ] = useState("");
+  const [askA, setAskA] = useState("");
+  const [askBusy, setAskBusy] = useState(false);
+  const [rewindNote, setRewindNote] = useState("");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const load = useCallback(async (id: number) => {
@@ -99,8 +113,20 @@ export default function BrowserAgentPane({
   }, [initialRunId, load]);
 
   useEffect(() => {
+    api.browser
+      .status()
+      .then((s) => setHeaded(!!s.headed))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!run) return;
-    if (run.status === "done" || run.status === "stopped" || run.status === "failed") {
+    if (
+      run.status === "done" ||
+      run.status === "stopped" ||
+      run.status === "failed" ||
+      run.status === "needs_user"
+    ) {
       if (pollRef.current) clearInterval(pollRef.current);
       return;
     }
@@ -141,6 +167,108 @@ export default function BrowserAgentPane({
       if (r.run) setRun(r.run);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not stop the run.");
+    }
+  }
+
+  // Lane K (5.3): take control — the run stops, the browser stays
+  // open for the user to click and type in.
+  async function takeControl() {
+    if (!run) return;
+    try {
+      const r = await api.browserAgent.takeControl(run.id);
+      if (r.run) setRun(r.run);
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Could not take control.",
+      );
+    }
+  }
+
+  // Lane K (5.3): show the real browser window, or hide it again.
+  // A running browser restarts when its mode changes — the open page
+  // is lost, and the server says so.
+  async function toggleWatch() {
+    if (watchBusy) return;
+    setWatchBusy(true);
+    setWatchNote("");
+    try {
+      const r = await api.browser.watch(!headed);
+      if (!r.ok) {
+        setWatchNote(r.error || "Could not change the browser view.");
+      } else {
+        setHeaded(!!r.headed);
+        setWatchNote(r.note || "");
+      }
+    } catch (e) {
+      setWatchNote(e instanceof Error ? e.message : "Could not change the browser view.");
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  // Lane K (4.5/4.6): capture the open page, or the whole desktop.
+  async function takeShot(kind: "browser" | "screen") {
+    if (shotBusy) return;
+    setShotBusy(true);
+    setShotError("");
+    try {
+      const r =
+        kind === "browser"
+          ? await api.browser.screenshot()
+          : await api.browser.screenScreenshot();
+      if (!r.ok) {
+        setShotError(r.error || "Could not take the screenshot.");
+        setShot(null);
+      } else {
+        setShot(r);
+      }
+    } catch (e) {
+      setShotError(e instanceof Error ? e.message : "Could not take the screenshot.");
+      setShot(null);
+    } finally {
+      setShotBusy(false);
+    }
+  }
+
+  // Lane K (5.5): ask Dot about the page open right now.
+  async function askPage() {
+    const q = askQ.trim();
+    if (!q || askBusy) return;
+    setAskBusy(true);
+    setAskA("");
+    try {
+      const r = await api.browser.ask(q);
+      setAskA(r.ok ? r.reply || "(no answer)" : r.error || "Could not ask about the page.");
+    } catch (e) {
+      setAskA(e instanceof Error ? e.message : "Could not ask about the page.");
+    } finally {
+      setAskBusy(false);
+    }
+  }
+
+  // Lane K (4.7): rewind this run — undo every undoable change it
+  // made, newest first. What cannot be undone is listed, not hidden.
+  async function rewindRun() {
+    if (!run) return;
+    setRewindNote("");
+    try {
+      const r = await api.approvals.rewind(`browser-agent-${run.id}`);
+      if (!r.ok) {
+        setRewindNote(r.error || "Could not rewind the run.");
+        return;
+      }
+      const undone = (r.undone || []).length;
+      const skipped = r.skipped || [];
+      setRewindNote(
+        `Rewound ${undone} change(s).` +
+          (skipped.length
+            ? ` ${skipped.length} could not be undone: ` +
+              skipped.map((s) => `${s.tool} — ${s.reason}`).join("; ")
+            : " Nothing was left un-undone."),
+      );
+      await load(run.id);
+    } catch (e) {
+      setRewindNote(e instanceof Error ? e.message : "Could not rewind the run.");
     }
   }
 
@@ -215,6 +343,90 @@ export default function BrowserAgentPane({
           {error}
         </p>
       )}
+
+      {/* Lane K (5.3/4.5/4.6): watch the real browser, capture what
+          is on screen. The screenshot is a picture for you — Dot
+          understands the page from its text, not from the pixels. */}
+      <div className="actions" style={{ gap: 8, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="btn"
+          disabled={watchBusy}
+          onClick={toggleWatch}
+        >
+          {watchBusy
+            ? "Working…"
+            : headed
+              ? "Hide the browser window"
+              : "Watch the browser"}
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={shotBusy}
+          onClick={() => takeShot("browser")}
+        >
+          {shotBusy ? "Working…" : "Screenshot this page"}
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={shotBusy}
+          onClick={() => takeShot("screen")}
+        >
+          Screenshot my screen
+        </button>
+      </div>
+      {watchNote && <p className="note">{watchNote}</p>}
+      {headed && (
+        <p className="note">
+          The browser window is visible — you can watch Dot work in
+          it. Use “Take control” on a run to click and type yourself.
+        </p>
+      )}
+      {shotError && (
+        <p className="note" role="alert">
+          {shotError}
+        </p>
+      )}
+      {shot && shot.filename && (
+        <figure style={{ margin: "12px 0" }}>
+          <img
+            src={`/api/browser/screenshots/${shot.filename}`}
+            alt={shot.title ? `Screenshot of ${shot.title}` : "Screenshot of the open page"}
+            style={{ maxWidth: 640, border: "1px solid var(--line)" }}
+          />
+          <figcaption className="note">
+            {shot.filename}
+            {shot.width && shot.height ? ` · ${shot.width}×${shot.height}` : ""}
+            {shot.url ? ` · ${shot.url}` : ""} — Dot reads the page
+            text; this picture is for you to see.
+          </figcaption>
+        </figure>
+      )}
+
+      {/* Lane K (5.5): chat with the current page — ask Dot about
+          the page open in the browser right now. */}
+      <div className="actions" style={{ gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+        <input
+          type="text"
+          value={askQ}
+          onChange={(e) => setAskQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && askPage()}
+          placeholder="Ask Dot about the open page…"
+          aria-label="Ask about the open page"
+          style={{ flex: 1, minWidth: 240 }}
+        />
+        <button
+          type="button"
+          className="btn"
+          disabled={askBusy || !askQ.trim()}
+          onClick={askPage}
+        >
+          {askBusy ? "Asking…" : "Ask about this page"}
+        </button>
+      </div>
+      {askA && <p>{askA}</p>}
 
       {run && (
         <article className="approval" aria-label="Browser agent run">
@@ -309,8 +521,57 @@ export default function BrowserAgentPane({
               <button type="button" className="btn" onClick={stop}>
                 Stop
               </button>
+              <button type="button" className="btn" onClick={takeControl}>
+                Take control
+              </button>
             </div>
           )}
+
+          {run.status === "awaiting_approval" && (
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button type="button" className="btn" onClick={takeControl}>
+                Take control
+              </button>
+            </div>
+          )}
+
+          {/* Lane K (5.4): the run hit a CAPTCHA / login wall and
+              stopped honestly. Dot did NOT get through — take control
+              in the browser and do it yourself, then start a new run
+              to continue. */}
+          {run.status === "needs_user" && (
+            <>
+              <p role="alert">
+                <strong>Needs you — Dot hit a wall.</strong>{" "}
+                {run.detail ||
+                  "The page asked for a CAPTCHA or a sign-in Dot cannot get past."}
+              </p>
+              <p className="note">
+                Dot stopped here on purpose: it never pretends it got
+                through a CAPTCHA or a login wall. Take control below
+                and solve it in the browser yourself — the browser
+                stays open for you.
+              </p>
+              <div className="actions" style={{ marginTop: 8 }}>
+                <button type="button" className="btn" onClick={takeControl}>
+                  Take control
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* Lane K (4.7): rewind this run's changes, newest first. */}
+          {(run.status === "done" ||
+            run.status === "stopped" ||
+            run.status === "failed" ||
+            run.status === "needs_user") && (
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button type="button" className="btn" onClick={rewindRun}>
+                Rewind this run&apos;s changes
+              </button>
+            </div>
+          )}
+          {rewindNote && <p className="note">{rewindNote}</p>}
 
           {run.status === "done" && (
             <>

@@ -62,6 +62,9 @@
   ever leaves the server in an API response.
 - local_webhooks (v17): outbound webhook URLs for the local API.
   Loopback only — enforced when registering AND at delivery time.
+- watched_folders (v20): folders watched as a knowledge base — one
+  row per folder; the documents registered from them live in the
+  documents table (managed=0).
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
 
@@ -70,7 +73,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -185,7 +188,7 @@ CREATE INDEX IF NOT EXISTS idx_citations_run ON citations(run_id, id);
 -- 'delete'; a delete needs confirmations_required = 2, a change 1.
 -- undo_data_json is the snapshot taken before execution (previous file
 -- content, or "did not exist") — only file/document/note writes have
--- one, and only inside the 60-second undo window.
+-- one, and only inside the 24-hour undo window.
 -- v8 (P0 reliability): an approval now records the ACTUAL outcome
 -- of its execution, so a failed execution is never replayed as a
 -- success. result_ok is 1 only when the executor returned ok; 
@@ -836,6 +839,29 @@ CREATE TABLE IF NOT EXISTS model_downloads (
 """)
 
 
+    @staticmethod
+    def _migrate_v20(conn: sqlite3.Connection) -> None:
+        """Idempotent v20 migration: watched folders table (lane K,
+        6.3). One row per watched folder: the absolute folder path,
+        enabled flag, timestamps. Documents registered from a folder
+        live in the documents table (managed=0); unwatching never
+        deletes them. CREATE TABLE / CREATE INDEX IF NOT EXISTS, so
+        running it twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS watched_folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folder TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
+    ON watched_folders(enabled, id);
+""")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -857,8 +883,10 @@ CREATE TABLE IF NOT EXISTS model_downloads (
 #   v17 is lane G (connector_tokens / local_webhooks).
 #   v18 is lane H (notifications + model_downloads).
 #   v19 is lane J (scheduled_tasks.task_type + scheduled_drafts).
+#   v20 is lane K (watched_folders).
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
+#   v20 (lane K): watched_folders.
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
@@ -872,6 +900,7 @@ MIGRATIONS = [
     (17, Database._migrate_v17),
     (18, Database._migrate_v18),
     (19, Database._migrate_v19),
+    (20, Database._migrate_v20),
 ]
 
 

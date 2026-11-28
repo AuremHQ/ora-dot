@@ -37,8 +37,10 @@ import { formatBytes, type Approval, type ApprovalDiff } from "../api/client";
  * call is its own approval, so each file gets its own card and its
  * own Approve — there is no accept-everything button at all.
  *
- * pending → Approve runs a change at once and opens a 60-second Undo
- * window (when the action can be undone). A delete needs TWO separate
+ * pending → Approve runs a change at once and opens a 24-hour Undo
+ * window (lane K, 4.7 — the old 60-second window was too short to be
+ * useful; the snapshot lives in the database, so it survives a
+ * restart). A delete needs TWO separate
  * confirmations: the first moves it to awaiting_second, the second
  * executes it. The card always names the EXACT action and the EXACT
  * files — never a vague "Dot wants to make changes". Deletes show
@@ -63,8 +65,13 @@ export const INPUT_GUARD_MS = 300;
 export type ApprovalStatus = Approval["status"];
 
 export function formatCountdown(seconds: number): string {
-  const s = Math.max(0, seconds);
-  return `00:${String(s).padStart(2, "0")}`;
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(sec).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 /** The file a diff is about: write_file → path; saves → title. */
@@ -374,7 +381,7 @@ export default function ApprovalCard({
         <span className="tag undo-tag">
           {approval.kind === "delete"
             ? "Cannot be undone"
-            : "60s Undo available"}
+            : "24h Undo available"}
         </span>
       </div>
       {diff && (
@@ -529,7 +536,7 @@ export default function ApprovalCard({
       <p className="note">
         {approval.kind === "delete"
           ? "Delete ke liye do baar confirm karna hoga. Ye wapas nahi hoga."
-          : "Approve ke baad 1 minute tak Undo milega. Countdown tabhi shuru hoga."}
+          : "Approve ke baad 24 ghante tak Undo milega. Countdown tabhi shuru hoga."}
       </p>
     </article>
   );

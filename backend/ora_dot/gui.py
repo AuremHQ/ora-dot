@@ -18,14 +18,48 @@ The module never imports windll on a non-Windows platform, so
 importing it on Linux is safe.
 """
 
+import struct
 import sys
 import time
+import zlib
 
 BACKEND = "windows" if sys.platform.startswith("win") else "recorder"
 
 # The recorder's log: every intended action, in order. Tests read it
 # to prove an action did (or did not) fire.
 RECORDED: list[dict] = []
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    chunk = kind + data
+    return (
+        struct.pack(">I", len(data)) + chunk
+        + struct.pack(">I", zlib.crc32(chunk) & 0xFFFFFFFF)
+    )
+
+
+def encode_png(width: int, height: int, bgra_rows: list[bytes]) -> bytes:
+    """Encode raw BGRA rows (bottom-up or top-down — the caller says
+    which by row order) into PNG bytes. Pure stdlib (zlib), so the
+    encoder is unit-testable on Linux without any desktop. Rows must
+    be exactly width*4 bytes each, top row first."""
+    if width <= 0 or height <= 0 or len(bgra_rows) != height:
+        raise ValueError("bad image size for PNG encode")
+    raw = bytearray()
+    for row in bgra_rows:
+        if len(row) != width * 4:
+            raise ValueError("PNG row has the wrong length")
+        raw.append(0)  # filter: none
+        for x in range(width):
+            b, g, r, _a = row[x * 4:x * 4 + 4]
+            raw.extend((r, g, b))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(bytes(raw), level=6))
+        + _png_chunk(b"IEND", b"")
+    )
 
 
 def _record(action: str, **kw) -> dict:
@@ -139,6 +173,70 @@ if BACKEND == "windows":
             _user32.keybd_event(code, 0, _KEYEVENTF_KEYUP, 0)
         return {"ok": True, "keys": keys, "backend": BACKEND}
 
+    def screenshot() -> dict:
+        """Capture the whole desktop as PNG bytes (lane K, 4.6).
+
+        Pure ctypes + stdlib: GetDesktopWindow DC -> BitBlt into a
+        memory DC -> GetDIBits for BGRA rows -> encode_png. No new
+        dependency (no Pillow on the PC). Returns {ok, png_bytes,
+        width, height, backend} — the caller saves the bytes. Any
+        Win32 failure is an honest error, never a blank image.
+        GetDIBits returns rows bottom-up, so they are reversed before
+        encoding.
+        """
+        import ctypes.wintypes as wt
+
+        gdi32 = ctypes.windll.gdi32
+        user32 = _user32
+        hdc_screen = user32.GetDC(None)
+        if not hdc_screen:
+            return {"ok": False, "error": "could not get the screen DC"}
+        try:
+            width = user32.GetSystemMetrics(0)
+            height = user32.GetSystemMetrics(1)
+            if width <= 0 or height <= 0:
+                return {"ok": False,
+                        "error": "could not read the screen size"}
+            hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+            if not hdc_mem:
+                return {"ok": False,
+                        "error": "could not create a memory DC"}
+            try:
+                hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, width, height)
+                if not hbmp:
+                    return {"ok": False,
+                            "error": "could not create a bitmap"}
+                try:
+                    gdi32.SelectObject(hdc_mem, hbmp)
+                    if not gdi32.BitBlt(hdc_mem, 0, 0, width, height,
+                                        hdc_screen, 0, 0, 0x00CC0020):
+                        return {"ok": False,
+                                "error": "could not copy the screen"}
+                    # BITMAPINFOHEADER (40 bytes) for 32-bit BGRA.
+                    header = struct.pack(
+                        "<IiiHHIIiiII", 40, width, height, 1, 32, 0,
+                        width * height * 4, 0, 0, 0, 0)
+                    buf = ctypes.create_string_buffer(width * height * 4)
+                    lines = gdi32.GetDIBits(
+                        hdc_mem, hbmp, 0, height, buf, header, 0)
+                    if lines != height:
+                        return {"ok": False,
+                                "error": "could not read the pixels"}
+                    stride = width * 4
+                    rows = [bytes(buf.raw[i * stride:(i + 1) * stride])
+                            for i in range(height)]
+                    rows.reverse()  # bottom-up -> top-down
+                    return {"ok": True,
+                            "png_bytes": encode_png(width, height, rows),
+                            "width": width, "height": height,
+                            "backend": BACKEND}
+                finally:
+                    gdi32.DeleteObject(hbmp)
+            finally:
+                gdi32.DeleteDC(hdc_mem)
+        finally:
+            user32.ReleaseDC(None, hdc_screen)
+
 else:
     # Recorder backend (tests, Linux): no real cursor exists here.
 
@@ -163,3 +261,13 @@ else:
 
     def press_keys(keys: str) -> dict:
         return _record("keys", keys=str(keys))
+
+    def screenshot() -> dict:
+        """No Windows desktop here (tests, Linux VM): screen capture
+        is Windows-only, and the reply says so honestly instead of
+        returning a blank image. The PNG encoder above is still
+        unit-tested on this platform."""
+        return {"ok": False,
+                "error": "screen capture runs on Windows only — "
+                         "this machine has no Windows desktop to capture",
+                "backend": BACKEND}
