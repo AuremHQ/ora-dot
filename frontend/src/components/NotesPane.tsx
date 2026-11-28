@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type NoteRow } from "../api/client";
+import EmptyState from "./EmptyState";
 
 /** Notes — notes and project knowledge the skills can read and write.
  * Click a note to edit it; the form at the top adds a new one. */
@@ -12,12 +13,27 @@ export default function NotesPane() {
   const [tags, setTags] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Empty-state kinds (spec 9b): never "No notes" while loading, and
+  // a failed load gets the error kind with Retry, not a true empty.
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const [loadError, setLoadError] = useState("");
+  const [hadItems, setHadItems] = useState(false);
 
   const refresh = useCallback((q?: string) => {
     api.notes
       .list(q || undefined)
-      .then((d) => setNotes(d.notes as NoteRow[]))
-      .catch((e) => setError(String(e)));
+      .then((d) => {
+        setNotes(d.notes as NoteRow[]);
+        if (d.notes.length > 0) setHadItems(true);
+        setLoadError("");
+        loadedRef.current = true;
+        setLoaded(true);
+      })
+      .catch((e) => {
+        if (!loadedRef.current) setLoadError(String(e));
+        else setError(String(e));
+      });
   }, []);
 
   useEffect(() => refresh(), [refresh]);
@@ -99,6 +115,7 @@ export default function NotesPane() {
       </div>
       <div className="form">
         <input
+          id="new-note-title"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder={editId === null ? "New note title" : "Note title"}
@@ -125,7 +142,53 @@ export default function NotesPane() {
           )}
         </div>
       </div>
-      {notes.length === 0 && <p className="hint">No notes yet.</p>}
+      {!loaded && !loadError && <p className="hint">Loading…</p>}
+      {loadError && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load notes."
+          body={`The list failed to load (${loadError}). No note was deleted — try again.`}
+          onRetry={() => refresh(query || undefined)}
+        />
+      )}
+      {!loadError && loaded && notes.length === 0 && query.trim() !== "" && (
+        <EmptyState
+          kind="no-results"
+          title="Nothing matched that search."
+          body="The search looked at titles, text, and tags."
+          query={query.trim()}
+          actionLabel="Clear search"
+          onAction={() => {
+            setQuery("");
+            refresh();
+          }}
+        />
+      )}
+      {!loadError &&
+        loaded &&
+        notes.length === 0 &&
+        query.trim() === "" &&
+        (hadItems ? (
+          <EmptyState
+            kind="cleared"
+            title="No notes left."
+            body="You deleted the last note. Add a new one above."
+            actionLabel="Add a note"
+            onAction={() => {
+              document.getElementById("new-note-title")?.focus();
+            }}
+          />
+        ) : (
+          <EmptyState
+            kind="first-use"
+            title="No notes yet."
+            body="Add your first note — Dot reads these when it plans and organizes, and saves new ones when you ask it to."
+            actionLabel="Add your first note"
+            onAction={() => {
+              document.getElementById("new-note-title")?.focus();
+            }}
+          />
+        ))}
       {notes.map((n) => (
         <div key={n.id} className="card">
           <b>{n.title}</b>

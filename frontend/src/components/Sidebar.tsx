@@ -16,6 +16,7 @@ import {
 export default function Sidebar({
   section,
   onSelect,
+  onOpenSettings,
   approvalsPending,
   inboxNew,
   ownerName,
@@ -23,6 +24,9 @@ export default function Sidebar({
 }: {
   section: SectionId;
   onSelect: (id: SectionId) => void;
+  /** Settings opens from the gear at the bottom (spec 12), not a
+   * nav row — it is a section, but it is not in SECTIONS. */
+  onOpenSettings: () => void;
   approvalsPending: number;
   inboxNew: number;
   ownerName: string;
@@ -85,6 +89,19 @@ export default function Sidebar({
         ))}
       </nav>
       <div className="side-foot">
+        <button
+          type="button"
+          className={`settings-btn${section === "settings" ? " active" : ""}`}
+          onClick={onOpenSettings}
+          aria-label="Settings"
+          title={collapsed ? "Settings" : undefined}
+          aria-current={section === "settings" ? "page" : undefined}
+        >
+          <span className="nav-icon" aria-hidden="true">
+            ⚙
+          </span>
+          {!collapsed && <span className="nav-label">Settings</span>}
+        </button>
         {!collapsed && <small>{ownerName || "Owner name"}</small>}
       </div>
     </aside>

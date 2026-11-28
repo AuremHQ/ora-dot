@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import {
   api,
@@ -6,6 +6,7 @@ import {
   type PairingCode,
   type PairingStatus,
 } from "../api/client";
+import EmptyState from "./EmptyState";
 
 /** Devices — pair the owner's phone with this computer.
  *
@@ -21,16 +22,36 @@ export default function DevicesPane() {
   const [code, setCode] = useState<PairingCode | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Empty-state kinds (spec 9b): never "No devices" while loading,
+  // and a failed load gets the error kind with Retry.
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const [loadError, setLoadError] = useState("");
+  const [hadItems, setHadItems] = useState(false);
 
   const refresh = useCallback(() => {
     api.pairing
       .status()
-      .then(setStatus)
-      .catch((e) => setError(String(e)));
+      .then((s) => {
+        setStatus(s);
+        setLoadError("");
+        loadedRef.current = true;
+        setLoaded(true);
+      })
+      .catch((e) => {
+        if (!loadedRef.current) setLoadError(String(e));
+        setError(String(e));
+      });
     api.pairing
       .devices()
-      .then((d) => setDevices(d.devices))
-      .catch(() => setDevices([]));
+      .then((d) => {
+        setDevices(d.devices);
+        if (d.devices.length > 0) setHadItems(true);
+      })
+      .catch((e) => {
+        if (!loadedRef.current) setLoadError(String(e));
+        setDevices([]);
+      });
   }, []);
 
   useEffect(refresh, [refresh]);
@@ -126,7 +147,49 @@ export default function DevicesPane() {
         </div>
       )}
       <h3>Paired devices</h3>
-      {devices.length === 0 && <p className="hint">No devices paired yet.</p>}
+      {!loaded && !loadError && <p className="hint">Loading…</p>}
+      {loadError && (
+        <EmptyState
+          kind="error"
+          title="Couldn’t load devices."
+          body={`The list failed to load (${loadError}). No device was unpaired — try again.`}
+          onRetry={refresh}
+        />
+      )}
+      {!loadError &&
+        loaded &&
+        devices.length === 0 &&
+        (hadItems ? (
+          <EmptyState
+            kind="cleared"
+            title="No devices paired."
+            body="The last device was revoked. Turn pairing on above and make a new code to pair a phone again."
+            actionLabel={
+              status?.pairing_enabled
+                ? "Make a pairing code"
+                : "Turn pairing on"
+            }
+            onAction={() => {
+              if (status?.pairing_enabled) generate();
+              else toggle(true);
+            }}
+          />
+        ) : (
+          <EmptyState
+            kind="first-use"
+            title="No devices paired yet."
+            body="Turn pairing on above, make a one-time code, and scan the QR with your phone — the phone gets the same app."
+            actionLabel={
+              status?.pairing_enabled
+                ? "Make a pairing code"
+                : "Turn pairing on"
+            }
+            onAction={() => {
+              if (status?.pairing_enabled) generate();
+              else toggle(true);
+            }}
+          />
+        ))}
       {devices.map((d) => (
         <div key={d.id} className="card">
           <b>{d.name}</b>
