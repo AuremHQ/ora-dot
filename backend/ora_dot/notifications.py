@@ -286,6 +286,9 @@ def send_windows_toast(title: str, body: str, launch: str | None = None,
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                  "-File", str(ps1_path), str(xml_path)],
                 capture_output=True, text=True, timeout=30,
+                # No visible console: a toast must not flash a
+                # PowerShell window on the user's desktop.
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         if getattr(r, "returncode", 1) != 0:
             return {"ok": False,

@@ -779,9 +779,15 @@ def _shell(db: Database, settings: Settings, args: dict) -> dict:
     if not command:
         return {"ok": False, "error": "command is empty"}
     try:
+        # Windows: a console-subsystem child of a windowless server
+        # gets a NEW VISIBLE console window (the cmd popup on the
+        # user's desktop). Hide it — output still comes back through
+        # capture_output. CREATE_NO_WINDOW exists only on Windows;
+        # on Linux the getattr falls back to 0 (ignored there).
         proc = subprocess.run(
             command, shell=True, capture_output=True, text=True,
-            timeout=settings.tool_timeout_seconds)
+            timeout=settings.tool_timeout_seconds,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return {"ok": False,
                 "error": f"command timed out after "
