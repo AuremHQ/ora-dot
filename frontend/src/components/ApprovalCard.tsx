@@ -153,10 +153,12 @@ export default function ApprovalCard({
   // explicit "don't ask this kind again" — a standing grant for
   // this exact tool + target, only when the card offers it
   // (approval.grantable) and the execution succeeds.
-  onApprove: (credentialAuthorized: boolean, dontAskAgain?: boolean) => void;
+  onApprove: (credentialAuthorized: boolean, dontAskAgain?: boolean) => void | Promise<boolean>;
   // Deny with reason (spec 1): the reason is the user's own words,
-  // optional — an empty reason still denies.
-  onReject: (reason?: string) => void;
+  // optional — an empty reason still denies. Like onApprove, the
+  // caller may report success (boolean) so the card can revert its
+  // instant "Denying…" state when the request fails.
+  onReject: (reason?: string) => void | Promise<boolean>;
   onUndo: () => void;
   // Lane F: when Windows Hello is switched on for approvals, the
   // Approve button says so — the click pops the OS prompt first,
@@ -185,6 +187,37 @@ export default function ApprovalCard({
   // deny sends it (empty is fine); Back closes the field.
   const [denyOpen, setDenyOpen] = useState(false);
   const [denyReason, setDenyReason] = useState("");
+  // Optimistic deciding state: set SYNCHRONOUSLY in the click handler,
+  // so the button changes colour + label in the same tick as the tap —
+  // the user never waits on the network. approve() runs the action
+  // inside the POST (a 30s ping means a 30s round-trip) and the row
+  // stays "pending" until it finishes, so without this the tap looks
+  // dead. Reverted when the call reports failure; cleared when the
+  // card's status moves on or a different approval takes its place.
+  const [deciding, setDeciding] = useState<"approving" | "denying" | null>(
+    null,
+  );
+  // Fire a decision and revert the instant state if it did not land.
+  // A void return means "no report" — the status change (or the next
+  // poll) settles the card; a false promise means the request failed.
+  function decide(
+    kind: "approving" | "denying",
+    fn: () => void | Promise<boolean>,
+  ) {
+    setDeciding(kind);
+    try {
+      const p = fn();
+      if (p && typeof (p as Promise<boolean>).then === "function") {
+        (p as Promise<boolean>)
+          .then((ok) => {
+            if (ok === false) setDeciding(null);
+          })
+          .catch(() => setDeciding(null));
+      }
+    } catch {
+      setDeciding(null);
+    }
+  }
   // Input guard: Approve cannot fire within INPUT_GUARD_MS of this
   // approval appearing. Re-armed when a different approval takes
   // this card's place (polling the same approval does not re-arm).
@@ -195,7 +228,16 @@ export default function ApprovalCard({
     mountedAt.current = Date.now();
     setDenyOpen(false);
     setDenyReason("");
+    setDeciding(null);
   }, [approval.id]);
+  useEffect(() => {
+    if (
+      approval.status !== "pending" &&
+      approval.status !== "awaiting_second"
+    ) {
+      setDeciding(null);
+    }
+  }, [approval.status]);
   const guardPassed = () =>
     Date.now() - mountedAt.current >= INPUT_GUARD_MS;
   const cardRef = useRef<HTMLElement | null>(null);
@@ -346,21 +388,30 @@ export default function ApprovalCard({
           <DenyReason
             reason={denyReason}
             onChange={setDenyReason}
-            onConfirm={() => onReject(denyReason)}
+            onConfirm={() => {
+              decide("denying", () => onReject(denyReason));
+            }}
             onBack={() => setDenyOpen(false)}
+            busy={deciding === "denying"}
           />
         ) : (
           <div className="actions">
             <button
               type="button"
-              className="btn danger"
+              className={
+                deciding === "approving" ? "btn danger working" : "btn danger"
+              }
+              disabled={deciding !== null}
               onClick={() => {
-                if (guardPassed()) onApprove(false);
+                if (guardPassed())
+                  decide("approving", () => onApprove(false));
               }}
             >
-              {helloRequired
-                ? "Pakka delete kar do — Windows Hello (2 of 2)"
-                : "Pakka delete kar do (2 of 2)"}
+              {deciding === "approving"
+                ? "Deleting…"
+                : helloRequired
+                  ? "Pakka delete kar do — Windows Hello (2 of 2)"
+                  : "Pakka delete kar do (2 of 2)"}
             </button>
             <button type="button" className="btn" onClick={() => setDenyOpen(true)}>
               Deny
@@ -480,8 +531,11 @@ export default function ApprovalCard({
         <DenyReason
           reason={denyReason}
           onChange={setDenyReason}
-          onConfirm={() => onReject(denyReason)}
+          onConfirm={() => {
+            decide("denying", () => onReject(denyReason));
+          }}
           onBack={() => setDenyOpen(false)}
+          busy={deciding === "denying"}
         />
       ) : (
         <>
@@ -489,29 +543,45 @@ export default function ApprovalCard({
             <button
               type="button"
               className={
-                approval.kind === "delete" ? "btn danger" : "btn approve"
+                deciding === "approving"
+                  ? approval.kind === "delete"
+                    ? "btn danger working"
+                    : "btn approve working"
+                  : approval.kind === "delete"
+                    ? "btn danger"
+                    : "btn approve"
               }
+              disabled={deciding !== null}
               onClick={() => {
-                if (guardPassed()) onApprove(allowCreds);
+                if (guardPassed())
+                  decide("approving", () => onApprove(allowCreds));
               }}
             >
-              {approval.kind === "delete"
-                ? helloRequired
-                  ? "Confirm delete — Windows Hello (1 of 2)"
-                  : "Confirm delete (1 of 2)"
-                : helloRequired
-                  ? "Approve with Windows Hello"
-                  : "Approve"}
+              {deciding === "approving"
+                ? approval.kind === "delete"
+                  ? "Deleting…"
+                  : "Approving…"
+                : approval.kind === "delete"
+                  ? helloRequired
+                    ? "Confirm delete — Windows Hello (1 of 2)"
+                    : "Confirm delete (1 of 2)"
+                  : helloRequired
+                    ? "Approve with Windows Hello"
+                    : "Approve"}
             </button>
             {approval.grantable && approval.kind !== "delete" && (
               <button
                 type="button"
-                className="btn"
+                className={deciding === "approving" ? "btn working" : "btn"}
+                disabled={deciding !== null}
                 onClick={() => {
-                  if (guardPassed()) onApprove(allowCreds, true);
+                  if (guardPassed())
+                    decide("approving", () => onApprove(allowCreds, true));
                 }}
               >
-                Approve + don&apos;t ask this kind again
+                {deciding === "approving"
+                  ? "Approving…"
+                  : "Approve + don&apos;t ask this kind again"}
               </button>
             )}
             <button type="button" className="btn" onClick={() => setDenyOpen(true)}>
@@ -545,17 +615,21 @@ export default function ApprovalCard({
 
 /** Deny with reason (spec 1): the reason is optional — Confirm deny
  * sends whatever is typed (possibly nothing); Back closes the field
- * without denying. */
+ * without denying. `busy` is the card's optimistic deciding state:
+ * while the deny is in flight the button turns amber and says
+ * "Denying…" in the same tick as the tap, and cannot double-fire. */
 function DenyReason({
   reason,
   onChange,
   onConfirm,
   onBack,
+  busy = false,
 }: {
   reason: string;
   onChange: (value: string) => void;
   onConfirm: () => void;
   onBack: () => void;
+  busy?: boolean;
 }) {
   return (
     <div>
@@ -570,8 +644,13 @@ function DenyReason({
         />
       </label>
       <div className="actions">
-        <button type="button" className="btn primary" onClick={onConfirm}>
-          Confirm deny
+        <button
+          type="button"
+          className={busy ? "btn primary working" : "btn primary"}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {busy ? "Denying…" : "Confirm deny"}
         </button>
         <button type="button" className="btn" onClick={onBack}>
           Back
