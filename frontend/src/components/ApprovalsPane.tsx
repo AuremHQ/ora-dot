@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, formatBytes, type Approval, type StandingGrant } from "../api/client";
-import ApprovalCard, { displayApprovalWhat } from "./ApprovalCard";
+import { api, type Approval, type StandingGrant } from "../api/client";
+import ApprovalCard from "./ApprovalCard";
 import EmptyState from "./EmptyState";
 
 /** Approvals — LIVE (Dot v2). The list comes from the server
@@ -169,15 +169,16 @@ export default function ApprovalsPane({
             <p className="hint">No approved or rejected items yet.</p>
           ) : (
             history.map((a) => (
-              <div key={a.id} className="card">
-                <b>{displayApprovalWhat(a)}</b>
-                <span className="badge proposed">{a.status}</span>
-                {a.files && a.files.length > 0 && (
-                  <small>
-                    {a.files.length} file(s) · {formatBytes(a.total_bytes)}
-                  </small>
-                )}
-              </div>
+              <ApprovalCard
+                key={a.id}
+                approval={a}
+                onApprove={(credentialAuthorized, dontAskAgain) =>
+                  onApprove(a.id, credentialAuthorized, dontAskAgain)
+                }
+                onReject={(reason) => onReject(a.id, reason)}
+                onUndo={() => onUndo(a.id)}
+                helloRequired={helloRequired}
+              />
             ))
           )}
         </>

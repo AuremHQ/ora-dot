@@ -119,8 +119,9 @@ function DiffView({ diff, target }: { diff: ApprovalDiff; target: string }) {
  * When the browser did not observe the element, the API's `what`
  * embeds the selector — render a human line instead. (Observed
  * elements already get a human `what` from the API, so this only
- * rewrites the unverified case.) Used by the card AND by the
- * Approvals pane History, which used to render `a.what` raw. */
+ * rewrites the unverified case.) Used by the card; the Approvals
+ * pane History renders the card itself, so the human line is never
+ * bypassed there either. */
 export function displayApprovalWhat(approval: Approval): string {
   const isBrowserTool =
     approval.tool === "browser_click" ||
