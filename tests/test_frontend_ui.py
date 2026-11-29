@@ -635,6 +635,135 @@ def test_approval_history_has_undo_button():
     assert "This action cannot be undone" in card
 
 
+# --- Approve button fix (Nov 29, 2026) -------------------------------
+# Teji: the Approve tap looked dead — approve() runs the action inside
+# the POST (a 30s ping = a 30s round-trip), the row stays "pending"
+# until it finishes, and nothing visual happened in the meantime.
+# The fix is optimistic: the button changes colour + label in the
+# same tick as the click, the card vanishes from the thread once the
+# decision lands, and a "Successfully done" note appears. A failed
+# call reverts the button and shows the error instead of vanishing.
+
+
+def test_approve_button_instant_feedback():
+    """The Approve click sets the deciding state synchronously, in
+    the click handler itself — before any network call — and the
+    button turns amber ("working") with an "Approving…" label while
+    the request is in flight."""
+    card = read_src("components/ApprovalCard.tsx")
+    # Optimistic state exists and is set before the handler is called.
+    assert '"approving" | "denying" | null' in card
+    assert 'setDeciding(kind)' in card
+    assert 'decide("approving", () => onApprove(allowCreds))' in card
+    # The pending button shows the working state while deciding.
+    assert '"Approving…"' in card
+    assert '"btn approve working"' in card
+    assert 'disabled={deciding !== null}' in card
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".btn.working" in css
+    assert "var(--warn)" in css
+
+
+def test_approve_button_reverts_on_failure():
+    """A failed approve must not leave the button stuck amber: the
+    card reports the outcome, and a false result (or a thrown
+    error) clears the deciding state so the button goes back to
+    green and the user can tap again."""
+    card = read_src("components/ApprovalCard.tsx")
+    assert "if (ok === false) setDeciding(null)" in card
+    assert ".catch(() => setDeciding(null))" in card
+    assert "} catch {\n      setDeciding(null);\n    }" in card
+    app = read_src("App.tsx")
+    # handleApprove reports success/failure to the card.
+    assert "async function handleApprove(" in app
+    assert "): Promise<boolean> {" in app
+    assert 'setError(res.error || "Could not approve.")' in app
+    assert "return false;" in app
+    assert "return true;" in app
+
+
+def test_decided_card_vanishes_from_thread():
+    """After a decision lands, the card must disappear from the chat
+    thread: inThreadForRun only renders approvals still waiting
+    (pending / awaiting_second) — a decided card is gone from the
+    thread (it stays reachable in Approvals → History, where Undo
+    lives)."""
+    app = read_src("App.tsx")
+    assert '(a.status === "pending" || a.status === "awaiting_second")' in app
+    assert "a.run_id === runId" in app
+    # The dock + ApprovalsPane waiting list already filter the same
+    # way, so the card vanishes there too.
+    assert 'a.status === "pending" || a.status === "awaiting_second"' in app
+
+
+def test_approve_shows_success_note():
+    """On a successful approve, a plain "Successfully done" note
+    appears next to the error banner and clears itself after a few
+    seconds; a delete's first confirmation gets no success note —
+    nothing has run yet (it waits for the second confirmation)."""
+    app = read_src("App.tsx")
+    assert 'showSuccess(' in app
+    assert '✓ Successfully done — ${displayApprovalWhat(next)}' in app
+    assert 'if (next.status === "executed")' in app
+    assert 'className="success"' in app
+    assert 'role="status"' in app
+    assert "window.setTimeout(() => setSuccessNote(\"\"), 6000)" in app
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".success" in css
+    assert "var(--ok)" in css
+
+
+def test_deny_shares_instant_feedback():
+    """Deny shares the same path, so it gets the same instant
+    treatment: Confirm deny turns amber with "Denying…" in the same
+    tick, reverts on failure, and a landed denial shows a "Denied"
+    confirmation while the card vanishes."""
+    card = read_src("components/ApprovalCard.tsx")
+    assert 'decide("denying", () => onReject(denyReason))' in card
+    assert '"Denying…"' in card
+    assert '"btn primary working"' in card
+    assert "busy={deciding === \"denying\"}" in card
+    assert "busy?: boolean" in card
+    app = read_src("App.tsx")
+    assert "async function handleReject(id: number, reason?: string): Promise<boolean> {" in app
+    assert 'showSuccess(`Denied — ${displayApprovalWhat(res.approval!)}`)' in app
+
+
+def test_approve_handlers_report_boolean():
+    """Both decision handlers return a boolean the card can act on:
+    handleApprove / handleReject resolve true only when the decision
+    landed, false on every failure path (API error, Hello failure,
+    thrown error) — never a bare return that leaves the card
+    guessing."""
+    app = read_src("App.tsx")
+    assert app.count("return false;") >= 3
+    assert app.count("return true;") >= 2
+    # The card's decide() helper treats a false promise as failure.
+    card = read_src("components/ApprovalCard.tsx")
+    assert "onApprove: (credentialAuthorized: boolean, dontAskAgain?: boolean) => void | Promise<boolean>;" in card
+    assert "onReject: (reason?: string) => void | Promise<boolean>;" in card
+
+
+def test_panes_pass_approve_outcome_to_card():
+    """The boolean must survive the panes between App and the card:
+    ApprovalsPane + BrowserAgentPane declare Promise<boolean>
+    handlers, and the Browser Agent pane's wrappers return the
+    outcome (after resuming the run, as before) instead of swallowing
+    it — otherwise a failed approve through those panes would leave
+    the card stuck amber."""
+    pane = read_src("components/ApprovalsPane.tsx")
+    assert ") => Promise<boolean>;" in pane
+    assert "onApprove: (" in pane
+    assert "onReject: (id: number, reason?: string) => Promise<boolean>;" in pane
+    agent_pane = read_src("components/BrowserAgentPane.tsx")
+    assert "onApprove: (" in agent_pane
+    assert ") => Promise<boolean>;" in agent_pane
+    assert "onReject: (id: number, reason?: string) => Promise<boolean>;" in agent_pane
+    assert "const ok = await onApprove(" in agent_pane
+    assert "const ok = await onReject(" in agent_pane
+    assert agent_pane.count("return ok;") >= 2
+
+
 def test_preview_match_plain_paper():
     """Preview-match pass (Nov 26): suggestion chips + Clear in the
     composer, pill switches in Scheduled/Skills, green Approve +

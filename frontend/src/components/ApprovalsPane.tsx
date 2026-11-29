@@ -29,12 +29,15 @@ export default function ApprovalsPane({
   loadError: string;
   onRetryApprovals: () => void;
   // P0: the credential checkbox value rides with the approval.
+  // Approve/reject report success (Approve button fix, Nov 2026):
+  // the card turns amber instantly on tap and reverts if the call
+  // reports failure, so the handlers must return a boolean.
   onApprove: (
     id: number,
     credentialAuthorized: boolean,
     dontAskAgain?: boolean,
-  ) => void;
-  onReject: (id: number, reason?: string) => void;
+  ) => Promise<boolean>;
+  onReject: (id: number, reason?: string) => Promise<boolean>;
   onUndo: (id: number) => void;
   // Lane F: when Windows Hello is on for approvals, the card says so.
   helloRequired?: boolean;

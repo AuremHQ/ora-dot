@@ -55,12 +55,15 @@ export default function BrowserAgentPane({
 }: {
   approvals: Approval[];
   // P0: the credential checkbox value rides with the approval.
+  // Approve/reject report success (Approve button fix, Nov 2026):
+  // the card turns amber instantly on tap and reverts if the call
+  // reports failure, so the handlers must return a boolean.
   onApprove: (
     id: number,
     credentialAuthorized: boolean,
     dontAskAgain?: boolean,
-  ) => Promise<void>;
-  onReject: (id: number, reason?: string) => Promise<void>;
+  ) => Promise<boolean>;
+  onReject: (id: number, reason?: string) => Promise<boolean>;
   onUndo: (id: number) => Promise<void>;
   // Lane F: when Windows Hello is on for approvals, the card says so.
   helloRequired?: boolean;
@@ -458,16 +461,22 @@ export default function BrowserAgentPane({
               <ApprovalCard
                 approval={pendingFromList}
                 onApprove={async (credentialAuthorized, dontAskAgain) => {
-                  await onApprove(
+                  // Report the outcome to the card (Approve button
+                  // fix): the card reverts its instant amber state
+                  // when the call fails. Resume runs either way, as
+                  // before — the pane shows the run's real state.
+                  const ok = await onApprove(
                     pendingFromList.id,
                     credentialAuthorized,
                     dontAskAgain,
                   );
                   await resume();
+                  return ok;
                 }}
                 onReject={async (reason) => {
-                  await onReject(pendingFromList.id, reason);
+                  const ok = await onReject(pendingFromList.id, reason);
                   await resume();
+                  return ok;
                 }}
                 onUndo={async () => {
                   await onUndo(pendingFromList.id);

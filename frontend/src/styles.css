@@ -302,6 +302,13 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .btn.approve { background: var(--ok); border-color: var(--ok); color: var(--canvas); border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/* Optimistic deciding state (Approve button fix, Nov 2026): the
+ * button turns amber in the same tick as the tap — before the
+ * approve POST returns — so the tap is visibly registered even
+ * while the action itself (e.g. a 30s ping) is still running.
+ * The card reverts when the call fails (see ApprovalCard). */
+.btn.working { background: var(--warn); border-color: var(--warn); color: #111827; }
+
 /* Running state — flat like the rest of the paper chat. */
 .running {
   display: flex;
@@ -682,6 +689,12 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .danger-zone b { color: var(--danger); }
 
 .error { color: var(--danger); font-size: 14px; margin-bottom: 8px; }
+
+/* Success confirmation (Approve button fix, Nov 2026): after a
+ * decision lands, the card vanishes from the waiting list and this
+ * note says plainly that it worked ("✓ Successfully done — …").
+ * Same size as .error, in the success colour. */
+.success { color: var(--ok); font-size: 14px; margin-bottom: 8px; font-weight: 600; }
 .notice { color: var(--live-text, var(--ink)); background: var(--live-bg, transparent); font-size: 14px; margin-bottom: 8px; padding: 8px 10px; border-radius: 7px; }
 
 /* Cards, forms, rows (shared by the panes). */

@@ -19,7 +19,7 @@ import {
   type TraceEntry,
   type WindowsSchedulerStatus,
 } from "./api/client";
-import ApprovalCard from "./components/ApprovalCard";
+import ApprovalCard, { displayApprovalWhat } from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
@@ -162,6 +162,20 @@ export default function App() {
   const [resumeSummary, setResumeSummary] = useState<string | null>(null);
   const [resumeDismissed, setResumeDismissed] = useState(false);
   const [error, setError] = useState("");
+  // Success confirmation (Approve button fix, Nov 2026): after a
+  // decision lands, the card vanishes from the waiting list and this
+  // note says plainly that it worked ("Successfully done — …").
+  // Transient: it clears itself after a few seconds so it never
+  // goes stale; setting a new note restarts the timer.
+  const [successNote, setSuccessNote] = useState("");
+  const successTimer = useRef<number | null>(null);
+  function showSuccess(note: string) {
+    setSuccessNote(note);
+    if (successTimer.current !== null) {
+      window.clearTimeout(successTimer.current);
+    }
+    successTimer.current = window.setTimeout(() => setSuccessNote(""), 6000);
+  }
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
   // Inspector: CLOSED by default (preview has no inspector column —
@@ -796,7 +810,7 @@ export default function App() {
     credentialAuthorized = false,
     dontAskAgain = false,
     autoResumeBrowserAgent = false,
-  ) {
+  ): Promise<boolean> {
     try {
       // Windows Hello (lane F): when hello_approvals is on, a click
       // is not enough — the OS prompt runs first, and the one-time
@@ -812,7 +826,7 @@ export default function App() {
             verified.error ||
               "Windows Hello check did not pass — nothing was approved.",
           );
-          return;
+          return false;
         }
         helloToken = verified.token;
         setError("");
@@ -825,7 +839,7 @@ export default function App() {
       );
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not approve.");
-        return;
+        return false;
       }
       const next = res.approval;
       setApprovals((prev) =>
@@ -847,6 +861,16 @@ export default function App() {
         ),
       );
       if (res.note) setError(res.note);
+      // The card has vanished from the waiting list — say plainly
+      // that it worked. A delete's FIRST confirmation has not run
+      // anything yet (it waits for the second), so it gets no
+      // "Successfully done" — the "confirm once more" note above
+      // already says what happens next.
+      if (next.status === "executed") {
+        showSuccess(
+          `✓ Successfully done — ${displayApprovalWhat(next)}`,
+        );
+      }
       // House rule 2 (cards in chat): approving a browser-agent step
       // from the chat card must continue the run — the user already
       // approved the step, so resume it here. The Browser Agent pane
@@ -864,8 +888,10 @@ export default function App() {
         }
       }
       loadAudit();
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     }
   }
 
@@ -890,12 +916,12 @@ export default function App() {
   // Deny reasons live on the approval objects themselves (see
   // handleReject + loadApprovals): the durable record is the audit
   // log; the card shows the session's display copy.
-  async function handleReject(id: number, reason?: string) {
+  async function handleReject(id: number, reason?: string): Promise<boolean> {
     try {
       const res = await api.approvals.reject(id, reason);
       if (!res.ok || !res.approval) {
         setError(res.error || "Could not reject.");
-        return;
+        return false;
       }
       const clean = (reason ?? "").trim();
       setApprovals((prev) =>
@@ -905,9 +931,14 @@ export default function App() {
             : a,
         ),
       );
+      // The card has vanished from the waiting list — say plainly
+      // that the denial landed (same receipt as an approval).
+      showSuccess(`Denied — ${displayApprovalWhat(res.approval!)}`);
       loadAudit();
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     }
   }
 
@@ -1741,7 +1772,13 @@ export default function App() {
     chat.map((m) => m.run_id).filter((id): id is string => Boolean(id)),
   );
   const inThreadForRun = (runId: string | undefined) =>
-    runId ? approvals.filter((a) => a.run_id === runId) : [];
+    runId
+      ? approvals.filter(
+          (a) =>
+            a.run_id === runId &&
+            (a.status === "pending" || a.status === "awaiting_second"),
+        )
+      : [];
   const fallbackInThread = approvals.filter(
     (a) =>
       (a.status === "pending" || a.status === "awaiting_second") &&
@@ -2017,6 +2054,15 @@ export default function App() {
         {error && section !== "documents" && (
           <p className="error" style={{ padding: "10px 28px 0" }}>
             {error}
+          </p>
+        )}
+        {successNote && section !== "documents" && (
+          <p
+            className="success"
+            role="status"
+            style={{ padding: "10px 28px 0" }}
+          >
+            {successNote}
           </p>
         )}
 
