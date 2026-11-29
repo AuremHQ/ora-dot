@@ -608,13 +608,31 @@ def test_chat_history_api_routes_registered():
 
 
 def test_approval_history_hides_raw_selector():
-    """PR #35's no-raw-selector rule also covers History: the pane
-    renders the human line (displayApprovalWhat), never a.what raw."""
+    """PR #35's no-raw-selector rule also covers History: History
+    renders the full ApprovalCard (which rewrites raw selectors via
+    displayApprovalWhat) — never a.what raw, never a bare div."""
     pane = read_src("components/ApprovalsPane.tsx")
-    assert "displayApprovalWhat" in pane
+    assert "<ApprovalCard" in pane
     assert "<b>{a.what}</b>" not in pane
+    assert '<div key={a.id} className="card">' not in pane
     card = read_src("components/ApprovalCard.tsx")
     assert "export function displayApprovalWhat" in card
+
+
+def test_approval_history_has_undo_button():
+    """History renders the same ApprovalCard as the waiting list, with
+    Undo wired: an executed approval inside its 24h window shows an
+    Undo button + countdown; a non-undoable one says so plainly
+    instead of faking an undo."""
+    pane = read_src("components/ApprovalsPane.tsx")
+    # Waiting list + History: exactly two card render sites.
+    assert pane.count("<ApprovalCard") == 2
+    history = pane.split(">History</h3>", 1)[1]
+    assert "<ApprovalCard" in history
+    assert "onUndo={() => onUndo(a.id)}" in history
+    card = read_src("components/ApprovalCard.tsx")
+    assert 'onClick={onUndo}' in card
+    assert "This action cannot be undone" in card
 
 
 def test_preview_match_plain_paper():

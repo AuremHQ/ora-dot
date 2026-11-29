@@ -14,6 +14,7 @@ touchable, and Undo restores an approved write."""
 import json
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -352,7 +353,7 @@ def test_token_file_never_touchable(tmp_path):
 
 
 def test_undo_restores_approved_write(tmp_path):
-    """An approved write_file can be undone inside 60 seconds — the
+    """An approved write_file can be undone inside 24 hours — the
     file goes back to what it was before."""
     db, settings = _setup(tmp_path)
     target = tmp_path / "undo.txt"
@@ -369,6 +370,94 @@ def test_undo_restores_approved_write(tmp_path):
     assert target.read_text() == "after"
     undone = gates.undo(db, settings, r["approval_id"], actor="user")
     assert undone["ok"] is True
+    assert target.read_text() == "before"
+
+
+def test_undo_after_24h_window_refuses(tmp_path):
+    """An executed approval past its 24-hour window refuses undo —
+    the file is NOT restored and the row becomes 'expired'."""
+    db, settings = _setup(tmp_path)
+    target = tmp_path / "undo-expired.txt"
+    target.write_text("before", encoding="utf-8")
+    r = tools.run_tool(db, settings, "write_file",
+                       {"path": str(target), "content": "after"},
+                       gate=gates.Gate.chat())
+    out = gates.approve(db, settings, r["approval_id"], actor="user",
+                        executor=lambda t, a: tools.run_tool(
+                            db, settings, t, a,
+                            gate=gates.Gate(origin="approved")))
+    assert out["ok"] is True
+    assert target.read_text() == "after"
+    # Move the window into the past, as if 25 hours had passed.
+    past = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    db.execute("UPDATE approvals SET undo_until = ? WHERE id = ?",
+               (past, r["approval_id"]))
+    undone = gates.undo(db, settings, r["approval_id"], actor="user")
+    assert undone["ok"] is False
+    assert "24-hour undo window is over" in undone["error"]
+    assert target.read_text() == "after"
+    row = db.query_one("SELECT status FROM approvals WHERE id = ?",
+                       (r["approval_id"],))
+    assert row["status"] == "expired"
+
+
+def test_undo_shell_approval_reports_cannot_be_undone(tmp_path):
+    """An already-run shell command has no snapshot and no true
+    inverse — undo says so plainly instead of faking it."""
+    db, settings = _setup(tmp_path)
+    canary = tmp_path / "shell-undo.txt"
+    r = tools.run_tool(db, settings, "shell",
+                       {"command": f"echo done > {canary}"},
+                       gate=gates.Gate.chat())
+    assert r["ok"] is False
+    out = gates.approve(db, settings, r["approval_id"], actor="user",
+                        executor=lambda t, a: tools.run_tool(
+                            db, settings, t, a,
+                            gate=gates.Gate(origin="approved")))
+    assert out["ok"] is True
+    assert canary.read_text().strip() == "done"
+    undone = gates.undo(db, settings, r["approval_id"], actor="user")
+    assert undone["ok"] is False
+    assert "cannot be undone" in undone["error"]
+    # The command already ran — nothing is rolled back.
+    assert canary.read_text().strip() == "done"
+
+
+def test_undo_already_undone_refuses(tmp_path):
+    """Undo is one-shot: a second undo of the same approval refuses —
+    the file stays at the restored content."""
+    db, settings = _setup(tmp_path)
+    target = tmp_path / "undo-twice.txt"
+    target.write_text("before", encoding="utf-8")
+    r = tools.run_tool(db, settings, "write_file",
+                       {"path": str(target), "content": "after"},
+                       gate=gates.Gate.chat())
+    gates.approve(db, settings, r["approval_id"], actor="user",
+                  executor=lambda t, a: tools.run_tool(
+                      db, settings, t, a,
+                      gate=gates.Gate(origin="approved")))
+    first = gates.undo(db, settings, r["approval_id"], actor="user")
+    assert first["ok"] is True
+    assert target.read_text() == "before"
+    second = gates.undo(db, settings, r["approval_id"], actor="user")
+    assert second["ok"] is False
+    assert "only an executed action can be undone" in second["error"]
+    assert target.read_text() == "before"
+
+
+def test_undo_pending_approval_refuses(tmp_path):
+    """A pending approval cannot be 'undone' — it has not run yet.
+    The way to stop it is Deny (reject), not Undo."""
+    db, settings = _setup(tmp_path)
+    target = tmp_path / "undo-pending.txt"
+    target.write_text("before", encoding="utf-8")
+    r = tools.run_tool(db, settings, "write_file",
+                       {"path": str(target), "content": "after"},
+                       gate=gates.Gate.chat())
+    assert r["ok"] is False
+    undone = gates.undo(db, settings, r["approval_id"], actor="user")
+    assert undone["ok"] is False
+    assert "only an executed action can be undone" in undone["error"]
     assert target.read_text() == "before"
 
 
