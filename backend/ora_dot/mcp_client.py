@@ -139,7 +139,11 @@ class StdioMCPClient(_BaseClient):
                 command,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, bufsize=1,
-                env=env, cwd=cwd)
+                env=env, cwd=cwd,
+                # No visible console: an MCP server is a long-lived
+                # background process, not something the user asked
+                # to see.
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception as e:  # noqa: BLE001 — spawn failure is data
             raise MCPError(f"could not start MCP server {command[0]}: {e}") from e
         self._next_id = 1

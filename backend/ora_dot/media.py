@@ -54,8 +54,10 @@ def _ffmpeg() -> str | None:
 
 
 def _run(cmd: list[str]) -> tuple[int, str]:
+    # No visible console for ffmpeg: it runs behind the scenes.
     proc = subprocess.run(
-        cmd, capture_output=True, text=True, timeout=_FFMPEG_TIMEOUT)
+        cmd, capture_output=True, text=True, timeout=_FFMPEG_TIMEOUT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return proc.returncode, (proc.stderr or "")[-2000:]
 
 

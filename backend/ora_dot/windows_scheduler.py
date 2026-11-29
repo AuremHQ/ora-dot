@@ -71,10 +71,13 @@ def _not_windows() -> dict:
 def _powershell(script: str, timeout: int = 60) -> dict:
     """Run one PowerShell command, return {ok, stdout, stderr}."""
     try:
+        # No visible console: scheduled-task setup runs behind the
+        # scenes, never as a PowerShell window on the desktop.
         proc = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive",
              "-Command", script],
-            capture_output=True, text=True, timeout=timeout)
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "stdout": "", "stderr": str(e)}
     return {"ok": proc.returncode == 0, "stdout": proc.stdout or "",

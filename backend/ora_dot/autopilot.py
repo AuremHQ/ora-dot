@@ -125,10 +125,13 @@ def _gpu_info() -> dict | None:
     if not exe:
         return None
     try:
+        # No visible console: nvidia-smi is a console program and
+        # this runs on the user's desktop behind the scenes.
         out = subprocess.run(
             [exe, "--query-gpu=name,memory.total",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except Exception:
         return None

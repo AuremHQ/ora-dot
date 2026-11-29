@@ -462,8 +462,11 @@ class WhisperCppEngine:
             if language:
                 cmd += ["-l", language]
             try:
+                # No visible console for the whisper binary.
                 r = subprocess.run(cmd, capture_output=True, text=True,
-                                   timeout=120)
+                                   timeout=120,
+                                   creationflags=getattr(
+                                       subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired as exc:
                 raise VoiceError(
                     "Local STT timed out after 120 s",
@@ -529,8 +532,11 @@ class PiperEngine:
             cmd = [self.binary, "--model", str(model), "--config",
                    str(config), "--output_file", out_path]
             try:
+                # No visible console for the Piper binary.
                 r = subprocess.run(cmd, input=text.encode("utf-8"),
-                                   capture_output=True, timeout=120)
+                                   capture_output=True, timeout=120,
+                                   creationflags=getattr(
+                                       subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired as exc:
                 raise VoiceError(
                     "Local TTS timed out after 120 s",

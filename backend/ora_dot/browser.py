@@ -190,6 +190,11 @@ class BrowserWorker:
                 cwd=str(self.settings.workdir),
                 text=True,
                 bufsize=1,
+                # No visible console: the worker is a long-lived
+                # background process — without this its console
+                # window would sit on the user's desktop the whole
+                # time Dot runs.
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             self._replies = queue.Queue()
             self._reader = threading.Thread(

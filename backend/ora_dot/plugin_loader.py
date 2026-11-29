@@ -100,10 +100,12 @@ def scan_skill(source: Path | str, report_path: Path | str,
                           reason=f"skill source not found: {source}")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        # No visible console for the scanner binary.
         proc = subprocess.run(
             [str(scanner), "scan", str(source), "--no-llm",
              "--format", "json", "--output", str(report_path)],
-            capture_output=True, text=True, timeout=_SCAN_TIMEOUT)
+            capture_output=True, text=True, timeout=_SCAN_TIMEOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return ScanResult(blocked=True,
                           reason="SkillSpector scan timed out — "
