@@ -299,3 +299,23 @@ def test_live_public_fetch(tmp_path, monkeypatch):
     finally:
         if shim is not None:
             shim.stop()
+
+
+def test_live_ddgs_search(tmp_path):
+    """One real web search through ddgs (no browser needed) — the
+    no-refusal lane's live proof that the library works from here.
+    Skipped by default with the rest of this file.
+
+    VM quirk: ddgs (primp) reads the egress proxy from the env, so
+    run this one WITH the proxy vars set — the usual cleared-proxy
+    pytest run breaks its DNS on this VM. On a real PC there is no
+    proxy, so nothing special is needed there."""
+    from ora_dot.tools import run_tool
+
+    db = Database(tmp_path / "test.sqlite3")
+    settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    r = run_tool(db, settings, "web_search",
+                 {"query": "weather Brampton", "max_results": 3})
+    assert r["ok"] is True
+    assert r["results"], "ddgs returned no results"
+    assert r["results"][0]["url"].startswith("http")

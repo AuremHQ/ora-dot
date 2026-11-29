@@ -303,3 +303,13 @@ def test_api_skills_endpoints(tmp_path):
     assert body["skill"] == "code-explain"
     assert body["structured"] == {
         "summary": "s", "key_points": [], "files_read": []}
+
+
+def test_web_search_is_a_known_tool_for_live_questions():
+    registry = skills.load_skills()
+    assert "web_search" in registry["general-assistant"].tools
+    assert "web_search" in registry["research-public-web"].tools
+    # A plain live question still routes to general-assistant — and
+    # that skill can now search instead of refusing.
+    assert (skills.match_skill("hows the weather outside", registry).name
+            == "general-assistant")

@@ -466,7 +466,8 @@ REPEAT_REPROMPT = (
     "Your previous answer did not work — the user repeated the "
     "request. Do not repeat it. Do not repeat steps that already "
     "worked. Either use a tool to do the job, offer the Browser "
-    "Agent for a web task, or say plainly what you cannot do."
+    "Agent for a web task, or search the web with web_search and "
+    "answer from sources."
 )
 
 REPEAT_FAILURE = (
@@ -493,3 +494,35 @@ def is_repeat(reply: str, prev_assistant: str,
     if not reply or not prev_assistant:
         return False
     return reply_similarity(reply, prev_assistant) >= threshold
+
+
+# No-refusal lane: the phrases the model uses to refuse a question
+# the web could answer ("I can't check the weather"). Matched on the
+# normalised text, so case and punctuation do not matter. A match
+# does NOT prove the question was answerable — it only triggers one
+# web search before the refusal stands, so a false positive costs
+# one search, never a wrong answer.
+REFUSAL_PHRASES = (
+    "i can t check", "i cannot check",
+    "i can t look up", "i cannot look up",
+    "i can t look that up", "i cannot look that up",
+    "i can t browse", "i cannot browse",
+    "i can t search", "i cannot search",
+    "i can t search the web", "i cannot search the web",
+    "i can t access the internet", "i cannot access the internet",
+    "i don t have access to the internet",
+    "i do not have access to the internet",
+    "no internet access",
+    "i can t do that from here", "i cannot do that from here",
+    "i don t have real time", "i do not have real time",
+    "i don t have live", "i do not have live",
+)
+
+
+def is_refusal(reply: str) -> bool:
+    """True when the reply refuses to check something live — the
+    shape the structural retry looks for before searching once."""
+    norm = _normalize(reply)
+    if not norm:
+        return False
+    return any(phrase in norm for phrase in REFUSAL_PHRASES)

@@ -95,3 +95,66 @@ def test_tool_schemas_cover_all_tools():
     names = {t["function"]["name"] for t in TOOL_SCHEMAS}
     assert names == set(_HANDLERS)
     assert len(TOOL_SCHEMAS) == len(_HANDLERS)
+
+
+def _stub_ddgs(monkeypatch, results=None, error=None):
+    import ora_dot.tools as tools_mod
+
+    def fake(query, max_results):
+        if error is not None:
+            raise error
+        return results if results is not None else []
+
+    monkeypatch.setattr(tools_mod, "_ddgs_text", fake)
+
+
+def test_web_search_returns_top_results(tmp_path, monkeypatch):
+    db, settings = _setup(tmp_path)
+    _stub_ddgs(monkeypatch, results=[
+        {"title": "Brampton weather", "href": "https://example.com/weather",
+         "body": "Sunny, 12C. " * 100},
+        {"title": "Bad link", "href": "ftp://example.com/x",
+         "body": "skip me"},
+        {"title": "Second", "href": "https://example.com/second",
+         "body": "Cloudy."},
+    ])
+    r = run_tool(db, settings, "web_search",
+                 {"query": "weather Brampton", "max_results": 5})
+    assert r["ok"] is True
+    assert len(r["results"]) == 2  # the ftp:// link is dropped
+    assert r["results"][0]["url"] == "https://example.com/weather"
+    assert len(r["results"][0]["snippet"]) <= 300
+    assert r["results"][1]["url"] == "https://example.com/second"
+    # Web snippets are outside content — marked untrusted, like
+    # document snippets.
+    assert r["untrusted"] is True
+    assert r["untrusted_source"] == "web search"
+
+
+def test_web_search_empty_query(tmp_path):
+    db, settings = _setup(tmp_path)
+    r = run_tool(db, settings, "web_search", {"query": "   "})
+    assert r["ok"] is False
+    assert "query" in r["error"]
+
+
+def test_web_search_backend_failure_is_plain(tmp_path, monkeypatch):
+    db, settings = _setup(tmp_path)
+    _stub_ddgs(monkeypatch, error=RuntimeError("all backends down"))
+    r = run_tool(db, settings, "web_search", {"query": "weather"})
+    assert r["ok"] is False
+    assert "failed" in r["error"]
+
+
+def test_web_search_runs_at_once_under_chat_gate(tmp_path, monkeypatch):
+    """A read, not a change: under a chat gate it runs at once — no
+    approval card, no refusal."""
+    from ora_dot.gates import Gate
+
+    db, settings = _setup(tmp_path)
+    _stub_ddgs(monkeypatch, results=[
+        {"title": "T", "href": "https://example.com/t", "body": "b"}])
+    r = run_tool(db, settings, "web_search", {"query": "weather"},
+                 gate=Gate.chat())
+    assert r["ok"] is True
+    assert "approval" not in r
