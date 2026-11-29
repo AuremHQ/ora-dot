@@ -42,6 +42,9 @@ KNOWN_TOOLS = {
     # Phase 4: the isolated browser worker.
     "browser_open", "browser_read", "browser_click", "browser_fill",
     "browser_download", "browser_close",
+    # No-refusal lane: public web search (ddgs) — a read, never a
+    # change; the model uses it for current facts instead of refusing.
+    "web_search",
     # Lane K (4.5): screenshot of the open page (a read, no gate).
     "browser_screenshot",
     # Dot v2: gated shell + delete, GUI control, scheduler.

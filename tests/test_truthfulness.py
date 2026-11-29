@@ -558,3 +558,46 @@ def test_backend_never_emits_no_sources_text():
     for path in root.glob("*.py"):
         text = path.read_text(encoding="utf-8")
         assert "No sources — documents mein nahi mila" not in text, path.name
+
+
+def test_current_events_question_gets_searched_answer(tmp_path, monkeypatch):
+    """The old build refused a current-events question ("I can't
+    check"); with web_search the same question gets a searched
+    answer with a real source link."""
+    import ora_dot.tools as tools_mod
+
+    monkeypatch.setattr(tools_mod, "_ddgs_text", lambda q, m: [
+        {"title": "Game result",
+         "href": "https://example.com/game-result",
+         "body": "Toronto won 3-2."}])
+
+    class RefusingAdapter:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, messages, tools=None, model=None):
+            self.calls += 1
+            if self.calls == 1:
+                return {"role": "assistant",
+                        "content": "I can't check who won — I don't "
+                                   "have live scores."}
+            url = ""
+            for m in reversed(messages):
+                if m.get("role") == "tool":
+                    try:
+                        data = json.loads(m.get("content", "") or "{}")
+                    except Exception:
+                        continue
+                    if data.get("results"):
+                        url = data["results"][0].get("url", "")
+                    break
+            return {"role": "assistant",
+                    "content": f"Toronto won 3-2. Source: {url}"}
+
+    db = Database(tmp_path / "test.sqlite3")
+    settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    result = agent.run_chat(db, settings, RefusingAdapter(),
+                            "who won the game last night")
+    assert "can't check" not in result["reply"].lower()
+    assert "https://example.com/game-result" in result["reply"]
+    assert result["web_sources"] == ["https://example.com/game-result"]

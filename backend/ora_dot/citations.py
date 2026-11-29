@@ -21,6 +21,7 @@ from .audit import now_iso
 from .database import Database, row_to_dict
 
 CITATION_RE = re.compile(r"\[(d\d+-p\d+)\]")
+URL_RE = re.compile(r"https?://[^\s)\"'<>]+")
 MISSING_EVIDENCE_TEXT = "Selected documents mein nahi mila"
 DOCUMENT_SKILLS = ("document-summarize", "document-draft", "document-compare")
 
@@ -33,6 +34,38 @@ def extract_cited_ids(reply: str) -> list[str]:
         if pid not in seen:
             seen.append(pid)
     return seen
+
+
+def extract_urls(text: str) -> list[str]:
+    """http(s) URLs in a piece of text, in order, de-duplicated.
+    Trailing sentence punctuation is stripped — a URL at the end of
+    a sentence is the URL, not the URL plus the full stop."""
+    seen: list[str] = []
+    for m in URL_RE.finditer(text or ""):
+        url = m.group(0).rstrip(".,;:!?")
+        if url not in seen:
+            seen.append(url)
+    return seen
+
+
+def verify_web_sources(reply: str, allowed_urls) -> dict:
+    """Check the reply's web links against the run's retrieved set.
+
+    Returns {"web_sources": [verified...], "invalid": [urls...]}.
+    A link is verified only when this run actually retrieved it —
+    from a web_search result, a browser_open page, or the user's own
+    message. A link the model invented is invalid: reported, never
+    attached as a source.
+    """
+    allowed = set(allowed_urls or [])
+    verified: list[str] = []
+    invalid: list[str] = []
+    for url in extract_urls(reply):
+        if url in allowed:
+            verified.append(url)
+        else:
+            invalid.append(url)
+    return {"web_sources": verified, "invalid": invalid}
 
 
 def verify_citations(db: Database, reply: str, allowed_ids) -> dict:

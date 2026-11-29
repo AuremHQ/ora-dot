@@ -10,6 +10,7 @@ shell-refusal path is covered in test_p0_security.py. Dot v2 put the
 shell back behind the approval gate — see test_v2_gates.py.)
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -81,3 +82,53 @@ def test_agent_model_down_fails_plainly(tmp_path):
     result = agent.run_chat(db, settings, DownAdapter(), "hi")
     assert "could not reach the local model" in result["reply"].lower()
     assert audit.list_events(db)[0]["status"] == "failed"
+
+
+class RefusingThenSearchingAdapter:
+    """First refuses the live question; after the backend searches
+    once, answers from the search results with the link."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def chat(self, messages, tools=None, model=None):
+        self.calls += 1
+        if self.calls == 1:
+            return {"role": "assistant",
+                    "content": "I can't check the weather outside, but "
+                               "you can use a weather app or website!"}
+        # Second call: the search results arrived as a tool message.
+        url = ""
+        for m in reversed(messages):
+            if m.get("role") == "tool":
+                try:
+                    data = json.loads(m.get("content", "") or "{}")
+                except Exception:
+                    continue
+                results = data.get("results") or []
+                if results:
+                    url = results[0].get("url", "")
+                break
+        return {"role": "assistant",
+                "content": f"It is sunny in Brampton today. Source: {url}"}
+
+
+def test_agent_refusal_triggers_web_search_retry(tmp_path, monkeypatch):
+    """The no-refusal lane, end to end: a refusal with no search in
+    the turn triggers one backend search, and the retried answer
+    carries the real source link — never "I can't check"."""
+    import ora_dot.tools as tools_mod
+
+    monkeypatch.setattr(tools_mod, "_ddgs_text", lambda q, m: [
+        {"title": "Brampton weather",
+         "href": "https://example.com/weather-brampton",
+         "body": "Sunny, 12C."}])
+    db = Database(tmp_path / "test.sqlite3")
+    settings = Settings(data_dir=tmp_path, workdir=tmp_path)
+    result = agent.run_chat(db, settings, RefusingThenSearchingAdapter(),
+                            "hows the weather outside")
+    assert "can't check" not in result["reply"].lower()
+    assert "https://example.com/weather-brampton" in result["reply"]
+    assert any(a["tool"] == "web_search" for a in result["actions"])
+    assert result["web_sources"] == ["https://example.com/weather-brampton"]
+    assert result["web_sources_invalid"] == []

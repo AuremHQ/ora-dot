@@ -482,3 +482,18 @@ def test_read_file_yields_passage_ids(tmp_path):
     result = run_tool(db, settings, "read_file", {"path": str(stray)})
     assert result["ok"] is True
     assert "passages" not in result
+
+
+def test_verify_web_sources():
+    # A link is a source only when this run retrieved it; an invented
+    # link is invalid, never attached.
+    allowed = {"https://example.com/weather", "https://example.com/news"}
+    reply = ("Sunny in Brampton. See https://example.com/weather and "
+             "https://example.com/made-up.")
+    checked = citations.verify_web_sources(reply, allowed)
+    assert checked["web_sources"] == ["https://example.com/weather"]
+    assert checked["invalid"] == ["https://example.com/made-up"]
+    # A URL at the end of a sentence keeps its full stop out.
+    assert citations.extract_urls("See https://example.com/news.") == [
+        "https://example.com/news"]
+    assert citations.extract_urls("nothing here") == []

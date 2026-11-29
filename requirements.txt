@@ -11,3 +11,5 @@ browser-use==1.0.6
 # Part E G25: the real Qwen tokenizer (HuggingFace `tokenizers`),
 # so context % is counted, not guessed from chars/4.
 tokenizers>=0.21
+# Web search (no-refusal lane): ddgs, pinned to the version tested.
+ddgs==9.16.1
