@@ -1170,3 +1170,65 @@ def test_model_select_renders_below_the_boundary():
     picker = read_src("components/ModelSelect.tsx")
     assert "models.map((m)" in picker
     assert 'className="model-select"' in picker
+
+
+def test_section_backbar_returns_to_chat():
+    """Back button in every sidebar-opened window (Teji, 2026-11-29):
+    opening any section left no way back to the main chat screen.
+    One shared bar above the section — outside the scrolling
+    .section so it never scrolls away — returns to chat."""
+    app = read_src("App.tsx")
+    assert 'className="section-backbar"' in app
+    assert 'section !== "chat"' in app
+    assert 'aria-label="Back to chat"' in app
+    assert 'setSection("chat")' in app
+    assert "section-backbar-title" in app
+    assert "{headerTitle}" in app
+    styles = read_src("styles.css")
+    assert ".section-backbar" in styles
+    assert ".section-backbar-title" in styles
+    # The bar must not scroll away with the pane content.
+    assert "flex: none" in styles
+
+
+def test_history_panel_has_back_button():
+    """Past chats opens inside the chat view, so the section bar
+    does not cover it: the panel gets its own Back button that
+    closes it back to the thread."""
+    panel = read_src("components/ChatHistoryPanel.tsx")
+    assert "onClose" in panel
+    assert 'className="btn btn-sm back-btn"' in panel
+    assert 'aria-label="Back to chat"' in panel
+    app = read_src("App.tsx")
+    assert "onClose={() => setHistOpen(false)}" in app
+
+
+def test_message_actions_are_icon_buttons():
+    """Message actions (Teji, 2026-11-29): Copy / Edit / Regenerate /
+    Branch under user input and assistant output are small icon-only
+    toggles now — same actions, same handlers, words in title +
+    aria-label. No text label remains on any of the six buttons."""
+    app = read_src("App.tsx")
+    assert app.count("msg-action-btn") == 6
+    assert app.count("<svg viewBox=") == 6
+    # No text-label children on the icon buttons.
+    assert ">Copy<" not in app
+    assert ">Edit<" not in app
+    assert ">Regenerate<" not in app
+    assert ">Branch from here<" not in app
+    # The words stay discoverable via title + aria-label.
+    assert 'aria-label="Regenerate"' in app
+    assert 'aria-label="Branch from here"' in app
+    assert 'aria-label="Edit"' in app
+    assert '"Copied"' in app
+    # Same handlers as the text buttons had.
+    assert "copyMessage" in app
+    assert "regenerateFrom" in app
+    assert "handleBranch" in app
+    assert "setEditingId" in app
+    styles = read_src("styles.css")
+    assert ".msg-action-btn" in styles
+    assert ".msg-action-btn svg" in styles
+    # Small toggles: 30px square.
+    assert "width: 30px" in styles
+    assert "height: 30px" in styles

@@ -2051,6 +2051,21 @@ export default function App() {
           </p>
         )}
 
+        {section !== "chat" && (
+          <div className="section-backbar">
+            <button
+              type="button"
+              className="btn btn-sm back-btn"
+              onClick={() => setSection("chat")}
+              aria-label="Back to chat"
+              title="Back to chat"
+            >
+              ← Back to chat
+            </button>
+            <span className="section-backbar-title">{headerTitle}</span>
+          </div>
+        )}
+
         {section === "chat" ? (
           <>
             <ProjectsBar
@@ -2072,6 +2087,7 @@ export default function App() {
                 openConversationId={conversationId}
                 onOpenConversation={openConversation}
                 onNewChat={newChat}
+                onClose={() => setHistOpen(false)}
               />
             )}
             <div
@@ -2191,18 +2207,36 @@ export default function App() {
                           <div className="msg-actions">
                             <button
                               type="button"
-                              className="btn btn-sm"
+                              className="btn btn-sm msg-action-btn"
+                              aria-label={
+                                copiedKey === `copy-user-${i}`
+                                  ? "Copied"
+                                  : "Copy"
+                              }
+                              title={
+                                copiedKey === `copy-user-${i}`
+                                  ? "Copied"
+                                  : "Copy"
+                              }
                               onClick={() =>
                                 void copyMessage(`copy-user-${i}`, m.content)
                               }
                             >
-                              {copiedKey === `copy-user-${i}`
-                                ? "Copied"
-                                : "Copy"}
+                              <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <rect
+                                  x="9"
+                                  y="9"
+                                  width="13"
+                                  height="13"
+                                  rx="2"
+                                />
+                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                              </svg>
                             </button>
                             <button
                               type="button"
-                              className="btn btn-sm"
+                              className="btn btn-sm msg-action-btn"
+                              aria-label="Edit"
                               disabled={m.id === undefined || !!running}
                               title={
                                 m.id === undefined
@@ -2214,17 +2248,25 @@ export default function App() {
                                 setEditDraft(m.content);
                               }}
                             >
-                              Edit
+                              <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                              </svg>
                             </button>
                             {m.id != null && (
                               <button
                                 type="button"
-                                className="btn btn-sm"
+                                className="btn btn-sm msg-action-btn"
+                                aria-label="Branch from here"
                                 onClick={() => handleBranch(m.id as number)}
                                 disabled={branchBusy}
                                 title="Continue this chat separately from this message"
                               >
-                                Branch from here
+                                <svg viewBox="0 0 24 24" aria-hidden="true">
+                                  <line x1="6" y1="3" x2="6" y2="15" />
+                                  <circle cx="18" cy="6" r="3" />
+                                  <circle cx="6" cy="18" r="3" />
+                                  <path d="M18 9a9 9 0 0 1-9 9" />
+                                </svg>
                               </button>
                             )}
                           </div>
@@ -2410,7 +2452,17 @@ export default function App() {
                       <div className="msg-actions">
                         <button
                           type="button"
-                          className="btn btn-sm"
+                          className="btn btn-sm msg-action-btn"
+                          aria-label={
+                            copiedKey === `copy-assistant-${i}`
+                              ? "Copied"
+                              : "Copy"
+                          }
+                          title={
+                            copiedKey === `copy-assistant-${i}`
+                              ? "Copied"
+                              : "Copy"
+                          }
                           onClick={() =>
                             void copyMessage(
                               `copy-assistant-${i}`,
@@ -2418,32 +2470,50 @@ export default function App() {
                             )
                           }
                         >
-                          {copiedKey === `copy-assistant-${i}`
-                            ? "Copied"
-                            : "Copy"}
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <rect
+                              x="9"
+                              y="9"
+                              width="13"
+                              height="13"
+                              rx="2"
+                            />
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                          </svg>
                         </button>
                         <button
                           type="button"
-                          className="btn btn-sm"
+                          className="btn btn-sm msg-action-btn"
+                          aria-label="Regenerate"
                           disabled={
                             prevUser === -1 ||
                             chat[prevUser]?.id === undefined ||
                             !!running
                           }
-                          title="Run this turn again with the same history"
+                          title="Regenerate — run this turn again with the same history"
                           onClick={() => void regenerateFrom(prevUser)}
                         >
-                          Regenerate
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M23 4v6h-6" />
+                            <path d="M1 20v-6h6" />
+                            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                          </svg>
                         </button>
                         {m.id != null && (
                           <button
                             type="button"
-                            className="btn"
+                            className="btn btn-sm msg-action-btn"
+                            aria-label="Branch from here"
                             onClick={() => handleBranch(m.id as number)}
                             disabled={branchBusy}
                             title="Continue this chat separately from this message"
                           >
-                            Branch from here
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <line x1="6" y1="3" x2="6" y2="15" />
+                              <circle cx="18" cy="6" r="3" />
+                              <circle cx="6" cy="18" r="3" />
+                              <path d="M18 9a9 9 0 0 1-9 9" />
+                            </svg>
                           </button>
                         )}
                       </div>
