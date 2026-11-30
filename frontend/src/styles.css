@@ -992,6 +992,24 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   .col, .projects-bar { max-width: 860px; }
 }
 
+/* Short screens (phone landscape, e.g. Fold6 cover 800x344): the fixed
+ * chrome (header + projects bar + composer) is taller than the viewport,
+ * so the bottom rows (Send / tools / voice) fall below the fold and the
+ * page scrolls down. Compact the composer on short screens so the
+ * bottom rows stay on screen. Portrait phones and desktop heights are
+ * untouched — this only applies when the viewport is short. */
+@media (max-width: 1100px) and (max-height: 500px) {
+  .chat-suggestions { display: none; }
+  .composer-wrap p.hint { display: none; }
+  .composer-wrap { padding: 4px 0 6px; }
+  .composer-tools { margin-top: 4px; }
+  .composer-wrap .actions { margin-top: 4px; }
+  .composer-voice { margin-top: 2px; }
+  .projects-bar { padding-top: 4px; }
+  .input-row textarea { min-height: 34px; padding-top: 7px; padding-bottom: 7px; }
+  :root { --topbar-h: 40px; }
+}
+
 /* Dot v2 lane H — in-app toasts (item 7.8, guide spec 6). Bottom
  * edge, ONE at a time, ONE line: the text never wraps, it truncates
  * with an ellipsis. A toast stays until the user dismisses it or
