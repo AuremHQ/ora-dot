@@ -1984,21 +1984,6 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="icon-btn approvals-btn"
-              onClick={() => setSection("approvals")}
-              aria-label={
-                approvalsPending > 0
-                  ? `Approvals, ${approvalsPending} waiting`
-                  : "Approvals"
-              }
-            >
-              Approvals
-              {approvalsPending > 0 && (
-                <span className="tag count">{approvalsPending}</span>
-              )}
-            </button>
-            <button
-              type="button"
               className="icon-btn theme-btn"
               onClick={() =>
                 setTheme((t) => (t === "dark" ? "light" : "dark"))
@@ -2018,7 +2003,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="icon-btn"
+              className="icon-btn cmd-btn"
               onClick={() => setPaletteOpen(true)}
               title="Commands (Ctrl+K)"
               aria-label="Open command palette"
@@ -2027,7 +2012,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="icon-btn"
+              className="icon-btn pin-btn"
               onClick={togglePin}
               title={
                 desktop?.companion_alive
@@ -2043,7 +2028,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="icon-btn"
+              className="icon-btn activity-btn"
               onClick={() => setActivityOpen((v) => !v)}
             >
               {activityOpen ? "Hide Activity" : "Activity"}

@@ -956,8 +956,23 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   .menu-btn { display: inline-block; }
   /* The desktop rail never applies in the drawer: hide its toggle. */
   .sidebar-toggle { display: none; }
-  header.top { padding: 0 10px; }
+  header.top { padding: 0 10px; gap: 8px; }
+  .header-actions { gap: 6px; }
   .header-actions .skill-select { max-width: 120px; }
+  /* Mobile top bar (Nov 29 fix): the header held ~700px of buttons on
+   * a 344px phone, so the whole page was 2x wider than the screen —
+   * the outer-side dead space. Commands / Pin / Activity / GPU pill
+   * live in the drawer or Settings on mobile; the bar keeps Menu,
+   * title, skill, Approvals and Mode. */
+  .gpu-pill, .cmd-btn, .pin-btn, .activity-btn { display: none; }
+  /* Composer (Nov 29 fix): the block was ~420px tall on an 800px
+   * phone (hint + two button rows), squeezing the thread and reading
+   * as dead space at the bottom. Hide the drop/paste hint on phones
+   * and tighten the rows; the hint also lives in the Voice section. */
+  .composer-wrap { padding: 8px 0 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .composer-wrap p.hint { display: none; }
+  .composer-tools { margin-top: 6px; }
+  .composer-wrap .actions { margin-top: 8px; }
   .col, .composer { padding-left: 14px; padding-right: 14px; }
   .section, .pane { padding: 16px 14px; }
   .msg-user { max-width: 92%; }
@@ -965,6 +980,16 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 @media (max-width: 520px) {
   .model { display: none; }
   .header-actions .skill-select { max-width: 96px; }
+  /* 344px cover screen: only Menu + skill + Approvals fit. Theme and
+   * Mode live in the drawer (Settings / Permissions). */
+  header.top h1, .theme-btn, .pill-mode { display: none; }
+}
+/* Folded-out phones / narrow tablets (768–1100px): the rail leaves the
+ * centre ~824px wide but the chat column was capped at 720px, leaving
+ * ~50px dead margins on each side. Widen the cap here only — desktop
+ * widths above 1100px keep the 720px column exactly as before. */
+@media (min-width: 768px) and (max-width: 1100px) {
+  .col, .projects-bar { max-width: 860px; }
 }
 
 /* Dot v2 lane H — in-app toasts (item 7.8, guide spec 6). Bottom
@@ -1358,7 +1383,7 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   padding: 16px;
 }
 .onboarding-card {
-  max-width: 520px;
+  max-width: min(520px, calc(100vw - 32px));
   width: 100%;
   background: var(--card);
   border: 1px solid var(--line);
