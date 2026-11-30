@@ -14,7 +14,7 @@ if (-not $makensis) {
         Write-Host "Downloading NSIS (portable)..."
         New-Item -ItemType Directory -Force -Path $nsisDir | Out-Null
         $zip = Join-Path $env:TEMP "nsis.zip"
-        Invoke-WebRequest -Uri "https://sourceforge.net/projects/nsis/files/NSIS%203/3.09/nsis-3.09.zip/download" -OutFile $zip
+        Invoke-WebRequest -Uri "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.09/nsis-3.09.zip" -OutFile $zip
         Expand-Archive -Path $zip -DestinationPath $nsisDir -Force
     }
     $makensis = Join-Path $nsisDir "makensis.exe"
