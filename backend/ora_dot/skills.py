@@ -83,12 +83,15 @@ BROWSER_ACTION_VERBS = (
 
 FALLBACK_SKILL = "general-assistant"
 
-# The 18-skill starter pack, in order. Order is the tie-breaker when two
+# The 20-skill starter pack, in order. Order is the tie-breaker when two
 # skills match the same number of keywords. casual-chat is LAST on
 # purpose: its greeting keywords ("hello", "hey") are substrings of
 # ordinary words ("they"), so any other skill that scores at all wins
 # the tie; a pure greeting scores only for casual-chat. human-talk
-# sits just before it for the same reason.
+# sits just before it for the same reason. multi-agent-workflow sits
+# right after workspace-plan: its keywords are specific ("multi-agent",
+# "split the work"), and a plain "plan" request still routes to
+# workspace-plan because it comes first.
 STARTER_SKILLS = [
     "general-assistant",
     "code-explain",
@@ -101,6 +104,7 @@ STARTER_SKILLS = [
     "document-compare",
     "research-public-web",
     "workspace-plan",
+    "multi-agent-workflow",
     "notes-organize",
     "files-organize",
     "spreadsheet-analyze",
