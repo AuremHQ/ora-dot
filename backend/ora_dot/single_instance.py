@@ -96,6 +96,15 @@ def probe_health(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     reported as "refused" so the launcher fails safe instead of dying
     with a traceback. The body is read bounded (64 KiB) so a hostile
     listener cannot stall the probe with an endless stream.
+
+    Accepted residuals (R-A1 F2/F3, documented, not fixed — the probe
+    has no token to check more with): a foreign program answering 401
+    is trusted as Dot (Dot's own 401 body carries no "app" field, so
+    no marker is checkable on that path — worst case the launcher
+    opens a browser tab to a foreign port, never a second server);
+    and the {"app": "ora-dot"} marker itself is spoofable by a
+    foreign 200 body (inherent to a marker check — it stops
+    accidental listeners, not a deliberate spoof).
     """
     try:
         request = urllib.request.Request(_health_url(host, port))
@@ -187,7 +196,13 @@ def acquire_start_lock(data_dir: Path | str | None,
     older than stale_seconds is taken over (its launcher died
     mid-start). Creates the data dir when it does not exist yet."""
     path = lock_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # The data dir cannot be created (e.g. it sits under a regular
+        # file): fail safe like _write_lock failures do, never raise a
+        # traceback out of the guard (R-A1 F4).
+        return False
     try:
         _write_lock(path)
         return True

@@ -250,3 +250,31 @@ def test_launcher_claims_start_lock_before_start():
     # first probe and the claim is attached to, a foreign listener
     # is refused — both from the claim branch, not by starting over.
     assert text.count("goto :already_running") >= 2
+
+
+def test_launcher_main_flow_exits_before_already_running():
+    # A1-FIX (R-A1 F1, Medium, Dec 1): the main flow ended with `pause`
+    # + `endlocal` and fell straight through into :already_running —
+    # every normal fresh start printed the wrong "already running"
+    # message, opened the browser a second time, started the companion
+    # a second time and waited for a second keypress. cmd.exe executes
+    # past a label, so the main flow MUST terminate (exit /b 0 or
+    # goto :eof) before the :already_running label. String-presence
+    # tests cannot catch this — this test checks the actual order:
+    # the last non-blank line before the label must be the terminator,
+    # and it must come after the main flow's final endlocal.
+    lines = LAUNCHER.read_bytes().decode("utf-8").splitlines()
+    label_idx = next(
+        i for i, line in enumerate(lines)
+        if line.strip() == ":already_running")
+    before = [line for line in lines[:label_idx] if line.strip()]
+    assert before[-1].strip() in ("exit /b 0", "goto :eof"), (
+        "main flow falls through into :already_running: last line "
+        f"before the label is {before[-1]!r}, not a terminator")
+    endlocal_idx = max(
+        i for i, line in enumerate(lines[:label_idx])
+        if line.strip() == "endlocal")
+    term_idx = next(
+        i for i, line in enumerate(lines[:label_idx])
+        if line.strip() in ("exit /b 0", "goto :eof"))
+    assert term_idx > endlocal_idx

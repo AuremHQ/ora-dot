@@ -174,6 +174,7 @@ echo ORA dot is running. To stop it, close the separate "ORA dot" window.
 echo This window can be closed now — the app keeps running.
 pause
 endlocal
+exit /b 0
 
 :already_running
 echo ORA dot is already running. Opening it in the browser...

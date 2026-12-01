@@ -325,6 +325,23 @@ def test_lock_creates_missing_data_dir(tmp_path):
     si.release_start_lock(missing)
 
 
+def test_lock_data_dir_under_file_never_raises(tmp_path):
+    # A1-FIX (R-A1 F4, Low, Dec 1): when the data dir sits under a
+    # regular file, mkdir raised NotADirectoryError out of
+    # acquire_start_lock — the CLI died with a traceback and the .bat
+    # fail-opened with the guard skipped. The guard must fail safe:
+    # return False, never raise.
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    bad_dir = blocker / "data"
+    assert si.acquire_start_lock(bad_dir) is False
+    # The claim path must fail safe too — no traceback escapes, and
+    # the CLI reports "already starting" (exit 30) instead of dying.
+    assert si.claim_start(bad_dir, port=_free_port()) == "already_starting"
+    assert si.main(["claim", "--port", str(_free_port()),
+                    "--data-dir", str(bad_dir)]) == 30
+
+
 def test_lock_unicode_data_dir(tmp_path):
     uni = tmp_path / "öra-döt-dätä"
     assert si.acquire_start_lock(uni) is True
