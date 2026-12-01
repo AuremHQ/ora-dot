@@ -6,4 +6,20 @@ first, and config.py reads this variable at import time)."""
 
 import os
 
+import pytest
+
 os.environ["ORA_DOT_SCHEDULER"] = "0"
+
+
+@pytest.fixture(autouse=True)
+def _sim_hermetic_log(tmp_path, monkeypatch):
+    """SIM writes go to a per-test temp log, never the repo's SIM.md.
+
+    The wired retry/pull paths write real entries on real attempts
+    (a refusal retry, a failed pull), so without this the suite
+    would pollute the shipped log — and one test's reverted entry
+    would block another test's retry of the same approach. An
+    explicit sim_path argument still wins over this default.
+    """
+    monkeypatch.setenv("ORA_DOT_SIM_PATH", str(tmp_path / "SIM.md"))
+

@@ -21,7 +21,7 @@ import asyncio
 import json
 import uuid
 
-from . import audit, citations, claim_guard, context, documents, gates, memory, notes, profile, skills, tokenizer, tools, trace
+from . import audit, citations, claim_guard, context, documents, gates, memory, notes, profile, sim, skills, tokenizer, tools, trace
 from .config import Settings
 from .database import Database
 from .house_rules import HOUSE_RULES
@@ -97,6 +97,17 @@ CITATION_INSTRUCTION = (
     "invent one. If the documents do not contain the answer, say "
     "'Selected documents mein nahi mila' and cite nothing."
 )
+
+
+def _tool_call_sig(name: str, args: dict | None) -> str:
+    """One stable key for a tool call (name + sorted args), so the
+    SIM tool-retry gate can tell a retry of a failed call from a
+    fresh call. Never raises; args are never logged raw."""
+    try:
+        return "%s|%s" % (name, json.dumps(args or {}, sort_keys=True,
+                                           default=str))
+    except Exception:  # noqa: BLE001 - an unserialisable arg still keys
+        return "%s|?" % name
 
 
 def _new_conversation_id() -> str:
@@ -348,6 +359,8 @@ async def run_chat_async(
     gate: gates.Gate | None = None,
     system_addendum: str | None = None,
     persist: bool = True,
+    sim_path: str | None = None,
+    sim_new_reason: str | None = None,
 ) -> dict:
     """Async chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -650,6 +663,112 @@ async def run_chat_async(
     allowed_urls: set[str] = set(citations.extract_urls(message))
     reply = ""
 
+    # SIM (Self-Improvement Memory): the retry gate. Every retry
+    # lane below reads the log for its problem group under THIS
+    # model's identity before retrying, and records the MEASURED
+    # outcome after. A reverted approach is never retried the same
+    # way without a non-blank new reason (sim_new_reason).
+    # sim_path=None means the repo-root SIM.md; tests pass a temp
+    # path. SIM helpers never raise — a log failure costs the
+    # memory, never the turn.
+    sim_blocked: list[str] = []
+    sim_entry_ids: list[str] = []
+    sim_failed_tools: set[str] = set()
+    # A new reason buys ONE retry of a blocked proposal per turn —
+    # the reason is spent after that retry, so the same turn cannot
+    # retry the same reverted approach forever.
+    sim_reason_used: set[str] = set()
+    _sim_digest_cache: dict[str, str] = {}
+
+    def _sim_model_digest() -> str:
+        if "digest" not in _sim_digest_cache:
+            _sim_digest_cache["digest"] = sim.model_digest_for(
+                settings.ollama_url, settings.model)
+        return _sim_digest_cache["digest"] or ""
+
+    def _sim_audit(action, target, detail, status="ok"):
+        if persist:
+            try:
+                audit.log_event(db, actor=actor, kind="sim",
+                                action=action, target=target,
+                                detail=detail, status=status,
+                                duration_ms=timer.ms())
+            except Exception:  # noqa: BLE001 - audit must never break a turn
+                pass
+
+    def _sim_record(entry, observed, status):
+        if entry is None:
+            return
+        if sim.record_outcome(entry["id"], observed, status,
+                              path=sim_path):
+            _sim_audit("record", entry["id"],
+                       "%s: %s" % (entry["proposal_id"], observed),
+                       status=("ok" if status != "reverted"
+                               else "failed"))
+
+    def _sim_begin(problem, change, rationale, predicted, proposal):
+        entry = sim.begin_attempt(
+            problem, change, rationale, predicted,
+            model=settings.model, model_digest=_sim_model_digest(),
+            bench="chat", proposal_id=proposal, path=sim_path)
+        if entry is not None:
+            sim_entry_ids.append(entry["id"])
+            _sim_audit("attempt", entry["id"],
+                       "%s: %s" % (proposal, change))
+        return entry
+
+    def _sim_blocked(problem, proposal):
+        group = sim.read_group(
+            problem, model=settings.model,
+            model_digest=_sim_model_digest(), path=sim_path)
+        if proposal not in group["blocked_proposal_ids"]:
+            return False
+        if (sim.has_new_reason(sim_new_reason)
+                and proposal not in sim_reason_used):
+            # A non-blank new reason buys exactly one retry of this
+            # proposal in this turn; the reason is spent after it.
+            sim_reason_used.add(proposal)
+            return False
+        sim_blocked.append(proposal)
+        _sim_audit("retry-blocked", proposal,
+                   "reverted approach not retried without a new "
+                   "reason: %s" % problem, status="blocked")
+        return True
+
+    def _sim_before_tool_retry(name, args):
+        """(proceed, entry) before running a tool call. A call whose
+        identical (name, args) already failed this turn is a retry:
+        it is gated on the SIM log and, when allowed, logged BEFORE
+        it runs. A first-time call proceeds with no entry."""
+        key = _tool_call_sig(name, args)
+        if key not in sim_failed_tools:
+            return True, None
+        problem = sim.problem_group("tool", name + "-failed")
+        proposal = sim.proposal_id("tool-retry", key)
+        if _sim_blocked(problem, proposal):
+            return False, None
+        rationale = "retry of %s after it failed this turn" % name
+        if sim.has_new_reason(sim_new_reason):
+            rationale += ". New reason: %s" % str(sim_new_reason).strip()
+        entry = _sim_begin(problem,
+                           "retry %s with the same arguments" % name,
+                           rationale, "retry of %s succeeds" % name,
+                           proposal)
+        return True, entry
+
+    def _sim_after_tool_call(name, args, entry, result):
+        key = _tool_call_sig(name, args)
+        failed, err = trace.is_failure_result(result)
+        if failed:
+            sim_failed_tools.add(key)
+        if entry is not None:
+            _sim_record(
+                entry,
+                "retry of %s %s: %s" % (
+                    name, "succeeded" if not failed else "failed",
+                    "tool returned ok" if not failed else err[:200]),
+                "kept" if not failed else "reverted")
+
     try:
         # A confirmed handoff skips the model loop entirely: the
         # reply is deterministic and names the run that was created.
@@ -672,6 +791,23 @@ async def run_chat_async(
                 args = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
                 if run is not None and name in READING_TOOLS:
                     run.set_stage("reading")
+                # SIM: a retry of a failed call with identical args
+                # is gated — a reverted approach is not run again
+                # without a new reason. A blocked call never
+                # executes; the model gets a plain failure result
+                # instead, so it must try a different approach.
+                _proceed, _sim_entry = _sim_before_tool_retry(name, args)
+                if not _proceed:
+                    messages.append(
+                        {"role": "tool",
+                         "content": json.dumps(
+                             {"ok": False,
+                              "error": "sim_blocked_reverted_proposal: "
+                                       "retry of %s was reverted before; "
+                                       "try a different approach" % name},
+                             default=str)}
+                    )
+                    continue
                 # In a thread: a long tool call must not block the event
                 # loop, or the Stop request could not be answered while
                 # the tool runs.
@@ -687,6 +823,7 @@ async def run_chat_async(
                 if run is not None and trace_id is not None:
                     failed, err = trace.is_failure_result(result)
                     run.trace_finish(trace_id, not failed, err)
+                _sim_after_tool_call(name, args, _sim_entry, result)
                 actions.append({"tool": name, "args": args, "result": result})
                 # v2 gate: a change without approval does not run — the
                 # result carries the pending approval for the UI card.
@@ -808,9 +945,26 @@ async def run_chat_async(
     # retry only; an empty or still-refusing retry keeps the
     # original reply. Backend-driven (skill=None, like the repeat
     # retry), so the skill allowlist cannot block the rescue.
+    # SIM: the retry is gated — when this exact question's rescue
+    # was reverted before under this model, the retry is skipped
+    # unless a non-blank new reason was given.
+    _refusal_proposal = sim.proposal_id("refusal-retry", message)
+    _refusal_entry = None
     if (actor != "browser-agent" and handoff_run_id is None
             and claim_guard.is_refusal(reply)
-            and not any(a.get("tool") == "web_search" for a in actions)):
+            and not any(a.get("tool") == "web_search" for a in actions)
+            and not _sim_blocked("chat/refusal", _refusal_proposal)):
+        _refusal_rationale = (
+            "reply refused a question the web could answer; "
+            "no web_search ran this turn")
+        if sim.has_new_reason(sim_new_reason):
+            _refusal_rationale += (". New reason: %s"
+                                   % str(sim_new_reason).strip())
+        _refusal_entry = _sim_begin(
+            "chat/refusal", "web_search rescue then re-ask from "
+            "the results", _refusal_rationale,
+            "retry answers from the search results, no refusal",
+            _refusal_proposal)
         try:
             _check_cancel(run)
             search_result = await asyncio.to_thread(
@@ -843,6 +997,20 @@ async def run_chat_async(
                     1 for c in _retry_claims if c["outcome"] == "rewritten")
                 claims_reframed += sum(
                     1 for c in _retry_claims if c["outcome"] == "reframed")
+                _sim_record(_refusal_entry,
+                            "retry answered from %d web result(s), "
+                            "reply %d chars"
+                            % (len((search_result or {}).get("results")
+                                   or []), len(reply)),
+                            "kept")
+            elif retry_reply:
+                _sim_record(_refusal_entry,
+                            "retry reply was still a refusal after "
+                            "1 web_search", "reverted")
+            else:
+                _sim_record(_refusal_entry,
+                            "retry returned an empty reply after "
+                            "1 web_search", "reverted")
         except (RunCancelled, OllamaError):
             pass
     # Repeat detection (C-1/C-2/C-3): if the reply is the same answer
@@ -854,9 +1022,30 @@ async def run_chat_async(
     # ends the run, max turns fails plainly), and re-prompting there
     # would spend the run's tool budget on a repeat.
     repeated_previous = False
+    _repeat_entry = None
+    _repeat_blocked = False
     if actor != "browser-agent" and claim_guard.is_repeat(reply, prev_assistant):
         repeated_previous = True
+        _repeat_proposal = sim.proposal_id("repeat-retry", prev_assistant)
+        if _sim_blocked("chat/repeat", _repeat_proposal):
+            # Blocked: the re-prompt already failed for this answer
+            # under this model — keep the failure message, never
+            # re-prompt the same way without a new reason.
+            reply = claim_guard.REPEAT_FAILURE
+            _repeat_blocked = True
+    if (not _repeat_blocked and actor != "browser-agent"
+            and claim_guard.is_repeat(reply, prev_assistant)):
         retry_reply = ""
+        _repeat_rationale = "reply repeated the previous answer"
+        if sim.has_new_reason(sim_new_reason):
+            _repeat_rationale += (". New reason: %s"
+                                  % str(sim_new_reason).strip())
+        _repeat_entry = _sim_begin(
+            "chat/repeat",
+            "re-prompt with a different instruction and re-run "
+            "any tool calls", _repeat_rationale,
+            "retry reply differs from the previous answer",
+            _repeat_proposal)
         try:
             _check_cancel(run)
             retry_messages = messages + [
@@ -873,6 +1062,22 @@ async def run_chat_async(
                     raw_args = fn.get("arguments", {})
                     rargs = (raw_args if isinstance(raw_args, dict)
                              else json.loads(raw_args or "{}"))
+                    # SIM: same tool-retry gate as the main loop —
+                    # a reverted retry is not run again.
+                    _rproceed, _rsim_entry = _sim_before_tool_retry(
+                        rname, rargs)
+                    if not _rproceed:
+                        retry_messages.append(
+                            {"role": "tool",
+                             "content": json.dumps(
+                                 {"ok": False,
+                                  "error": "sim_blocked_reverted_proposal: "
+                                           "retry of %s was reverted "
+                                           "before; try a different "
+                                           "approach" % rname},
+                                 default=str)}
+                        )
+                        continue
                     # Part E spec 18: same live trace as the main
                     # loop — the line goes up before the call runs.
                     rtrace_id = (run.trace_start(
@@ -884,6 +1089,8 @@ async def run_chat_async(
                     if run is not None and rtrace_id is not None:
                         failed, err = trace.is_failure_result(rresult)
                         run.trace_finish(rtrace_id, not failed, err)
+                    _sim_after_tool_call(rname, rargs, _rsim_entry,
+                                         rresult)
                     actions.append({"tool": rname, "args": rargs,
                                     "result": rresult})
                     if isinstance(rresult, dict) and rresult.get("approval"):
@@ -936,6 +1143,20 @@ async def run_chat_async(
                 1 for c in _retry_claims if c["outcome"] == "reframed")
         if not retry_reply or claim_guard.is_repeat(reply, prev_assistant):
             reply = claim_guard.REPEAT_FAILURE
+        # SIM: record the measured outcome of the repeat retry.
+        if _repeat_entry is not None:
+            if retry_reply and not claim_guard.is_repeat(
+                    reply, prev_assistant):
+                _sim_record(_repeat_entry,
+                            "retry reply differed from the previous "
+                            "answer, %d chars" % len(reply), "kept")
+            elif retry_reply:
+                _sim_record(_repeat_entry,
+                            "retry reply still repeated the previous "
+                            "answer", "reverted")
+            else:
+                _sim_record(_repeat_entry,
+                            "retry returned an empty reply", "reverted")
     # P2: verify every cited passage ID against what this run actually
     # retrieved. Verified citations are saved to the database so the UI
     # can open the excerpt after a restart; invalid IDs are reported
@@ -988,6 +1209,10 @@ async def run_chat_async(
             "claims_rewritten": claims_rewritten,
             "claims_reframed": claims_reframed,
             "repeated_previous": repeated_previous,
+            # SIM: proposals this turn refused to retry (reverted
+            # before under this model) + entries this turn wrote.
+            "sim_blocked": sim_blocked,
+            "sim_entry_ids": sim_entry_ids,
             # Lane A (10.1/3.7): real measured latencies + the context
             # usage of this turn's prompt (estimates — see context.py).
             "ttft_ms": run.ttft_ms if run is not None else None,
@@ -1010,6 +1235,8 @@ def run_chat(
     gate: gates.Gate | None = None,
     system_addendum: str | None = None,
     persist: bool = True,
+    sim_path: str | None = None,
+    sim_new_reason: str | None = None,
 ) -> dict:
     """Run one chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -1027,7 +1254,8 @@ def run_chat(
             db, settings, adapter, message, conversation_id,
             skill_name=skill_name, skill_registry=skill_registry,
             actor=actor, gate=gate, system_addendum=system_addendum,
-            persist=persist,
+            persist=persist, sim_path=sim_path,
+            sim_new_reason=sim_new_reason,
         ))
     # Already inside a running loop (should not happen for sync
     # callers): run the loop on a worker thread instead.
@@ -1040,6 +1268,7 @@ def run_chat(
                 db, settings, adapter, message, conversation_id,
                 skill_name=skill_name, skill_registry=skill_registry,
                 actor=actor, gate=gate, system_addendum=system_addendum,
-                persist=persist,
+                persist=persist, sim_path=sim_path,
+                sim_new_reason=sim_new_reason,
             ),
         ).result()
