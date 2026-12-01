@@ -31,9 +31,11 @@ def test_loader_loads_all_starter_skills():
     # offer the model any tool. Lane G adds email-assistant as the
     # 18th skill (Gmail tools), and the Nov 2026 truthfulness fix
     # adds human-talk as the 19th, also ZERO tools — open-ended human
-    # conversation must not offer the model any tool either. Every
-    # other skill still has tools.
-    assert len(registry) == 19
+    # conversation must not offer the model any tool either. The
+    # multi-agent workflow joins as the 20th skill — it splits one
+    # task across several agents, each working at senior level.
+    # Every other skill still has tools.
+    assert len(registry) == 20
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()
@@ -114,6 +116,7 @@ def test_matcher_routes_by_keywords():
         ("organize the files in my downloads folder", "files-organize"),
         ("analyze this csv file and give me totals", "spreadsheet-analyze"),
         ("remind me every day at 9am to call mom", "schedule-task"),
+        ("split this work across multiple agents", "multi-agent-workflow"),
     ]
     for message, expected in cases:
         assert skills.match_skill(message, registry).name == expected, message
@@ -133,6 +136,33 @@ def test_matcher_fallback_and_explicit_override():
     # Unknown explicit name falls back to matching, not a crash.
     s = skills.match_skill("explain this code", registry, explicit="no-such-skill")
     assert s.name == "code-explain"
+
+
+def test_multi_agent_workflow_skill_loads_and_routes():
+    """The multi-agent build workflow skill (20th starter skill):
+    discoverable through the real loader, routable by keywords,
+    selectable explicitly, and carrying the full workflow prompt."""
+    registry = skills.load_skills()
+    skill = registry["multi-agent-workflow"]
+    assert skill.name == "multi-agent-workflow"
+    assert skill.description.strip()
+    assert skill.system_prompt.strip()
+    # The workflow content actually landed — senior bar + hard rules.
+    prompt = skill.system_prompt
+    assert "senior" in prompt.lower()
+    assert "TDD" in prompt
+    assert "Controller" in prompt
+    assert skill.tools, "multi-agent-workflow"
+    assert set(skill.tools) <= skills.KNOWN_TOOLS
+    assert skill.output_fields, "multi-agent-workflow"
+    field_names = [f.name for f in skill.output_fields]
+    assert len(field_names) == len(set(field_names))
+    # Keyword routing: a split-across-agents request picks this skill.
+    assert (skills.match_skill("split this work across multiple agents", registry).name
+            == "multi-agent-workflow")
+    # Explicit selection wins even when keywords do not match.
+    assert (skills.match_skill("hello", registry, explicit="multi-agent-workflow").name
+            == "multi-agent-workflow")
 
 
 def test_parse_structured():
