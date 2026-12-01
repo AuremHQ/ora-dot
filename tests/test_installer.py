@@ -204,3 +204,49 @@ def test_nsi_compiles_to_real_exe():
     assert exe.is_file()
     assert exe.stat().st_size > 100_000  # a real installer, not a stub
     assert exe.read_bytes()[:2] == b"MZ"  # a Windows PE executable
+
+
+def test_launcher_detects_already_running_before_start():
+    # A1 (P0, Dec 1): the launcher started a second server blindly when
+    # Dot was already up (e.g. from a WMI-launched process). It must
+    # probe the health endpoint FIRST and attach instead of starting.
+    text = LAUNCHER.read_text(encoding="utf-8")
+    assert "single_instance probe" in text
+    assert "already running" in text
+    # The probe happens before the server is started, not after.
+    assert text.index("single_instance probe") < text.index('start "ORA dot"')
+    # Attach path opens the browser without starting a server. The
+    # label definition (start of line) is used, not the `goto` that
+    # references it from step 0. (read_text translates CRLF to LF.)
+    assert "\n:already_running" in text
+    attach = text[text.index("\n:already_running"):]
+    assert 'start "" "http://127.0.0.1:8898"' in attach
+    assert 'start "ORA dot"' not in attach
+
+
+def test_launcher_refuses_foreign_port_listener():
+    # Port 8898 answering with something that is NOT Dot must refuse
+    # cleanly — never start a server on top of another program.
+    text = LAUNCHER.read_text(encoding="utf-8")
+    assert "single_instance probe" in text
+    assert "already in use by another program" in text
+    assert text.index("already in use by another program") < text.index(
+        'start "ORA dot"')
+
+
+def test_launcher_claims_start_lock_before_start():
+    # Two launchers clicked at the same instant both see a free port.
+    # The atomic start-lock makes only one the starter; the loser waits
+    # for the winner's server, then attaches.
+    text = LAUNCHER.read_text(encoding="utf-8")
+    assert "single_instance claim" in text
+    assert "single_instance release" in text
+    assert "Another ORA dot start is already in progress" in text
+    assert text.index("single_instance claim") < text.index('start "ORA dot"')
+    # The lock is released once the server answers (and on timeout),
+    # so a later launch is never blocked by a stale claim.
+    assert text.count("single_instance release") >= 2
+    # The claim re-probes the port: a Dot that appeared between the
+    # first probe and the claim is attached to, a foreign listener
+    # is refused — both from the claim branch, not by starting over.
+    assert text.count("goto :already_running") >= 2
