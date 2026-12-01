@@ -58,6 +58,13 @@ KNOWN_TOOLS = {
     # Lane G (connectors): Gmail tools. Reads run at once; draft and
     # send are gated changes (see gates.MUTATING_TOOLS).
     "gmail_search", "gmail_read", "gmail_draft", "gmail_send",
+    # T5-read (dot-gaps gap 1/5a): GitHub READ tools. Reads run at
+    # once. T5-write adds the visibility-change tool below — a
+    # change, gated (see gates.MUTATING_TOOLS).
+    "github_list_repos", "github_get_repo",
+    # T5-write (dot-gaps gap 5a): GitHub WRITE tool. A change — the
+    # chat gate holds it for an approval card (gates.MUTATING_TOOLS).
+    "github_set_repo_visibility",
 }
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 # Browser-task signals (truthfulness fix, Nov 2026): phrases that

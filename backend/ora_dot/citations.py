@@ -16,7 +16,7 @@ registry), so the UI can still open the excerpt after a restart.
 
 import re
 
-from . import documents
+from . import claim_guard, documents
 from .audit import now_iso
 from .database import Database, row_to_dict
 
@@ -112,6 +112,248 @@ def is_missing_evidence(reply: str, skill_name: str, allowed_ids,
             and not extract_cited_ids(reply):
         return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# Web-fact grounding (T3 Stage 1, gap 1)
+#
+# The Dec 1 GitHub turn: the page fetch SUCCEEDED, yet the model
+# still invented a 5th repo ("claude-ai-mcp") and a count of 5. No
+# check existed — the claim guard matches only first-person action
+# verbs, and verify_web_sources checks only links. This is that
+# check, scoped to web-fact turns: for turns where a web_search
+# succeeded, every number and proper name the reply asserts must
+# appear in the retrieved text (search snippets/titles/URLs, plus
+# browser_open/browser_read titles/URLs/text from the same turn).
+# A sentence with an ungrounded number or name is replaced with the
+# could-not-verify wording (the agent.py:80-83 rule: say what you
+# tried and what you could not find), and the mismatch is reported.
+#
+# Matching rule — EXACT substring on normalised text, never fuzzy.
+# Fuzzy matching (a similarity ratio) is the thing most likely to be
+# wrong here: it silently passes near-misses ("claude-ai-mcp" vs
+# "claude-mcp" would score high) behind an arbitrary threshold.
+# Exact matching is deterministic and fails closed: a claim the
+# evidence does not state in the same words is flagged, and the
+# replacement says "could not verify", never "false".
+#
+# Known failure modes of this rule (accepted for Stage 1):
+# - Paraphrase: a TRUE claim restated in different words is
+#   flagged (e.g. the count "4" when no snippet states the number
+#   4 — the count must appear in the retrieved text, not just be
+#   countable from it). Fail-closed by design.
+# - Numbers in prose: a year, a date, or a score the evidence does
+#   not state is flagged the same way.
+# - Sentence-initial proper names are checked unless the word is a
+#   starter ("The", "Today") — a wrong name at the start of a
+#   sentence is still caught, but "The" is not.
+# - Two-part lowercase slugs without a short part or a digit
+#   ("aurem-loop", "fake-repo") are NOT checked: that shape is
+#   indistinguishable from an ordinary hyphenated adjective
+#   ("well-known", "real-time"). Three-part / digit / short-part
+#   slugs ("claude-ai-mcp", "ora-dot", "gpt-4") are checked.
+# - Ordinal words ("fifth") are not normalised to digits — only
+#   cardinals one..twenty are.
+# - The check runs on model text only, before the deterministic
+#   appends (Browser Agent offer, next-step sentence): those are
+#   backend wording, not model claims. Refusal sentences are
+#   skipped outright — they belong to the refusal rescue, not here.
+# - A browser_open-only turn is NOT covered: a fetched page title
+#   alone rarely states the facts, so checking against it would
+#   flag true names too. Stage 1 gates on a successful web_search;
+#   the GitHub read tool (T5-read) is what grounds those turns.
+# ---------------------------------------------------------------------------
+
+COULD_NOT_VERIFY_TEXT = (
+    "I searched the web but could not verify that from the results "
+    "I got, so I am leaving it out rather than guessing."
+)
+
+_NUMBER_WORDS = {
+    "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+    "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+    "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14",
+    "fifteen": "15", "sixteen": "16", "seventeen": "17",
+    "eighteen": "18", "nineteen": "19", "twenty": "20",
+}
+
+_FACTS_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_FACTS_NUMBER_RE = re.compile(r"(?<!\w)\d[\d,]*(\.\d+)?")
+_FACTS_SLUG_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
+_FACTS_CAPITAL_RE = re.compile(r"[A-Z][A-Za-z]*")
+_FACTS_WORD_RE = re.compile(r"[a-z]+")
+
+# Capitalised words that are not names, so never checked.
+_FACTS_NAME_STOPWORDS = {
+    "monday", "tuesday", "wednesday", "thursday", "friday",
+    "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+    "i",
+}
+# Sentence starters: a sentence-initial starter is not a name.
+_FACTS_STARTER_STOPWORDS = _FACTS_NAME_STOPWORDS | {
+    "the", "a", "an", "this", "that", "it", "its", "here", "there",
+    "today", "yesterday", "tomorrow", "yes", "no", "hello", "hi",
+    "thanks", "please", "done",
+    # Pronouns / possessives at the start of a sentence ("You asked
+    # about 5 repos") and imperative verbs ("See the list at ...")
+    # are sentence openers, never proper names.
+    "you", "we", "he", "she", "they",
+    "my", "your", "his", "her", "our", "their",
+    "see", "check", "open", "look", "try", "note", "let", "use",
+    "go", "tell", "give", "show", "find", "read",
+    # Link labels: a sentence that is only "Source: <url>" states
+    # no fact — the link itself is verified by verify_web_sources.
+    "source", "link",
+}
+
+# Browser page text can be long; only the head is evidence.
+_BROWSER_TEXT_CAP = 20000
+
+
+def _facts_normalize(text: str) -> str:
+    """Lowercase, digit-group commas removed, stray dots removed,
+    every other run of non-alphanumerics collapsed to one space.
+    Applied to BOTH the evidence and the reply tokens, so '48,000'
+    matches '48000', '3.2' stays '3.2', and 'claude-ai-mcp' becomes
+    the phrase 'claude ai mcp' on both sides."""
+    text = (text or "").lower()
+    text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    text = re.sub(r"\.(?!\d)", " ", text)
+    text = re.sub(r"(?<!\d)\.", " ", text)
+    text = re.sub(r"[^a-z0-9.]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def collect_web_evidence(actions) -> str:
+    """Normalised evidence text from this turn's successful web
+    reads: web_search titles/snippets/URLs, plus browser_open /
+    browser_read titles/URLs/text from the same turn. Returns ""
+    when no web_search succeeded — without a successful search
+    there is no evidence to check against, and the check must not
+    run (a browser_open-only turn is out of Stage 1 scope)."""
+    searched = False
+    parts: list[str] = []
+    for a in (actions or []):
+        if not isinstance(a, dict):
+            continue
+        result = a.get("result")
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            continue
+        tool = a.get("tool")
+        if tool == "web_search":
+            searched = True
+            for r in result.get("results") or []:
+                if isinstance(r, dict):
+                    for key in ("title", "snippet", "url"):
+                        if r.get(key):
+                            parts.append(str(r[key]))
+        elif tool in ("browser_open", "browser_read"):
+            for key in ("title", "url"):
+                if result.get(key):
+                    parts.append(str(result[key]))
+            if result.get("text"):
+                parts.append(str(result["text"])[:_BROWSER_TEXT_CAP])
+    if not searched:
+        return ""
+    return _facts_normalize(" ".join(parts))
+
+
+def _checkable_tokens(sentence: str) -> list[tuple[str, str]]:
+    """(surface, canonical) pairs for the numbers and proper names a
+    sentence asserts. URLs are stripped first — digits inside a link
+    are not number claims (verify_web_sources owns links)."""
+    text = URL_RE.sub(" ", sentence or "")
+    out: list[tuple[str, str]] = []
+    for m in _FACTS_NUMBER_RE.finditer(text):
+        surface = m.group(0)
+        out.append((surface, surface.replace(",", "")))
+    for m in _FACTS_WORD_RE.finditer(text.lower()):
+        word = m.group(0)
+        if word in _NUMBER_WORDS:
+            out.append((word, _NUMBER_WORDS[word]))
+    for m in _FACTS_SLUG_RE.finditer(text):
+        slug = m.group(0)
+        parts = slug.split("-")
+        if (any(ch.isdigit() for ch in slug)
+                or len(parts) >= 3
+                or any(len(p) <= 3 for p in parts)):
+            out.append((slug, _facts_normalize(slug)))
+    capitals = list(_FACTS_CAPITAL_RE.finditer(text))
+    for i, m in enumerate(capitals):
+        word = m.group(0)
+        low = word.lower()
+        if len(word) < 2 or low in _FACTS_NAME_STOPWORDS:
+            continue
+        if i == 0 and low in _FACTS_STARTER_STOPWORDS:
+            continue
+        out.append((word, low))
+    return out
+
+
+def _ungrounded_tokens(sentence: str, padded_corpus: str,
+                       user_padded: str) -> list[str]:
+    """Surface forms of the sentence's numbers/names that appear
+    neither in the retrieved evidence nor in the user's own message
+    (a number the user supplied is not the model inventing one)."""
+    seen: dict[str, str] = {}
+    ungrounded: list[str] = []
+    for surface, canonical in _checkable_tokens(sentence):
+        if canonical in seen:
+            continue
+        seen[canonical] = surface
+        needle = " " + canonical + " "
+        if user_padded and needle in user_padded:
+            continue
+        if needle not in padded_corpus:
+            ungrounded.append(surface)
+    return ungrounded
+
+
+def verify_web_facts(reply: str, actions,
+                     user_message: str | None = None
+                     ) -> tuple[str, list[dict]]:
+    """Check the reply's numbers and proper names against this
+    turn's web evidence. Returns (new_reply, facts) where each fact
+    records a rewritten sentence and the tokens it failed on.
+
+    A reply with no successful web_search behind it, or with an
+    empty evidence corpus, comes back unchanged — chat turns are
+    never rewritten by this check.
+    """
+    if not reply:
+        return reply, []
+    corpus = collect_web_evidence(actions)
+    if not corpus:
+        return reply, []
+    padded_corpus = " " + corpus + " "
+    user_norm = _facts_normalize(user_message) if user_message else ""
+    user_padded = " " + user_norm + " " if user_norm else ""
+    facts: list[dict] = []
+    lines = (reply or "").split("\n")
+    out_lines = []
+    for line in lines:
+        parts = _FACTS_SENTENCE_SPLIT_RE.split(line)
+        new_parts = []
+        for sentence in parts:
+            if claim_guard.is_refusal(sentence):
+                # A refusal belongs to the refusal rescue, not to
+                # this check — never rewrite it into a could-not-
+                # verify sentence and lose the rescue.
+                new_parts.append(sentence)
+                continue
+            ungrounded = _ungrounded_tokens(sentence, padded_corpus,
+                                            user_padded)
+            if not ungrounded:
+                new_parts.append(sentence)
+                continue
+            new_parts.append(COULD_NOT_VERIFY_TEXT)
+            facts.append({"sentence": sentence,
+                          "ungrounded": ungrounded,
+                          "outcome": "rewritten"})
+        out_lines.append(" ".join(new_parts))
+    return "\n".join(out_lines), facts
 
 
 def save_citations(db: Database, run_id: str, conversation_id: str | None,
