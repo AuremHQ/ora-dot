@@ -95,7 +95,13 @@ AUTO_REVIEW_TOOLS = {
 }
 
 # Tools that NEVER auto-run, in any mode.
-NEVER_AUTO_RUN = {"delete_file"}
+NEVER_AUTO_RUN = {
+    "delete_file",
+    # T5-write (dot-gaps gap 5a): a repo visibility change is a
+    # public, external change — Teji's decision is an approval card
+    # every time, no auto-run in any autonomy mode.
+    "github_set_repo_visibility",
+}
 
 # Tools that only read: they run at once inside a user request or a
 # schedule. Everything else is a change and needs an approval card
@@ -125,6 +131,11 @@ MUTATING_TOOLS = {
     # unknown = mutating, so an MCP tool the user never marked
     # read-only goes through the gate too.
     "gmail_draft", "gmail_send",
+    # T5-write (dot-gaps gap 5a): changing a repo's visibility is a
+    # public, external change — a chat call opens an approval card
+    # first, exactly like gmail_send. Not grantable (not in
+    # GRANTABLE_TOOLS), so no standing grant can ever cover it.
+    "github_set_repo_visibility",
 }
 
 DELETE_TOOLS = {"delete_file"}
@@ -813,6 +824,19 @@ def describe_tool_call(tool: str, args: dict,
                if tool == "gmail_send" else
                "You asked Dot to save this draft in Gmail.")
         return (what, why, [], "change")
+    if tool == "github_set_repo_visibility":
+        # The card names the exact repo + the new visibility. The
+        # current visibility is NOT on the card: it is only known
+        # after the handler's confirming read, which runs after
+        # approval — approving a repo that already has the target
+        # visibility executes to a plain "already <visibility>"
+        # result and changes nothing.
+        return ((f"Change GitHub repository '{args.get('repo', '')}' "
+                 f"visibility to '{args.get('visibility', '')}'"),
+                ("You asked Dot to change this repo's visibility on "
+                 "GitHub. It runs only when you approve this exact "
+                 "change."),
+                [], "change")
     if tool.startswith("mcp__"):
         # MCP tools are opaque: the card names the server + tool +
         # the arguments Dot will pass, so the user approves the exact

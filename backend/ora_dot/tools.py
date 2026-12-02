@@ -72,11 +72,14 @@ Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
   rules always win; deletes always need two confirmations.
 """
 
+import re
 import subprocess
 from pathlib import Path
+from urllib.parse import quote_plus, urlparse
 
-from . import (audit, browser, documents, gates, gmail, gui, mcp_servers,
-               media, memory, notes, permissions, scheduler, untrusted)
+from . import (audit, browser, documents, gates, github, gmail, gui,
+               mcp_servers, media, memory, notes, permissions, scheduler,
+               untrusted)
 from .config import Settings
 from .database import Database
 
@@ -569,6 +572,46 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "github_list_repos",
+            "description": "List the repositories of the AuremHQ GitHub organisation (public and private the token can see), with each repo's visibility. Data comes from the GitHub API, never from a web search — return exactly the list it gives, never add a repo. If GitHub is not connected the tool says so plainly instead of inventing repos.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "github_get_repo",
+            "description": "Get one AuremHQ repository's visibility (public or private) from the GitHub API. Never guess a repo's visibility — call this and report what it returns.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "description": "The repository name, e.g. 'ora-dot'."},
+                },
+                "required": ["repo"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "github_set_repo_visibility",
+            "description": "Change one AuremHQ repository's visibility (public or private) on GitHub. A change — the user approves the exact repo + new visibility on a card before anything runs. The current visibility is confirmed first, so asking for the visibility it already has changes nothing. Only repos in the visibility-change allowlist (GITHUB_VISIBILITY_REPOS, named by Teji) can be changed. Never guess a repo's visibility — the tool reads it before writing.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "description": "The repository name, e.g. 'ora-dot'."},
+                    "visibility": {"type": "string", "description": "The new visibility: exactly 'public' or 'private'."},
+                },
+                "required": ["repo", "visibility"],
+            },
+        },
+    },
 ]
 
 
@@ -700,31 +743,192 @@ def _search_documents(db: Database, settings: Settings, args: dict) -> dict:
 # duckduckgo is the expected first hit.) The handler never raises:
 # an empty query, a missing package, or every backend failing all
 # come back as ok False.
+#
+# T4 (gap 5b): a failed search reports WHICH backend failed with
+# WHAT error (backend_errors), instead of swallowing it into one
+# "web search failed". When ddgs gives nothing at all, one fallback
+# that does not depend on ddgs runs: a search-engine results page
+# opened with browser_open and read (see _browser_fallback_search).
+# The fallback goes through browser.open_page, so the worker's
+# public-URLs-only rule still applies — it cannot open anything
+# browser_open itself could not. It is skipped, fast and honestly,
+# when the browser cannot run here (see _browser_fallback_available):
+# starting a dead worker would block up to the 90s worker-start
+# timeout and then fail anyway.
 _WEB_SEARCH_BACKENDS = ("duckduckgo", "brave", "grokipedia", "mojeek",
                         "startpage", "yahoo")
 _WEB_SEARCH_SNIPPET_CAP = 300
+_FALLBACK_SEARCH_URL = "https://search.brave.com/search?q="
+_FALLBACK_SEARCH_ENGINE_HOSTS = {"search.brave.com", "www.brave.com",
+                                 "brave.com"}
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+
+
+class _AllBackendsFailed(Exception):
+    """Every ddgs backend failed or returned nothing. Carries the
+    per-backend outcome (backend -> error) so the caller can report
+    which backend failed with what, instead of swallowing it into
+    one last exception."""
+
+    def __init__(self, errors: dict[str, str]):
+        super().__init__("all web search backends failed")
+        self.errors = dict(errors)
 
 
 def _ddgs_text(query: str, max_results: int):
     """One ddgs text search, trying each backend in order until one
     returns results. Imported lazily so the module loads on machines
-    without the package; tests stub this function. Raises only when
-    every backend failed (the caller turns that into ok False)."""
+    without the package; tests stub this function. Raises
+    _AllBackendsFailed (with .errors) when every backend failed or
+    returned no results — an empty answer from every backend is a
+    failed search, not an empty success (the Dec 1 'No results
+    found')."""
     from ddgs import DDGS
 
-    last_error: Exception | None = None
+    errors: dict[str, str] = {}
     for backend in _WEB_SEARCH_BACKENDS:
         try:
             results = DDGS().text(
                 query, max_results=max_results, backend=backend)
         except Exception as e:  # noqa: BLE001 — try the next backend
-            last_error = e
+            errors[backend] = str(e) or e.__class__.__name__
             continue
         if results:
             return results
-    if last_error is not None:
-        raise last_error
-    return []
+        errors[backend] = "returned no results"
+    raise _AllBackendsFailed(errors)
+
+
+def _browser_fallback_available(settings: Settings) -> bool:
+    """Can the browser fallback run here? True when the browser
+    worker is already running (no start cost), or when Playwright is
+    importable so the worker can start. False when the worker is down
+    AND the package is missing — the worker subprocess would exit at
+    once and the start handshake would still block up to the 90s
+    worker-start timeout before failing. A False here skips the
+    fallback fast; the search still fails honestly."""
+    try:
+        running = bool(browser.browser_status(settings).get("running"))
+    except Exception:  # noqa: BLE001 — no status is "not running"
+        running = False
+    if running:
+        return True
+    try:
+        import playwright  # noqa: F401 — importability is the check
+    except ImportError:
+        return False
+    return True
+
+
+def _extend_search_path(line: str, match) -> str:
+    """Brave-style result URLs are shown as 'https://host › part ›
+    part' — the visible text splits the path on ' › '. Rebuild the
+    full URL from the pieces after the matched host; a piece with a
+    space ends the path (it is the next field, not a path part)."""
+    url = match.group(0).rstrip(".,;:!?)")
+    rest = line[match.end():]
+    for piece in rest.split("›"):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if any(ch.isspace() for ch in piece):
+            break
+        if not re.fullmatch(r"[A-Za-z0-9._~%+-]+", piece):
+            break
+        url += "/" + piece
+    return url
+
+
+def _results_from_search_page_text(text: str, search_url: str,
+                                   max_results: int) -> list[dict]:
+    """Result links out of a search page's visible text (best effort
+    — the layout is the engine's, not ours). Each line that carries
+    an https URL is one candidate result: the text before the URL on
+    the line is its title, the next non-empty line its snippet. The
+    search page itself, the engine's own host, and other engines'
+    '/search?' links ('Find elsewhere') are skipped. Returns [] when
+    the page carries no result links at all — the caller then fails
+    honestly instead of inventing results."""
+    lines = (text or "").split("\n")
+    seen: set[str] = set()
+    results: list[dict] = []
+    for i, line in enumerate(lines):
+        for match in _URL_RE.finditer(line):
+            url = _extend_search_path(line, match)
+            if url in seen or url == search_url:
+                continue
+            host = urlparse(url).hostname or ""
+            if host in _FALLBACK_SEARCH_ENGINE_HOSTS:
+                continue
+            if urlparse(url).path.startswith("/search"):
+                continue
+            seen.add(url)
+            title = line[:match.start()].strip(" \t🌐-|")
+            snippet = ""
+            for following in lines[i + 1:]:
+                following = following.strip()
+                if not following:
+                    continue
+                if _URL_RE.search(following):
+                    break
+                snippet = following[:_WEB_SEARCH_SNIPPET_CAP]
+                break
+            results.append({"title": title or host, "url": url,
+                            "snippet": snippet})
+            if len(results) >= max_results:
+                return results
+    return results
+
+
+def _browser_fallback_search(db: Database, settings: Settings,
+                             query: str, max_results: int) -> dict:
+    """The ddgs-independent fallback: open a search-engine results
+    page with browser_open and read the result links out of it.
+    Goes through browser.open_page — the worker's public-URLs-only
+    rule still applies, and the call is audited like any browser
+    open. Returns {"ok": True, "results": [...]} or {"ok": False,
+    "error": ...}; never raises."""
+    url = _FALLBACK_SEARCH_URL + quote_plus(query)
+    try:
+        opened = browser.open_page(db, settings, url)
+    except Exception as e:  # noqa: BLE001 — a dead browser is data
+        return {"ok": False, "error": f"browser fallback failed: {e}"}
+    if not isinstance(opened, dict) or not opened.get("ok"):
+        error = ""
+        if isinstance(opened, dict):
+            error = str(opened.get("error") or "unknown error")
+        return {"ok": False,
+                "error": f"browser fallback failed: {error}"}
+    if opened.get("wall"):
+        return {"ok": False,
+                "error": "browser fallback failed: the search page "
+                         "showed a challenge/login wall"}
+    results = _results_from_search_page_text(
+        str(opened.get("text", "") or ""), url, max_results)
+    if not results:
+        return {"ok": False,
+                "error": "browser fallback failed: the search page "
+                         "opened but carried no result links"}
+    return {"ok": True, "results": results}
+
+
+def _search_failed_result(backend_errors: dict[str, str],
+                          backends_tried: list[str],
+                          fallback_error: str) -> dict:
+    """The honest failure: which backends were tried, each one's
+    error, and the fallback's outcome — in the tool result the model
+    sees, never only in a log. The audit detail stays content-free
+    (run_tool's _audit_detail), so these errors never land in the
+    audit log."""
+    tried = ", ".join(backends_tried) if backends_tried else "none"
+    parts = [f"web search failed: tried {tried}"]
+    for name, error in backend_errors.items():
+        parts.append(f"{name}: {error}")
+    parts.append(f"browser fallback: {fallback_error}")
+    return {"ok": False, "error": "; ".join(parts),
+            "backends_tried": list(backends_tried),
+            "backend_errors": dict(backend_errors),
+            "fallback_error": fallback_error}
 
 
 def _web_search(db: Database, settings: Settings, args: dict) -> dict:
@@ -736,28 +940,48 @@ def _web_search(db: Database, settings: Settings, args: dict) -> dict:
     except (TypeError, ValueError):
         max_results = 5
     max_results = max(1, min(10, max_results))
+    backend_errors: dict[str, str] = {}
+    backends_tried: list[str] = []
+    raw = None
     try:
         raw = _ddgs_text(query, max_results)
+    except _AllBackendsFailed as e:
+        backend_errors = dict(e.errors)
+        backends_tried = list(_WEB_SEARCH_BACKENDS)
     except ImportError:
-        return {"ok": False,
-                "error": "web search is not installed on this PC "
-                         "(pip install ddgs)"}
+        backend_errors = {
+            "ddgs": "web search is not installed on this PC "
+                    "(pip install ddgs)"}
     except Exception as e:  # noqa: BLE001 — a failed search is data
-        return {"ok": False, "error": f"web search failed: {e}"}
-    results = []
-    for item in raw or []:
-        if not isinstance(item, dict):
-            continue
-        url = str(item.get("href", "") or "").strip()
-        if not url.startswith(("http://", "https://")):
-            continue
-        snippet = str(item.get("body", "") or "").strip()
-        results.append({
-            "title": str(item.get("title", "") or "").strip(),
-            "url": url,
-            "snippet": snippet[:_WEB_SEARCH_SNIPPET_CAP],
-        })
-    return {"ok": True, "results": results}
+        backend_errors = {"ddgs": str(e) or e.__class__.__name__}
+    if raw:
+        results = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("href", "") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                continue
+            snippet = str(item.get("body", "") or "").strip()
+            results.append({
+                "title": str(item.get("title", "") or "").strip(),
+                "url": url,
+                "snippet": snippet[:_WEB_SEARCH_SNIPPET_CAP],
+            })
+        return {"ok": True, "results": results}
+    # ddgs gave nothing — one fallback that does not depend on ddgs.
+    if not _browser_fallback_available(settings):
+        return _search_failed_result(
+            backend_errors, backends_tried,
+            "not attempted: the browser worker is not running and "
+            "Playwright is not installed on this PC")
+    fallback = _browser_fallback_search(db, settings, query, max_results)
+    if fallback.get("ok"):
+        return {"ok": True, "results": fallback["results"],
+                "fallback": "browser"}
+    return _search_failed_result(
+        backend_errors, backends_tried,
+        str(fallback.get("error") or "browser fallback failed"))
 
 
 def _save_document(db: Database, settings: Settings, args: dict) -> dict:
@@ -1039,6 +1263,52 @@ def _gmail_send(db: Database, settings: Settings, args: dict) -> dict:
         str(args.get("body", "")))
 
 
+# T5-read (dot-gaps gap 1/5a): GitHub READ tools. Reads run at once
+# inside a user request — no approval, no gate (they are not in
+# gates.MUTATING_TOOLS). The client returns "not connected" when no
+# token is configured, and fails closed on 403/404 — the handlers
+# pass its result through unchanged, so no repo data is ever
+# invented here.
+
+def _github_list_repos(db: Database, settings: Settings,
+                       args: dict) -> dict:
+    return github.GitHubClient(settings).list_repos()
+
+
+def _github_get_repo(db: Database, settings: Settings,
+                     args: dict) -> dict:
+    return github.GitHubClient(settings).get_repo(
+        str(args.get("repo", "") or ""))
+
+
+# T5-write (dot-gaps gap 5a): GitHub WRITE tool. The PAT is read
+# from the vault (vault.py) at call time — never from config/env,
+# never from code. No vault token -> a plain "not connected"
+# result, no crash, no API call. The client confirms the current
+# visibility before writing and fails closed on 403; the handler
+# passes the result through unchanged, so no repo data is ever
+# invented here. Approval gating is not in this handler: the tool
+# is in gates.MUTATING_TOOLS, so run_tool holds a chat call for an
+# approval card before this handler ever runs. Scope: the client
+# enforces the GITHUB_VISIBILITY_REPOS allowlist, and the tool is
+# in SCHEDULE_HELD_TOOLS, so a scheduled run holds the action for
+# review instead of executing it.
+
+def _github_set_repo_visibility(db: Database, settings: Settings,
+                                args: dict) -> dict:
+    from . import vault as _vault
+
+    token = _vault.get_github_token(db, settings.data_dir)
+    if token is None:
+        return {"ok": False,
+                "error": "GitHub not connected — no token in the vault, "
+                         "so the GitHub write tool cannot run",
+                "not_connected": True}
+    return github.GitHubClient(settings, token=token).set_visibility(
+        str(args.get("repo", "") or ""),
+        str(args.get("visibility", "") or ""))
+
+
 _HANDLERS = {
     "read_file": _read_file,
     "write_file": _write_file,
@@ -1073,6 +1343,9 @@ _HANDLERS = {
     "gmail_read": _gmail_read,
     "gmail_draft": _gmail_draft,
     "gmail_send": _gmail_send,
+    "github_list_repos": _github_list_repos,
+    "github_get_repo": _github_get_repo,
+    "github_set_repo_visibility": _github_set_repo_visibility,
 }
 
 
@@ -1185,7 +1458,14 @@ def _audit_detail(result: dict) -> str:
 # Local work (write_file, save_note, shell, gui_*) still runs on a
 # schedule under the standing approval; a GUI click can press Send
 # in a desktop app, so if Teji wants those held too, add them here.
-SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill"}
+SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill",
+                       # A0 scope audit (dot-gaps gap 5a): a repo
+                       # visibility change is a public, external
+                       # change — a scheduled run must NEVER execute
+                       # it. It is held for review in the run's
+                       # draft instead (the approval card is Teji's
+                       # standing rule; no standing grant, ever).
+                       "github_set_repo_visibility"}
 
 
 def run_tool(db: Database, settings: Settings, name: str, args: dict,
