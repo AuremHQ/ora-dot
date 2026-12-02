@@ -33,9 +33,11 @@ def test_loader_loads_all_starter_skills():
     # adds human-talk as the 19th, also ZERO tools — open-ended human
     # conversation must not offer the model any tool either. The
     # multi-agent workflow joins as the 20th skill — it splits one
-    # task across several agents, each working at senior level.
+    # task across several agents, each working at senior level. The
+    # Astryx UI skill joins as the 21st — it builds frontend UI with
+    # Meta's Astryx design system via its CLI (React 19+ gate).
     # Every other skill still has tools.
-    assert len(registry) == 20
+    assert len(registry) == 21
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()

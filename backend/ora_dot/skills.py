@@ -90,7 +90,7 @@ BROWSER_ACTION_VERBS = (
 
 FALLBACK_SKILL = "general-assistant"
 
-# The 20-skill starter pack, in order. Order is the tie-breaker when two
+# The 21-skill starter pack, in order. Order is the tie-breaker when two
 # skills match the same number of keywords. casual-chat is LAST on
 # purpose: its greeting keywords ("hello", "hey") are substrings of
 # ordinary words ("they"), so any other skill that scores at all wins
@@ -103,6 +103,12 @@ STARTER_SKILLS = [
     "general-assistant",
     "code-explain",
     "code-write",
+    # Astryx UI joins as the 21st skill — it builds frontend UI with
+    # Meta's Astryx design system via its CLI, gated on React 19+.
+    # It sits right after code-write: a request naming Astryx ("Build
+    # a settings page with Astryx") must win over code-write, whose
+    # keywords never mention Astryx, so placement here is safe.
+    "astryx-ui",
     "code-fix",
     "code-review",
     "test-author",
