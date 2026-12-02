@@ -139,10 +139,29 @@ class FakeOllama:
     delay between chunks, plus /api/version, /api/tags, /api/ps."""
 
     def __init__(self, chunks=("tok1 ", "tok2 ", "tok3."), chunk_delay=0.05,
-                 ps_models=None):
+                 ps_models=None, extra_models=None, show_caps=None,
+                 strict_models=False, tags=None):
         self.chunks = list(chunks)
         self.chunk_delay = chunk_delay
         self.ps_models = ps_models if ps_models is not None else []
+        # The /api/tags list. Default is the two-model set every
+        # older test sees; `tags` replaces it wholesale (a test can
+        # simulate a PC with no qwen3:8b), `extra_models` appends.
+        base_tags = [
+            {"name": "qwen3:8b", "size": 5000000000},
+            {"name": "qwen3:4b", "size": 2500000000},
+        ]
+        self.tags = list(tags) if tags is not None else base_tags
+        self.tags += list(extra_models or [])
+        # Capabilities per model for /api/show. Defaults give the two
+        # base models ["completion"]; a name absent from this map AND
+        # from /api/tags gets a 404, like real Ollama.
+        self.show_caps = dict(show_caps or {})
+        # When True, /api/chat 404s for a model that is not in
+        # /api/tags — real Ollama's behaviour for a missing model.
+        # Default False keeps the old lenient behaviour for the
+        # streaming tests, which never check the model name.
+        self.strict_models = strict_models
         self.requests: list[dict] = []
         # G23 proof: the handler records whether the client closed
         # the stream early (Stop) and how many chunks it got out.
@@ -164,10 +183,8 @@ class FakeOllama:
                 if self.path == "/api/version":
                     body = json.dumps({"version": "0.12.0"}).encode()
                 elif self.path == "/api/tags":
-                    body = json.dumps({"models": [
-                        {"name": "qwen3:8b", "size": 5000000000},
-                        {"name": "qwen3:4b", "size": 2500000000},
-                    ]}).encode()
+                    body = json.dumps(
+                        {"models": list(outer.tags)}).encode()
                 elif self.path == "/api/ps":
                     body = json.dumps({"models": outer.ps_models}).encode()
                 else:
@@ -182,6 +199,39 @@ class FakeOllama:
                 length = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 outer.requests.append(payload)
+                if self.path == "/api/show":
+                    # Ollama's model detail: capabilities, or 404 for
+                    # a model that is not installed.
+                    name = payload.get("name", "")
+                    known = {m["name"] for m in outer.tags} \
+                        | set(outer.show_caps)
+                    if name not in known:
+                        body = json.dumps(
+                            {"error": f"model '{name}' not found"}).encode()
+                        self.send_response(404)
+                    else:
+                        caps = outer.show_caps.get(name, ["completion"])
+                        body = json.dumps(
+                            {"model": name,
+                             "capabilities": caps}).encode()
+                        self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if (outer.strict_models and self.path == "/api/chat"
+                        and payload.get("model") not in
+                        {m["name"] for m in outer.tags}):
+                    body = json.dumps({"error": "model "
+                                       f"'{payload.get('model')}' not found, "
+                                       "try pulling it first"}).encode()
+                    self.send_response(404)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 stream = bool(payload.get("stream"))
                 if not stream:
                     body = json.dumps({"message": {
