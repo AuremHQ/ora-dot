@@ -1077,7 +1077,7 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
  * 1.22). Plain list on the paper chat window: no card around the
  * conversation, same tokens as the rest of the app. */
 .hist-panel { padding: 12px 20px 4px; border-bottom: 1px solid var(--line); }
-.hist-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hist-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .hist-head b { font-size: 15px; }
 .hist-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .hist-search { width: 100%; margin-top: 8px; padding: 8px 10px; font-size: 14px;
@@ -1117,6 +1117,46 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .msg-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .msg-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .msg-actions .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* Back bar above every sidebar-opened panel: the way back to the
+ * main chat screen (Teji, 2026-11-29 — no panel had one). It sits
+ * outside the scrolling .section so it never scrolls away. */
+.section-backbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 28px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.section-backbar-title {
+  font-weight: 600;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Icon-only message actions: the same Copy / Edit / Regenerate /
+ * Branch actions, as small square toggles. The words live in title
+ * + aria-label so each action stays discoverable. */
+.msg-action-btn {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.msg-action-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .msg-edit { width: 100%; max-width: 85%; align-self: flex-end; }
 .msg-edit textarea {
   width: 100%;
