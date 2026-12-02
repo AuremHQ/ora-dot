@@ -2,6 +2,9 @@
 REM ORA dot launcher — starts the app on this PC.
 REM
 REM What it does, in order:
+REM   0. Checks whether ORA dot is already running — if it is, this
+REM      launcher just opens it in the browser instead of starting
+REM      a second server.
 REM   1. Makes sure Ollama is running (starts it hidden if not).
 REM   2. Pulls the default model qwen3:8b the first time (about 5 GB,
 REM      once only — skipped on later starts when it is already there).
@@ -20,10 +23,44 @@ set "DATA_DIR=%LOCALAPPDATA%\ORA dot\data"
 set "ORA_DOT_DATA_DIR=%DATA_DIR%"
 set "PYTHONPATH=%INSTALL_DIR%\backend"
 set "ORA_DOT_MODEL=qwen3:8b"
+set "HEALTH_URL=http://127.0.0.1:8898/api/health"
 
 if not exist "%VENV_PY%" (
     echo ORA dot is not installed properly — venv\Scripts\python.exe is missing.
     echo Please run the ORA dot installer again.
+    pause
+    exit /b 1
+)
+
+REM --- 0. Is ORA dot already running? ---
+REM The server may already be up (started by this launcher before, or by
+REM another process). Never start a second server: probe the health
+REM endpoint first. The check exits 10 when Dot answers, 20 when some
+REM other program owns port 8898, 0 when the port is free. Any other
+REM exit means the check itself failed — warn and continue with the
+REM normal start (the old behaviour), never refuse silently.
+"%VENV_PY%" -m ora_dot.single_instance probe
+if errorlevel 20 (
+    echo Port 8898 is already in use by another program, not ORA dot.
+    echo Close that program or change its port, then run this launcher again.
+    pause
+    exit /b 1
+)
+if errorlevel 10 goto :already_running
+if errorlevel 1 (
+    echo WARNING: the already-running check failed, so this launcher
+    echo cannot tell whether ORA dot is already up. Continuing anyway.
+)
+
+REM Health checks below need curl: the wait for the server, and the
+REM wait for another launcher's start. Fail fast here, before Ollama
+REM or the server start, so a missing curl never leaves a server
+REM running that this launcher cannot verify.
+where curl >nul 2>nul
+if errorlevel 1 (
+    echo curl.exe is not on PATH, so this launcher cannot check whether
+    echo the server is up. Please run Windows Update, then run this
+    echo launcher again.
     pause
     exit /b 1
 )
@@ -65,7 +102,27 @@ if errorlevel 1 (
     )
 )
 
-REM --- 3. Start the server. ---
+REM --- 3. Claim the start, then start the server. ---
+REM Two launchers clicked at the same instant both see a free port.
+REM The start-lock makes only one the starter: the loser waits for
+REM the winner's server to answer, then attaches to it instead of
+REM starting a second one. If the check itself fails, warn and start
+REM anyway — the probe above is the main guard, and the lock only
+REM covers the double-click race. The claim re-probes the port first:
+REM a server that appeared after the step-0 probe is attached to (or
+REM refused) instead of started over, and the lock is released.
+"%VENV_PY%" -m ora_dot.single_instance claim
+if errorlevel 30 goto :wait_for_other_start
+if errorlevel 20 (
+    echo Port 8898 is already in use by another program, not ORA dot.
+    echo Close that program or change its port, then run this launcher again.
+    pause
+    exit /b 1
+)
+if errorlevel 10 goto :already_running
+if errorlevel 1 (
+    echo WARNING: the start-lock check failed. Continuing without it.
+)
 echo Starting ORA dot on http://127.0.0.1:8898 ...
 start "ORA dot" /min "%VENV_PY%" -m ora_dot.main
 
@@ -76,15 +133,22 @@ REM the server is listening). A cold start takes up to about 2 minutes,
 REM so allow about 4 minutes before giving up. Never open a dead page: on
 REM timeout this prints an error and waits, so the window stays open.
 echo Waiting for ORA dot to start...
-where curl >nul 2>nul
-if errorlevel 1 (
-    echo curl.exe is not on PATH, so this launcher cannot check whether
-    echo the server is up. Please run Windows Update, then run this
-    echo launcher again.
-    pause
-    exit /b 1
+goto :wait_health
+:wait_for_other_start
+REM Another launcher claimed the start-lock first. Wait up to about
+REM 1 minute for its server to answer, then attach to it. If it never
+REM answers, refuse cleanly instead of starting a second server.
+echo Another ORA dot start is already in progress. Waiting up to 1 minute...
+for /L %%i in (1,1,12) do (
+    curl -s -o nul -w "%%{http_code}" "%HEALTH_URL%" 2>nul | findstr /C:"200" /C:"401" >nul
+    if not errorlevel 1 goto :server_up
+    ping -n 6 127.0.0.1 >nul 2>nul
 )
-set "HEALTH_URL=http://127.0.0.1:8898/api/health"
+echo The other ORA dot start did not finish. Close its window, wait a
+echo minute, then run this launcher again.
+pause
+exit /b 1
+:wait_health
 for /L %%i in (1,1,48) do (
     curl -s -o nul -w "%%{http_code}" "%HEALTH_URL%" 2>nul | findstr /C:"200" /C:"401" >nul
     if not errorlevel 1 goto :server_up
@@ -92,9 +156,14 @@ for /L %%i in (1,1,48) do (
 )
 echo ORA dot did not start within 4 minutes.
 echo Check the separate "ORA dot" window for an error, then run this launcher again.
+"%VENV_PY%" -m ora_dot.single_instance release
 pause
 exit /b 1
 :server_up
+REM The start-lock is held only while the server is starting. Drop it
+REM now that health answers. A no-op when this launch attached to a
+REM server another launcher started (no lock was ever claimed).
+"%VENV_PY%" -m ora_dot.single_instance release
 REM --- 5. Tray companion: global hotkey + tray icon + window pin. ---
 REM Started only once the server is up. The companion stops itself
 REM when the server goes away, and it never acts on its own: a hotkey
@@ -103,5 +172,15 @@ if exist "%INSTALL_DIR%\desktop\dot_companion.py" start /min "ORA dot tray" "%IN
 start "" "http://127.0.0.1:8898"
 echo ORA dot is running. To stop it, close the separate "ORA dot" window.
 echo This window can be closed now — the app keeps running.
+pause
+endlocal
+exit /b 0
+
+:already_running
+echo ORA dot is already running. Opening it in the browser...
+echo To restart it, close the separate "ORA dot" window first, then run this launcher again.
+if exist "%INSTALL_DIR%\desktop\dot_companion.py" start /min "ORA dot tray" "%INSTALL_DIR%\venv\Scripts\pythonw.exe" "%INSTALL_DIR%\desktop\dot_companion.py"
+start "" "http://127.0.0.1:8898"
+echo ORA dot is running in its own window. This window can be closed now.
 pause
 endlocal
