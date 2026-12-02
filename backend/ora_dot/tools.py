@@ -1470,7 +1470,7 @@ SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill",
 
 def run_tool(db: Database, settings: Settings, name: str, args: dict,
              actor: str = "ora-dot", gate=None,
-             skill: str | None = None) -> dict:
+             skill: str | None = None, audit_events: bool = True) -> dict:
     """Run one tool, audit the call, return its result.
 
     ``actor`` is the audit actor — "ora-dot" for the desktop, and
@@ -1505,8 +1505,27 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
       message (or the extension acting for the user). Reads run at
       once; a change does NOT run — the gate opens a pending
       approval and the result says "needs approval" instead.
+
+    ``audit_events`` — False suppresses the audit rows for this call:
+    the tool row at the end AND the nested browser rows (browser._audit
+    reads the suppression flag set here). The agent loop passes
+    audit_events=persist, so a temporary (incognito) turn leaves no
+    audit trace — its tools run, but nothing is stored (G6: the T8
+    probe round leaked 21 rows this way). Default True preserves the
+    existing behaviour for every other caller (scheduler, browser
+    agent, direct /api/tools/run, approval executor): their calls are
+    still audited.
     """
     timer = audit.Timer()
+    # G6: enter suppression before any dispatch, reset before the
+    # single return below. The agent loop calls run_tool through
+    # asyncio.to_thread, which copies the context per submission, so
+    # even if the body raised mid-way the flag could not leak into
+    # the event loop — but the explicit reset keeps the normal path
+    # clean for direct (non-thread) callers too.
+    _suppress_ctx = audit.suppress_audit() if not audit_events else None
+    if _suppress_ctx is not None:
+        _suppress_ctx.__enter__()
     handler = _HANDLERS.get(name)
     # Lane G: MCP tools (mcp__<server>__<tool>) have no static
     # handler — they dispatch to mcp_servers.call_tool.
@@ -1738,14 +1757,17 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     detail = _audit_detail(result)
     if isinstance(result.get("auto_run"), dict):
         detail += f"; auto-run mode={result['auto_run'].get('mode')}"
-    audit.log_event(
-        db,
-        actor=actor,
-        kind="tool",
-        action=name,
-        target=target,
-        detail=detail,
-        status=status,
-        duration_ms=timer.ms(),
-    )
+    if _suppress_ctx is not None:
+        _suppress_ctx.__exit__(None, None, None)
+    if audit_events:
+        audit.log_event(
+            db,
+            actor=actor,
+            kind="tool",
+            action=name,
+            target=target,
+            detail=detail,
+            status=status,
+            duration_ms=timer.ms(),
+        )
     return result

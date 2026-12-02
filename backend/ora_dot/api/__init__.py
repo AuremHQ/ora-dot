@@ -257,17 +257,21 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
             if run.user_message_saved and run.conversation_id:
                 agent.save_message(db, run.conversation_id, "assistant",
                                    agent.cancel_note(run.partial_reply))
-            audit.log_event(
-                db, actor=run.actor, kind="chat", action="cancel",
-                target=run.conversation_id or run.id,
-                detail=f"stopped at stage {run.stage} after "
-                       f"{run.actions_count} completed tool call(s); "
-                       f"completed actions were not undone",
-                status="cancelled",
-            )
+            # G6: a temporary turn writes no cancel row — same rule
+            # as the guarded save_message above it.
+            if run.persist:
+                audit.log_event(
+                    db, actor=run.actor, kind="chat", action="cancel",
+                    target=run.conversation_id or run.id,
+                    detail=f"stopped at stage {run.stage} after "
+                           f"{run.actions_count} completed tool call(s); "
+                           f"completed actions were not undone",
+                    status="cancelled",
+                )
         raise
     except Exception as e:  # noqa: BLE001 — a run must never die silently
-        if run.mark_error(str(e)):
+        # G6: a temporary turn writes no failure row.
+        if run.mark_error(str(e)) and run.persist:
             audit.log_event(db, actor=run.actor, kind="chat", action="reply",
                             target=run.conversation_id or run.id,
                             detail=f"run failed: {e}", status="failed")

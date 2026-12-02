@@ -8,8 +8,10 @@ Secrets are redacted before writing: any key=value pair whose key looks like
 a token / password / secret / api key has its value replaced with [REDACTED].
 """
 
+import contextvars
 import re
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -21,6 +23,32 @@ _SECRET_KEY = re.compile(
 _BEARER = re.compile(r"(?i)(bearer\s+)[^\s,\"]+")
 _AUTH_HEADER = re.compile(r"(?i)(authorization\s*:\s*)[^\n'\"]+")
 _DETAIL_CAP = 4000
+
+# G6 (temporary chats leave no audit trace): a per-context flag that
+# suppresses audit rows. tools.run_tool sets it when audit_events=False
+# so the nested browser calls (browser._audit writes its own rows) are
+# suppressed too — without threading a flag through ~40 handler
+# signatures. A ContextVar (not a global bool) so concurrent runs in
+# other contexts are unaffected, and asyncio.to_thread copies the
+# context per submission, so a suppression set inside a worker thread
+# can never leak back into the event loop.
+_AUDIT_SUPPRESSED = contextvars.ContextVar("_AUDIT_SUPPRESSED",
+                                           default=False)
+
+
+@contextmanager
+def suppress_audit():
+    """Suppress audit rows inside the block (temporary chats)."""
+    token = _AUDIT_SUPPRESSED.set(True)
+    try:
+        yield
+    finally:
+        _AUDIT_SUPPRESSED.reset(token)
+
+
+def audit_suppressed() -> bool:
+    """True while the current context is suppressing audit rows."""
+    return _AUDIT_SUPPRESSED.get()
 
 
 def redact(text: str) -> str:

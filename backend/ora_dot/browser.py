@@ -472,7 +472,14 @@ def _is_browser_use(settings: Settings) -> bool:
 def _audit(db: Database, action: str, target: str, result: dict,
            timer: audit.Timer) -> None:
     """One browser audit event. The detail carries the outcome only —
-    never page text, never a filled-in value."""
+    never page text, never a filled-in value.
+
+    G6: suppressed inside a temporary chat — tools.run_tool sets the
+    suppression flag when audit_events=False, so a temporary turn's
+    browser actions leave no audit rows either.
+    """
+    if audit.audit_suppressed():
+        return
     if result.get("ok"):
         detail = f"url={result.get('url', '')}"
         if result.get("title"):
