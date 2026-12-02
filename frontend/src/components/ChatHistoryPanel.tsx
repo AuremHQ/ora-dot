@@ -55,10 +55,12 @@ export default function ChatHistoryPanel({
   openConversationId,
   onOpenConversation,
   onNewChat,
+  onClose,
 }: {
   openConversationId: string | null;
   onOpenConversation: (id: string) => void;
   onNewChat: () => void;
+  onClose: () => void;
 }) {
   const [state, setState] = useState<HistState>("active");
   const [list, setList] = useState<ConversationRow[]>([]);
@@ -233,6 +235,15 @@ export default function ChatHistoryPanel({
   return (
     <div className="hist-panel">
       <div className="hist-head">
+        <button
+          type="button"
+          className="btn btn-sm back-btn"
+          onClick={onClose}
+          aria-label="Back to chat"
+          title="Back to chat"
+        >
+          ← Back to chat
+        </button>
         <b>Past chats</b>
         <span className="hist-actions">
           <button type="button" className="btn btn-sm" onClick={onNewChat}>
