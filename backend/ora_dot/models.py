@@ -136,11 +136,37 @@ class OllamaAdapter:
             return []
 
     def has_model(self, name: str | None = None) -> bool:
+        # Exact match only: "qwen3:4b" must NOT match an installed
+        # "qwen3:4b-instruct" (the old startswith did).
         name = name or self.model
         try:
-            return any(m.get("name", "").startswith(name) for m in self.list_models())
+            return any(m.get("name", "") == name
+                       for m in self.list_models())
         except Exception:
             return False
+
+    def model_capabilities(self, name: str | None = None) -> list[str] | None:
+        """What Ollama says one model can do (POST /api/show).
+
+        Returns the capabilities list — ["completion"] (plus
+        "tools"/"thinking" when the model has them) for a chat model,
+        ["embedding"] for an embedding model like nomic-embed-text —
+        or None when Ollama cannot answer: the model is unknown,
+        /api/show failed, or the reply carries no capabilities.
+        Never raises: callers treat None as "unknown" and proceed, so
+        a show failure can never break the model list or a switch.
+        """
+        name = name or self.model
+        try:
+            r = httpx.post(f"{self.base_url}/api/show",
+                           json={"name": name},
+                           timeout=10.0, trust_env=False)
+            if r.status_code != 200:
+                return None
+            caps = r.json().get("capabilities")
+            return list(caps) if isinstance(caps, list) else None
+        except Exception:  # noqa: BLE001 — Ollama down is a normal state
+            return None
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None,
              model: str | None = None) -> dict:

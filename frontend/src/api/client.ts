@@ -158,6 +158,10 @@ export interface ModelInfo {
   size?: number;
   parameter_size?: string;
   num_ctx?: number;
+  // Model selection (D-01): what the model can do, from Ollama's
+  // /api/show — ["embedding"] for an embedding model, ["completion"]
+  // (plus "tools"/"thinking") for a chat model, null when unknown.
+  capabilities?: string[] | null;
 }
 
 // One tool call the run actually made: its name, its arguments, and
