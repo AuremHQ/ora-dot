@@ -405,7 +405,8 @@ class PullCancelled(RuntimeError):
 
 def pull_model(base_url: str, name: str, on_progress=None,
                stream_fn=None, max_attempts: int = 2,
-               control=None) -> dict:
+               control=None, sim_path=None,
+               sim_new_reason=None) -> dict:
     """Pull `name` from Ollama. Returns progress summary.
 
     `stream_fn` is injectable for tests; by default it streams
@@ -416,8 +417,39 @@ def pull_model(base_url: str, name: str, on_progress=None,
     aborts the stream at once (PullPaused/PullCancelled) — it is
     never retried, and the persisted progress row keeps the bytes
     so the resume starts from there.
+
+    SIM: the pull is logged BEFORE it runs (predicted outcome) and
+    the MEASURED outcome is recorded after (attempts used, bytes,
+    error if failed). A pull that was reverted before under this
+    model is refused without a non-blank new reason
+    (sim_blocked_reverted_proposal) — the resume endpoint passes
+    the user's reason through. A pause/cancel records a
+    provisional outcome: the approach did not fail, so it does not
+    block a later resume.
     """
     import time
+
+    _problem = "autopilot/pull"
+    _proposal = "pull@%s" % name
+    if not sim.retry_allowed(_problem, _proposal, model=name,
+                             model_digest="", new_reason=sim_new_reason,
+                             path=sim_path):
+        raise PullError(
+            "sim_blocked_reverted_proposal: pull of %s was reverted "
+            "before; retry needs a new reason" % name)
+    _rationale = "model download requested"
+    if sim.has_new_reason(sim_new_reason):
+        _rationale += ". New reason: %s" % str(sim_new_reason).strip()
+    _entry = sim.begin_attempt(
+        _problem, "pull %s from Ollama" % name, _rationale,
+        "pull succeeds within %d attempt(s)" % max_attempts,
+        model=name, model_digest="", bench="autopilot",
+        proposal_id=_proposal, path=sim_path)
+
+    def _record(observed, status):
+        if _entry is not None:
+            sim.record_outcome(_entry["id"], observed, status,
+                               path=sim_path)
 
     def _once():
         if stream_fn is not None:
@@ -470,6 +502,9 @@ def pull_model(base_url: str, name: str, on_progress=None,
             if status != "success":
                 raise PullError(
                     f"pull ended without success (last status: {status!r})")
+            _seconds = round(time.monotonic() - started, 1)
+            _record("pulled in %ss, %d attempt(s), %d/%d bytes"
+                    % (_seconds, attempt, completed, total), "kept")
             return {
                 "ok": True,
                 "model": name,
@@ -477,11 +512,20 @@ def pull_model(base_url: str, name: str, on_progress=None,
                 "bytes_total": total,
                 "bytes_completed": completed,
                 "attempts": attempt,
-                "seconds": round(time.monotonic() - started, 1),
+                "seconds": _seconds,
+                "sim_entry_id": _entry["id"] if _entry is not None else None,
             }
+        except (PullPaused, PullCancelled) as e:
+            _record("pull %s at %d bytes"
+                    % ("paused" if isinstance(e, PullPaused)
+                       else "cancelled", e.completed),
+                    "provisional")
+            raise
         except (PullError, httpx.TransportError, httpx.TimeoutException) as e:
             last_error = e
             if attempt == max_attempts:
+                _record("pull failed after %d attempts: %s"
+                        % (max_attempts, e), "reverted")
                 raise PullError(
                     f"pull of {name} failed after {max_attempts} attempts: {e}"
                 ) from e
@@ -562,7 +606,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import audit
+from . import audit, sim
 from .config import Settings
 from .database import Database
 from .downloads import get_download, record_download
@@ -596,6 +640,9 @@ def get_autopilot_status(request: Request):
 class DownloadRequest(BaseModel):
     model: str
     consent: bool = False
+    # SIM: a non-blank reason lets a previously reverted pull be
+    # retried; empty means the SIM block stands.
+    sim_new_reason: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -607,7 +654,8 @@ _PULL_RUNNING: set[str] = set()
 _PULL_CONTROL: dict[str, str] = {}
 
 
-def _run_pull(db: Database, settings: Settings, model: str) -> dict:
+def _run_pull(db: Database, settings: Settings, model: str,
+              sim_path=None, sim_new_reason=None) -> dict:
     """One pull attempt with its progress persisted (Dot v2 lane H,
     item 10.10). The `model_downloads` row is the resume state: the
     bytes Ollama has already finished survive a pause, a cancel, a
@@ -650,6 +698,24 @@ def _run_pull(db: Database, settings: Settings, model: str) -> dict:
     def _control():
         return _PULL_CONTROL.pop(model, None)
 
+    # SIM: the audit mirror of the entry pull_model writes — the
+    # SIM.md entry is the memory, this event is the visible log.
+    def _sim_entry_id():
+        try:
+            found = sim.find_by_proposal_id(
+                sim.read_entries(sim_path), "pull@%s" % model)
+            return found["id"] if found else ""
+        except Exception:  # noqa: BLE001 - audit lookup is best-effort
+            return ""
+
+    def _sim_audit(status, detail):
+        try:
+            audit.log_event(db, actor="user", kind="sim",
+                            action="pull", target=model,
+                            detail=detail, status=status)
+        except Exception:  # noqa: BLE001 - audit must never break a pull
+            pass
+
     record_download(db, model, "ollama", "downloading",
                     bytes_completed=floor,
                     bytes_total=progress["total"])
@@ -666,7 +732,9 @@ def _run_pull(db: Database, settings: Settings, model: str) -> dict:
     _PULL_RUNNING.add(model)
     try:
         result = pull_model(settings.ollama_url, model,
-                            on_progress=_on_progress, control=_control)
+                            on_progress=_on_progress, control=_control,
+                            sim_path=sim_path,
+                            sim_new_reason=sim_new_reason)
     except PullPaused as e:
         record_download(db, model, "ollama", "paused",
                         bytes_completed=max(e.completed, floor),
@@ -675,6 +743,9 @@ def _run_pull(db: Database, settings: Settings, model: str) -> dict:
                         action="download", target=model,
                         detail=f"paused at {max(e.completed, floor)} bytes",
                         status="paused")
+        _sim_audit("paused",
+                   "SIM %s: pull paused at %d bytes"
+                   % (_sim_entry_id(), max(e.completed, floor)))
         try:
             notify(db, "download", f"Download paused: {model}",
                    f"Paused at {max(e.completed, floor)} of {e.total} bytes — "
@@ -693,6 +764,9 @@ def _run_pull(db: Database, settings: Settings, model: str) -> dict:
                         action="download", target=model,
                         detail=f"cancelled at {max(e.completed, floor)} bytes",
                         status="cancelled")
+        _sim_audit("cancelled",
+                   "SIM %s: pull cancelled at %d bytes"
+                   % (_sim_entry_id(), max(e.completed, floor)))
         try:
             notify(db, "download", f"Download cancelled: {model}",
                    "Finished layers stay in Ollama — a later download "
@@ -718,6 +792,10 @@ def _run_pull(db: Database, settings: Settings, model: str) -> dict:
                         detail=f"failed at {max(progress['completed'], floor)} "
                                "bytes",
                         status="failed")
+        _sim_audit("failed",
+                   "SIM %s: pull failed at %d bytes"
+                   % (_sim_entry_id(),
+                      max(progress["completed"], floor)))
         try:
             from .notifications import retract_notification
 
@@ -736,6 +814,10 @@ def _run_pull(db: Database, settings: Settings, model: str) -> dict:
                     action="download", target=model,
                     detail=f"pulled in {result['seconds']}s, "
                            f"{result['attempts']} attempt(s)", status="ok")
+    _sim_audit("ok",
+               "SIM %s: pulled in %ss, %d attempt(s)"
+               % (result.get("sim_entry_id") or _sim_entry_id(),
+                  result["seconds"], result["attempts"]))
     try:
         notify(db, "download", f"{model} downloaded",
                f"The model finished downloading in {result['seconds']}s "
@@ -790,7 +872,8 @@ def download_model_endpoint(body: DownloadRequest, request: Request):
     if (err := _disk_error(body.model)) is not None:
         return JSONResponse({"ok": False, "error": err}, status_code=409)
     try:
-        result = _run_pull(db, _settings(request), body.model)
+        result = _run_pull(db, _settings(request), body.model,
+                           sim_new_reason=body.sim_new_reason or None)
     except PullError as e:
         audit.log_event(db, actor="user", kind="autopilot",
                         action="download", target=body.model,
@@ -840,6 +923,9 @@ def cancel_download_endpoint(model: str, request: Request):
 
 class ResumeRequest(BaseModel):
     consent: bool = False
+    # SIM: a non-blank reason lets a previously reverted pull be
+    # retried; empty means the SIM block stands.
+    sim_new_reason: str = ""
 
 
 @autopilot_router.post("/api/autopilot/download/{model}/resume")
@@ -869,7 +955,8 @@ def resume_download_endpoint(model: str, body: ResumeRequest,
     if (err := _disk_error(model)) is not None:
         return JSONResponse({"ok": False, "error": err}, status_code=409)
     try:
-        result = _run_pull(db, _settings(request), model)
+        result = _run_pull(db, _settings(request), model,
+                           sim_new_reason=body.sim_new_reason or None)
     except PullError as e:
         audit.log_event(db, actor="user", kind="autopilot",
                         action="download", target=model,

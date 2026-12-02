@@ -833,7 +833,8 @@ def test_run_pull_persists_progress_and_resume_completes(tmp_path,
     # First attempt: pause mid-download.
     state = {"phase": "pause"}
 
-    def fake_pull(base_url, name, on_progress=None, control=None):
+    def fake_pull(base_url, name, on_progress=None, control=None,
+                  sim_path=None, sim_new_reason=None):
         if state["phase"] == "pause":
             for done in (1000, 2500):
                 if on_progress:
@@ -896,7 +897,8 @@ def test_failed_pull_retracts_working_toast(tmp_path, monkeypatch):
     monkeypatch.setattr(autopilot, "detect_disk",
                         lambda: {"free_bytes": 10 ** 12, "free_gb": 1000.0})
 
-    def fake_pull(base_url, name, on_progress=None, control=None):
+    def fake_pull(base_url, name, on_progress=None, control=None,
+                  sim_path=None, sim_new_reason=None):
         if on_progress:
             on_progress({"status": "downloading",
                          "completed": 2000, "total": 5000})
