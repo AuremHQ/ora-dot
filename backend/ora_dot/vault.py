@@ -35,6 +35,15 @@ This module does the storage only. Callers write the audit event:
 the API routes log kind="vault" (actor "user") with the site as the
 target and an empty detail — no password, no password length, no
 ciphertext ever reaches the audit log.
+
+T11 Secrets (Dec 1): the Secrets sidebar section is the front-end
+over this same store — no second store. An "account" is a vault
+login read as platform / id / masked password (platform = the site
+with a trailing ".com" stripped: "github.com" -> "github",
+"instagram.com" -> "instagram"); see list_accounts. Edit rewrites
+one login (edit_login); a credential collected by a chat card is
+saved by save_card_credential (create-new-then-delete-old, so a
+re-save rotates the secret instead of duplicating the row).
 """
 
 import base64
@@ -262,6 +271,153 @@ def delete_login(db: Database, login_id: int) -> dict:
     return {"ok": True, "login": public_login(row)}
 
 
+def edit_login(db: Database, data_dir: Path, login_id: int,
+               site: str | None = None, username: str | None = None,
+               password: str | None = None) -> dict:
+    """Edit one stored login (T11 Secrets). Any of site / username /
+    password may change; a field left as None keeps its old value.
+    A new password is re-encrypted — the old ciphertext is replaced,
+    so the old value stops working the moment the edit lands.
+    Returns {"ok", "login"} (masked) or an error dict; a failed edit
+    leaves the stored row exactly as it was."""
+    row = _get_row(db, login_id)
+    if row is None:
+        return _err(f"login {login_id} not found")
+    new_site = row["site"] if site is None else (site or "").strip()
+    new_user = row["username"] if username is None else (
+        username or "").strip()
+    if site is not None and not new_site:
+        return _err("site must not be empty")
+    if len(new_site) > _SITE_MAX:
+        return _err(f"site must be at most {_SITE_MAX} characters")
+    if username is not None and not new_user:
+        return _err("username must not be empty")
+    if len(new_user) > _USERNAME_MAX:
+        return _err(f"username must be at most {_USERNAME_MAX} characters")
+    if password is not None:
+        if not isinstance(password, str) or not password:
+            return _err("password must not be empty")
+        if len(password) > _PASSWORD_MAX:
+            return _err(
+                f"password must be at most {_PASSWORD_MAX} characters")
+    if site is None and username is None and password is None:
+        return _err("nothing to change — give a site, username, "
+                    "or password")
+    new_enc = (row["password_enc"] if password is None
+               else _encrypt(data_dir, password))
+    db.execute(
+        "UPDATE vault_logins SET site = ?, username = ?, "
+        "password_enc = ?, updated_at = ? WHERE id = ?",
+        (new_site, new_user, new_enc, now_iso(), login_id),
+    )
+    return {"ok": True, "login": public_login(_get_row(db, login_id))}
+
+
+# --- Secrets accounts view (T11) ------------------------------------------
+# An account is a vault login read as platform / id / masked
+# password. No new type, no second store: platform is the site with
+# a trailing ".com" stripped ("github.com" -> "github",
+# "instagram.com" -> "instagram"); the id is the username; the
+# password is MASKED, always.
+
+
+def _platform_from_site(site: str) -> str:
+    host = (site or "").strip().lower()
+    return host.removesuffix(".com")
+
+
+def account_view(row: dict) -> dict:
+    """One vault login as a Secrets account row: platform / id /
+    masked password — never a value, never ciphertext."""
+    return {
+        "id": row["id"],
+        "platform": _platform_from_site(row["site"]),
+        "account_id": row["username"],
+        "site": row["site"],
+        "password_masked": MASKED,
+        "created_at": row["created_at"],
+    }
+
+
+def list_accounts(db: Database) -> list[dict]:
+    """All saved logins as Secrets accounts, newest first — masked."""
+    rows = db.query("SELECT * FROM vault_logins ORDER BY id DESC")
+    return [account_view(row_to_dict(r)) for r in rows]
+
+
+def _card_site(platform: str) -> str:
+    """The vault site for a card-save platform: a bare name
+    ("instagram") becomes "<name>.com"; a full host ("github.com",
+    "login.example.com") is used as-is, lower-cased."""
+    platform = (platform or "").strip().lower()
+    if not platform:
+        return ""
+    if "." in platform:
+        return platform
+    return f"{platform}.com"
+
+
+def _match_username(stored: str, wanted: str) -> bool:
+    """One account id in any form: whitespace/case-insensitive, and
+    a leading "@" optional on either side (DO-FIRST, T9-wire fix
+    re-review: "@testhandle" ≡ "testhandle" — a re-add in the other
+    form must rotate the stored credential, not leave two rows)."""
+    return ((stored or "").strip().lower().lstrip("@")
+            == (wanted or "").strip().lower().lstrip("@"))
+
+
+def save_card_credential(db: Database, data_dir: Path, platform: str,
+                         account_id: str, credential: str) -> dict:
+    """Save a credential collected by a chat card into Secrets (T11).
+    The value goes straight to the vault write and appears nowhere
+    else — the returned account is masked only. Re-saving an account
+    rotates it: the new login is created FIRST, then older rows for
+    the same account (any "@" form) are deleted, so a failed create
+    leaves the old credential working. Fail closed: bad input stores
+    nothing anywhere."""
+    site = _card_site(platform)
+    account_id = (account_id or "").strip()
+    if not site:
+        return _err("platform must not be empty")
+    if not account_id:
+        return _err("account_id must not be empty")
+    if len(account_id) > _USERNAME_MAX:
+        return _err(
+            f"account_id must be at most {_USERNAME_MAX} characters")
+    if not isinstance(credential, str) or not credential:
+        return _err("credential must not be empty")
+    if len(credential) > _PASSWORD_MAX:
+        return _err(
+            f"credential must be at most {_PASSWORD_MAX} characters")
+    created = create_login(db, data_dir, site, account_id, credential)
+    if not created.get("ok"):
+        return created
+    new_id = (created.get("login") or {}).get("id")
+    if new_id is not None:
+        _delete_matching_logins(db, site, account_id, except_id=new_id)
+    return {"ok": True,
+            "account": account_view(_get_row(db, new_id))}
+
+
+def _delete_matching_logins(db: Database, site: str, account_id: str,
+                            except_id: int | None = None) -> int:
+    """Delete vault logins for one site + account id (any "@" form).
+    Returns how many were deleted. ``except_id`` keeps one row
+    (rotation: the login just created)."""
+    rows = db.query(
+        "SELECT * FROM vault_logins WHERE site = ?", (site,))
+    deleted = 0
+    for row in rows:
+        row = row_to_dict(row)
+        if not _match_username(row.get("username"), account_id):
+            continue
+        if except_id is not None and row["id"] == except_id:
+            continue
+        db.execute("DELETE FROM vault_logins WHERE id = ?", (row["id"],))
+        deleted += 1
+    return deleted
+
+
 # --- GitHub PAT (T5-write, dot-gaps gap 5a) -------------------------------
 # The fine-grained PAT Teji creates from his personal GitHub account
 # is stored as a vault login: site "github.com", username his GitHub
@@ -290,6 +446,71 @@ def get_github_token(db: Database, data_dir: Path) -> str | None:
     except (ValueError, KeyError, TypeError):
         return None
     return token.strip() or None
+
+
+# --- Social account credentials (T9-wire, dot-gaps gap 10) --------------
+# A social account's access token is stored as a vault login, the
+# same shape as the GitHub PAT above: site "<platform>.com",
+# username the account id, password the token (Fernet-encrypted at
+# rest, like every other vault login). Teji adds it himself (the
+# social accounts API route); the post/read tools read it here at
+# call time, never from config/env, never from code. The plaintext
+# is returned in memory only, to the one caller that sends it as a
+# Bearer header — it is never logged, audited, or returned in any
+# result.
+
+def social_site(platform: str) -> str:
+    """The vault site for a platform's credentials."""
+    return f"{(platform or '').strip().lower()}.com"
+
+
+def get_social_token(db: Database, data_dir: Path, platform: str,
+                     account_id: str) -> str | None:
+    """The stored access token for one social account, or None when
+    no login exists for it (or its ciphertext cannot be decrypted
+    with this key). Newest login for the site + account wins; the
+    match is case-insensitive on the account id, "@" optional on
+    either side. Fail closed: a missing or unreadable token is None,
+    never an exception, never a guess."""
+    site = social_site(platform)
+    rows = db.query(
+        "SELECT * FROM vault_logins WHERE site = ? ORDER BY id DESC",
+        (site,))
+    wanted = (account_id or "").strip().lower()
+    for row in rows:
+        row = row_to_dict(row)
+        if not _match_username(row.get("username"), wanted):
+            continue
+        try:
+            token = _decrypt(data_dir, row["password_enc"])
+        except (ValueError, KeyError, TypeError):
+            return None
+        return token.strip() or None
+    return None
+
+
+def delete_social_token(db: Database, platform: str,
+                        account_id: str, except_id: int | None = None
+                        ) -> int:
+    """Delete every vault login for one social account (site +
+    account id, case-insensitive, "@" optional on either side —
+    DO-FIRST, T9-wire fix re-review). Returns how many were deleted.
+    ``except_id`` keeps one login row (rotation: the new login
+    just created — only the old ones are deleted)."""
+    site = social_site(platform)
+    rows = db.query(
+        "SELECT * FROM vault_logins WHERE site = ?", (site,))
+    wanted = (account_id or "").strip().lower()
+    deleted = 0
+    for row in rows:
+        row = row_to_dict(row)
+        if not _match_username(row.get("username"), wanted):
+            continue
+        if except_id is not None and row["id"] == except_id:
+            continue
+        db.execute("DELETE FROM vault_logins WHERE id = ?", (row["id"],))
+        deleted += 1
+    return deleted
 
 
 # --- TOTP (authenticator codes) --------------------------------------------

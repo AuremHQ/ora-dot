@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import time
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -1940,6 +1941,12 @@ class BrowserAgentRunRequest(BaseModel):
 class BrowserAgentSecretRequest(BaseModel):
     name: str
     value: str
+    # T11 Secrets: when the card also saves the credential into
+    # Secrets, the user ticks "Save in Secrets" and gives the account
+    # id for it. Both must be present — a save with no account id is
+    # refused by the vault, and the run-only secret still stands.
+    save_to_secrets: bool = False
+    account_id: str | None = None
 
 
 class BrowserAgentResumeRequest(BaseModel):
@@ -2025,7 +2032,17 @@ async def set_browser_agent_secret(run_id: int,
     """Hold a secret for this run only, in memory. The value is never
     stored in the database or the audit log. Used when the user types a
     password at approval time: send it here, then approve the card,
-    then resume the run."""
+    then resume the run.
+
+    T11 Secrets (card-save hook): when the request also carries
+    save_to_secrets + an account_id, the same value is ALSO saved
+    into Secrets (vault.save_card_credential), keyed by the host of
+    the page the run last opened + that account id — so the next
+    login to the same account reads it from Secrets instead of
+    asking again. The run-only secret is set FIRST, so a vault
+    refusal never breaks the run; the response reports
+    saved_to_secrets, and the vault audit event carries platform +
+    id only, never the value."""
     from ..browser_use_driver import is_secret_placeholder
 
     db = _db(request)
@@ -2053,7 +2070,43 @@ async def set_browser_agent_secret(run_id: int,
                     action="secret", target=f"run {run_id}",
                     detail=f"secret '{name}' given for this run only",
                     status="ok")
-    return {"ok": True, "run_id": run_id, "name": name}
+    saved_to_secrets = False
+    if body.save_to_secrets and (body.account_id or "").strip():
+        site = _browser_run_site(row)
+        if site is not None:
+            saved = vault.save_card_credential(
+                db, _settings(request).data_dir, site,
+                body.account_id.strip(), body.value)
+            if saved.get("ok"):
+                saved_to_secrets = True
+                account = saved["account"]
+                audit.log_event(
+                    db, actor="user", kind="vault", action="card-save",
+                    target=f"{account['site']} {account['account_id']}",
+                    detail="", status="ok")
+    return {"ok": True, "run_id": run_id, "name": name,
+            "saved_to_secrets": saved_to_secrets}
+
+
+def _browser_run_site(run: dict) -> str | None:
+    """The host of the page a browser-agent run last opened — the
+    platform a card-saved credential is keyed by (T11). The run's
+    steps are sanitised (a credential fill keeps the selector only),
+    so no secret can leak through here. None when the run never
+    opened a page."""
+    for step in reversed(run.get("steps") or []):
+        if (step or {}).get("tool") != "browser_open":
+            continue
+        url = ((step.get("args") or {}).get("url") or "").strip()
+        if not url:
+            continue
+        try:
+            host = urlparse(url).hostname or ""
+        except ValueError:
+            return None
+        host = host.lower().removeprefix("www.")
+        return host or None
+    return None
 
 
 @browser_agent_router.post("/api/browser-agent/runs/{run_id}/resume",
@@ -3007,7 +3060,9 @@ def list_vault(request: Request):
     locked = _vault_locked_response(request)
     if locked is not None:
         return locked
-    return {"logins": vault.list_logins(_db(request))}
+    db = _db(request)
+    return {"logins": vault.list_logins(db),
+            "accounts": vault.list_accounts(db)}
 
 
 @vault_router.post("/api/vault")
@@ -3024,6 +3079,68 @@ def create_vault_login(body: VaultCreate, request: Request):
     login = result["login"]
     audit.log_event(db, actor="user", kind="vault", action="create",
                     target=login["site"], detail="", status="ok")
+    return result
+
+
+class VaultEdit(BaseModel):
+    site: str | None = None
+    username: str | None = None
+    password: str | None = None
+
+
+@vault_router.put("/api/vault/{login_id}")
+def edit_vault_login(login_id: int, body: VaultEdit, request: Request):
+    """T11 Secrets: edit one stored login. The audit event carries
+    platform + id only (site + username), never the value or its
+    length — the response carries the masked login only."""
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    target = vault.get_login(db, login_id)
+    if target is None:
+        return JSONResponse(
+            {"ok": False, "error": f"login {login_id} not found"},
+            status_code=404)
+    result = vault.edit_login(
+        db, _settings(request).data_dir, login_id,
+        site=body.site, username=body.username, password=body.password)
+    if not result.get("ok"):
+        return result
+    login = result["login"]
+    audit.log_event(db, actor="user", kind="vault", action="edit",
+                    target=f"{login['site']} {login['username']}",
+                    detail="", status="ok")
+    return result
+
+
+class VaultCardCredential(BaseModel):
+    platform: str
+    account_id: str
+    credential: str
+
+
+@vault_router.post("/api/vault/card-credential")
+def save_vault_card_credential(body: VaultCardCredential,
+                               request: Request):
+    """T11 Secrets: the API surface a chat card saves a collected
+    credential through. The credential value is allowed to appear
+    only in the request body and as the argument to the vault write
+    call — the response carries the masked account only, and the
+    audit event carries platform + id only (detail empty)."""
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    result = vault.save_card_credential(
+        db, _settings(request).data_dir, body.platform,
+        body.account_id, body.credential)
+    if not result.get("ok"):
+        return result
+    account = result["account"]
+    audit.log_event(db, actor="user", kind="vault", action="card-save",
+                    target=f"{account['site']} {account['account_id']}",
+                    detail="", status="ok")
     return result
 
 

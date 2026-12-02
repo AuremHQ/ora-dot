@@ -898,16 +898,28 @@ export default function App() {
   // House rule 2: save a credential for a browser-agent run, from
   // the card in chat. The secret goes to the existing run-only
   // endpoint (memory only, never stored, never logged) — the same
-  // endpoint the Browser Agent pane's secret box uses.
+  // endpoint the Browser Agent pane's secret box uses. T11: when
+  // the card also ticks "Save in Secrets" (with an account id), the
+  // same call saves the credential into Secrets too.
   async function handleSaveSecret(
     runId: number,
     name: string,
     value: string,
+    saveToSecrets?: boolean,
+    accountId?: string,
   ): Promise<string> {
     try {
-      const r = await api.browserAgent.secret(runId, name, value);
-      if (r.ok) return `Secret '${name}' given — for this run only.`;
-      return r.error || "Could not give the secret.";
+      const r = await api.browserAgent.secret(
+        runId,
+        name,
+        value,
+        saveToSecrets,
+        accountId,
+      );
+      if (!r.ok) return r.error || "Could not give the secret.";
+      if (r.saved_to_secrets)
+        return `Secret '${name}' given — and saved in Secrets.`;
+      return `Secret '${name}' given — for this run only.`;
     } catch (e) {
       return e instanceof Error ? e.message : "Could not give the secret.";
     }

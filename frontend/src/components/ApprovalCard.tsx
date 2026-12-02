@@ -171,13 +171,18 @@ export default function ApprovalCard({
   // House rule 2 (cards in chat): when the card belongs to a
   // browser-agent run, a password box is offered ON this card, in
   // the chat window itself. The value goes to the existing run-only
-  // secret endpoint (memory only, never stored, never logged).
-  // Both props are optional: panes without a run show no box.
+  // secret endpoint (memory only, never stored, never logged) — and,
+  // when the user ticks "Save in Secrets" and gives the account id
+  // (T11), the same value is ALSO saved into Secrets, so the next
+  // login to that account reads it from there instead of asking
+  // again. Both props are optional: panes without a run show no box.
   browserAgentRunId?: number | null;
   onSaveSecret?: (
     runId: number,
     name: string,
     value: string,
+    saveToSecrets?: boolean,
+    accountId?: string,
   ) => Promise<string>;
 }) {
   // P0: credential authorisation lives on the card, not in the
@@ -273,6 +278,11 @@ export default function ApprovalCard({
 
   const [secretValue, setSecretValue] = useState("");
   const [secretNote, setSecretNote] = useState("");
+  // T11: save this credential into Secrets as well (ticked by
+  // default — a card credential is saved automatically), under the
+  // account id the user gives here.
+  const [saveSecret, setSaveSecret] = useState(true);
+  const [secretAccountId, setSecretAccountId] = useState("");
   const isCredentialStep =
     approval.tool === "browser_fill" &&
     typeof approval.args?.allow_credentials === "boolean" &&
@@ -496,8 +506,9 @@ export default function ApprovalCard({
         <div style={{ marginTop: 8 }}>
           <p className="note">
             This step fills a password. Type it here — it is kept in
-            memory for this run only, never stored, never logged. Send
-            it, then approve the card above.
+            memory for this run. Tick &ldquo;Save in Secrets&rdquo; to
+            also keep it in Secrets for next time, under the account
+            id below.
           </p>
           <div className="actions" style={{ gap: 8 }}>
             <input
@@ -510,20 +521,42 @@ export default function ApprovalCard({
             <button
               type="button"
               className="btn"
-              disabled={!secretValue}
+              disabled={
+                !secretValue || (saveSecret && !secretAccountId.trim())
+              }
               onClick={async () => {
                 const note = await onSaveSecret!(
                   browserAgentRunId!,
                   "password",
                   secretValue,
+                  saveSecret,
+                  secretAccountId.trim() || undefined,
                 );
                 setSecretNote(note);
                 setSecretValue("");
               }}
             >
-              Save for this run only
+              Save for this run
             </button>
           </div>
+          <label className="cred-check">
+            <input
+              type="checkbox"
+              checked={saveSecret}
+              onChange={(e) => setSaveSecret(e.target.checked)}
+            />
+            Save in Secrets
+          </label>
+          {saveSecret && (
+            <div className="actions" style={{ gap: 8 }}>
+              <input
+                value={secretAccountId}
+                onChange={(e) => setSecretAccountId(e.target.value)}
+                placeholder="Account id for Secrets — e.g. your login name on this site"
+                aria-label="Account id for Secrets"
+              />
+            </div>
+          )}
           {secretNote && <p className="note">{secretNote}</p>}
         </div>
       )}
