@@ -219,3 +219,291 @@ def test_api_audit_never_holds_the_password(tmp_path):
     for e in vault_events:
         assert PASSWORD not in json.dumps(e)
         assert e["target"] == SITE
+
+
+# --- T11: Secrets (sidebar Secrets + accounts + edit + card-save) --------
+# Stub-only credential values. Never real ones.
+TOKEN_OLD = "stub-token-OLD-7f3a21"
+TOKEN_NEW = "stub-token-NEW-9b21c4"
+NEW_PASSWORD = "demo-password-PLACEHOLDER-2"
+CARD_SECRET = "stub-card-secret-4d8e19"
+
+
+def test_do_first_cross_form_readd_rotates(tmp_path):
+    """DO-FIRST (T9-wire fix re-review): add @testhandle, re-add as
+    testhandle — ONE vault row must remain and the NEW token must win
+    for BOTH forms. Before the fix the registry form (@testhandle)
+    still returned the OLD token."""
+    from ora_dot import social_accounts
+
+    db, data_dir = _setup(tmp_path)
+    assert social_accounts.add_account(
+        db, data_dir, "instagram", "@testhandle", TOKEN_OLD)["ok"] is True
+    assert social_accounts.add_account(
+        db, data_dir, "instagram", "testhandle", TOKEN_NEW)["ok"] is True
+    assert len(vault.list_logins(db)) == 1
+    assert vault.get_social_token(
+        db, data_dir, "instagram", "@testhandle") == TOKEN_NEW
+    assert vault.get_social_token(
+        db, data_dir, "instagram", "testhandle") == TOKEN_NEW
+
+
+def test_same_form_readd_still_rotates(tmp_path):
+    """Same-form re-adds are unaffected by the do-first fix."""
+    from ora_dot import social_accounts
+
+    db, data_dir = _setup(tmp_path)
+    assert social_accounts.add_account(
+        db, data_dir, "instagram", "testhandle", TOKEN_OLD)["ok"] is True
+    assert social_accounts.add_account(
+        db, data_dir, "instagram", "testhandle", TOKEN_NEW)["ok"] is True
+    assert len(vault.list_logins(db)) == 1
+    assert vault.get_social_token(
+        db, data_dir, "instagram", "testhandle") == TOKEN_NEW
+
+
+def test_get_and_delete_social_token_match_cross_form(tmp_path):
+    db, data_dir = _setup(tmp_path)
+    vault.create_login(db, data_dir, "instagram.com", "@testhandle",
+                       TOKEN_OLD)
+    assert vault.get_social_token(
+        db, data_dir, "instagram", "testhandle") == TOKEN_OLD
+    assert vault.get_social_token(
+        db, data_dir, "instagram", "@testhandle") == TOKEN_OLD
+    assert vault.delete_social_token(
+        db, "instagram", "testhandle") == 1
+    assert vault.list_logins(db) == []
+
+
+def test_edit_login_updates_password_old_unusable(tmp_path):
+    db, data_dir = _setup(tmp_path)
+    login_id = vault.create_login(
+        db, data_dir, "github.com", USER, PASSWORD)["login"]["id"]
+    r = vault.edit_login(db, data_dir, login_id, password=NEW_PASSWORD)
+    assert r["ok"] is True
+    assert r["login"]["password_masked"] == vault.MASKED
+    assert PASSWORD not in json.dumps(r)
+    assert NEW_PASSWORD not in json.dumps(r)
+    # The OLD value no longer works; the NEW value does.
+    assert vault.get_github_token(db, data_dir) == NEW_PASSWORD
+    row = db.query_one(
+        "SELECT password_enc FROM vault_logins WHERE id = ?",
+        (login_id,))
+    assert vault._decrypt(data_dir, row["password_enc"]) == NEW_PASSWORD
+    # Username edit works too, and does not disturb the secret.
+    r = vault.edit_login(db, data_dir, login_id,
+                         username="other.demo@example.com")
+    assert r["ok"] is True
+    assert r["login"]["username"] == "other.demo@example.com"
+    assert vault.get_github_token(db, data_dir) == NEW_PASSWORD
+    # Validation: missing id, empty password, nothing to change —
+    # all refused, and the stored secret is untouched.
+    assert vault.edit_login(
+        db, data_dir, 999, password=NEW_PASSWORD)["ok"] is False
+    assert vault.edit_login(
+        db, data_dir, login_id, password="")["ok"] is False
+    assert vault.edit_login(db, data_dir, login_id)["ok"] is False
+    assert vault.get_github_token(db, data_dir) == NEW_PASSWORD
+
+
+def test_list_accounts_maps_platform_id_masked(tmp_path):
+    db, data_dir = _setup(tmp_path)
+    vault.create_login(db, data_dir, "github.com", "octo.demo", PASSWORD)
+    vault.create_login(db, data_dir, "instagram.com", "@testhandle",
+                       TOKEN_OLD)
+    accounts = vault.list_accounts(db)
+    assert [(a["platform"], a["account_id"],
+             a["password_masked"]) for a in accounts] == [
+        ("instagram", "@testhandle", vault.MASKED),
+        ("github", "octo.demo", vault.MASKED),
+    ]
+    blob = json.dumps(accounts)
+    assert PASSWORD not in blob
+    assert TOKEN_OLD not in blob
+    assert "password_enc" not in blob
+
+
+def test_save_card_credential_rotates_and_stays_masked(tmp_path):
+    db, data_dir = _setup(tmp_path)
+    r = vault.save_card_credential(db, data_dir, "instagram",
+                                   "@testhandle", TOKEN_OLD)
+    assert r["ok"] is True
+    assert r["account"]["platform"] == "instagram"
+    assert r["account"]["account_id"] == "@testhandle"
+    assert r["account"]["password_masked"] == vault.MASKED
+    assert TOKEN_OLD not in json.dumps(r)
+    # Re-saving the same account in the other @ form rotates it.
+    r = vault.save_card_credential(db, data_dir, "instagram",
+                                   "testhandle", TOKEN_NEW)
+    assert r["ok"] is True
+    assert len(vault.list_logins(db)) == 1
+    assert vault.get_social_token(
+        db, data_dir, "instagram", "@testhandle") == TOKEN_NEW
+    # Bad input stores nothing anywhere.
+    assert vault.save_card_credential(
+        db, data_dir, "", "x", TOKEN_NEW)["ok"] is False
+    assert vault.save_card_credential(
+        db, data_dir, "instagram", "", TOKEN_NEW)["ok"] is False
+    assert vault.save_card_credential(
+        db, data_dir, "instagram", "x", "")["ok"] is False
+    assert len(vault.list_logins(db)) == 1
+
+
+def test_api_vault_accounts_listed(tmp_path):
+    client, auth = _authed(tmp_path)
+    client.post("/api/vault", json={
+        "site": "github.com", "username": "octo.demo",
+        "password": PASSWORD}, headers=auth)
+    r = client.get("/api/vault", headers=auth)
+    assert r.status_code == 200
+    assert r.json()["accounts"] == [{
+        "id": r.json()["logins"][0]["id"],
+        "platform": "github",
+        "account_id": "octo.demo",
+        "site": "github.com",
+        "password_masked": vault.MASKED,
+        "created_at": r.json()["logins"][0]["created_at"],
+    }]
+    assert PASSWORD not in r.text
+
+
+def test_api_vault_edit_flow_masked_and_audited(tmp_path):
+    client, auth = _authed(tmp_path)
+    login_id = client.post("/api/vault", json={
+        "site": "github.com", "username": USER,
+        "password": PASSWORD}, headers=auth).json()["login"]["id"]
+    r = client.request("PUT", f"/api/vault/{login_id}",
+                       json={"password": NEW_PASSWORD}, headers=auth)
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert r.json()["login"]["password_masked"] == vault.MASKED
+    assert PASSWORD not in r.text
+    assert NEW_PASSWORD not in r.text
+    # The stored secret really changed: the API never shows it, so
+    # prove it through the vault read path (GitHub token = new).
+    assert vault.get_github_token(
+        client.app.state.db,
+        client.app.state.settings.data_dir) == NEW_PASSWORD
+    # Audit: create then edit, platform + id only — never the value,
+    # never its length.
+    db = client.app.state.db
+    events = [e for e in audit.list_events(db, limit=100)
+              if e["kind"] == "vault"][::-1]
+    assert [e["action"] for e in events] == ["create", "edit"]
+    for e in events:
+        assert PASSWORD not in json.dumps(e)
+        assert NEW_PASSWORD not in json.dumps(e)
+        assert e["detail"] == ""
+        assert str(len(NEW_PASSWORD)) not in e["detail"]
+    assert events[1]["target"] == f"github.com {USER}"
+    # Edit of a missing login: 404, not a silent success.
+    r = client.request("PUT", "/api/vault/999",
+                       json={"password": NEW_PASSWORD}, headers=auth)
+    assert r.status_code == 404
+    # Edit with no new value: refused, secret untouched.
+    r = client.request("PUT", f"/api/vault/{login_id}",
+                       json={}, headers=auth)
+    assert r.json()["ok"] is False
+    assert vault.get_github_token(
+        db, client.app.state.settings.data_dir) == NEW_PASSWORD
+
+
+def test_api_vault_edit_and_card_save_require_token(tmp_path):
+    client, _ = _authed(tmp_path)
+    client.cookies.clear()
+    assert client.request(
+        "PUT", "/api/vault/1", json={"password": NEW_PASSWORD},
+        headers={**LOCAL, "origin": "http://127.0.0.1:8898"}
+    ).status_code == 401
+    assert client.post(
+        "/api/vault/card-credential",
+        json={"platform": "instagram", "account_id": "testhandle",
+              "credential": TOKEN_NEW},
+        headers={**LOCAL, "origin": "http://127.0.0.1:8898"}
+    ).status_code == 401
+
+
+def test_api_card_credential_flow(tmp_path):
+    client, auth = _authed(tmp_path)
+    r = client.post("/api/vault/card-credential", json={
+        "platform": "instagram", "account_id": "@testhandle",
+        "credential": TOKEN_NEW}, headers=auth)
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    account = r.json()["account"]
+    assert account["platform"] == "instagram"
+    assert account["account_id"] == "@testhandle"
+    assert account["password_masked"] == vault.MASKED
+    assert TOKEN_NEW not in r.text
+    # The credential really landed in the vault, readable by the
+    # social read path — and the audit event carries platform + id
+    # only, never the value.
+    db = client.app.state.db
+    assert vault.get_social_token(
+        db, client.app.state.settings.data_dir,
+        "instagram", "testhandle") == TOKEN_NEW
+    events = [e for e in audit.list_events(db, limit=100)
+              if e["kind"] == "vault" and e["action"] == "card-save"]
+    assert len(events) == 1
+    assert events[0]["target"] == "instagram.com @testhandle"
+    assert events[0]["detail"] == ""
+    assert TOKEN_NEW not in json.dumps(events)
+
+
+def _insert_awaiting_run(db, url):
+    """A browser-agent run awaiting approval, whose last opened page
+    is ``url`` — the card-save hook reads the platform from it."""
+    steps = json.dumps([{
+        "tool": "browser_open", "args": {"url": url},
+        "what": f"Opened {url}"}])
+    cur = db.execute(
+        "INSERT INTO browser_agent_runs (task, status, driver, "
+        "steps_json, summary_json, created_at) VALUES (?, "
+        "'awaiting_approval', 'playwright', ?, '{}', ?)",
+        ("log in and list invoices", steps, audit.now_iso()))
+    return cur.lastrowid
+
+
+def test_api_browser_agent_secret_saves_to_secrets(tmp_path):
+    from ora_dot import browser_agent
+
+    client, auth = _authed(tmp_path)
+    db = client.app.state.db
+    run_id = _insert_awaiting_run(db, "https://github.com/login")
+    r = client.post(f"/api/browser-agent/runs/{run_id}/secret", json={
+        "name": "password", "value": CARD_SECRET,
+        "save_to_secrets": True, "account_id": "octo.demo"},
+        headers=auth)
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert CARD_SECRET not in r.text
+    # Run-only secret still set (the run can proceed), AND the
+    # credential also landed in Secrets under github.com.
+    assert browser_agent.run_secrets(run_id) == {"password": CARD_SECRET}
+    assert vault.get_github_token(
+        db, client.app.state.settings.data_dir) == CARD_SECRET
+    assert r.json().get("saved_to_secrets") is True
+    events = [e for e in audit.list_events(db, limit=100)
+              if e["kind"] == "vault" and e["action"] == "card-save"]
+    assert len(events) == 1
+    assert events[0]["target"] == "github.com octo.demo"
+    assert CARD_SECRET not in json.dumps(
+        audit.list_events(db, limit=100))
+
+
+def test_api_browser_agent_secret_run_only_by_default(tmp_path):
+    from ora_dot import browser_agent
+
+    client, auth = _authed(tmp_path)
+    db = client.app.state.db
+    run_id = _insert_awaiting_run(db, "https://github.com/login")
+    r = client.post(f"/api/browser-agent/runs/{run_id}/secret", json={
+        "name": "password", "value": CARD_SECRET}, headers=auth)
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    # Run-only: the secret works for the run, nothing lands in the
+    # vault, no card-save audit event.
+    assert browser_agent.run_secrets(run_id) == {"password": CARD_SECRET}
+    assert vault.list_logins(db) == []
+    assert [e for e in audit.list_events(db, limit=100)
+            if e["kind"] == "vault"] == []

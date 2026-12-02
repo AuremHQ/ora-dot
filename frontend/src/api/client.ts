@@ -461,6 +461,18 @@ export interface VaultLogin {
   created_at: string;
 }
 
+// T11 Secrets: one vault login read as an account — which platform,
+// which id, password masked only. Same rows as VaultLogin, reshaped
+// by the server so the pane never derives anything from a secret.
+export interface VaultAccount {
+  id: number;
+  platform: string;
+  account_id: string;
+  site: string;
+  password_masked: string;
+  created_at: string;
+}
+
 // Lane G — MCP servers, connectors (Gmail first), local API. Tokens
 // never appear in any of these shapes: the server returns account +
 // status only, and OAuth tokens stay encrypted on disk.
@@ -1644,12 +1656,23 @@ export const api = {
       req<{ runs: BrowserAgentRun[] }>("/api/browser-agent/runs"),
     get: (id: number) =>
       req<BrowserAgentRun>(`/api/browser-agent/runs/${id}`),
-    secret: (id: number, name: string, value: string) =>
-      req<{ ok: boolean; error?: string }>(
+    secret: (
+      id: number,
+      name: string,
+      value: string,
+      saveToSecrets?: boolean,
+      accountId?: string,
+    ) =>
+      req<{ ok: boolean; error?: string; saved_to_secrets?: boolean }>(
         `/api/browser-agent/runs/${id}/secret`,
         {
           method: "POST",
-          body: JSON.stringify({ name, value }),
+          body: JSON.stringify({
+            name,
+            value,
+            save_to_secrets: saveToSecrets ?? false,
+            account_id: accountId ?? null,
+          }),
         },
       ),
     resume: (id: number) =>
@@ -2084,15 +2107,43 @@ export const api = {
         return r.json() as Promise<VoiceTranscribe>;
       }),
   },
-  // Password Vault: saved logins, local only, masked only. Delete is
-  // a live delete (v2 rule 4), so it carries both confirmations.
+  // Password Vault, shown as Secrets (T11): saved logins, local
+  // only, masked only. Delete is a live delete (v2 rule 4), so it
+  // carries both confirmations. Edit rewrites one login (PUT);
+  // cardCredential saves a credential a chat card collected.
   vault: {
-    list: () => req<{ logins: VaultLogin[] }>("/api/vault"),
+    list: () =>
+      req<{ logins: VaultLogin[]; accounts: VaultAccount[] }>(
+        "/api/vault",
+      ),
     create: (site: string, username: string, password: string) =>
       req<{ ok: boolean; login?: VaultLogin; error?: string }>("/api/vault", {
         method: "POST",
         body: JSON.stringify({ site, username, password }),
       }),
+    edit: (
+      id: number,
+      patch: { site?: string; username?: string; password?: string },
+    ) =>
+      req<{ ok: boolean; login?: VaultLogin; error?: string }>(
+        `/api/vault/${id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(patch),
+        },
+      ),
+    cardCredential: (
+      platform: string,
+      account_id: string,
+      credential: string,
+    ) =>
+      req<{ ok: boolean; account?: VaultAccount; error?: string }>(
+        "/api/vault/card-credential",
+        {
+          method: "POST",
+          body: JSON.stringify({ platform, account_id, credential }),
+        },
+      ),
     remove: (id: number, confirm: boolean, confirm_again: boolean) =>
       req<{ ok: boolean; error?: string }>(`/api/vault/${id}`, {
         method: "DELETE",

@@ -425,3 +425,52 @@ def test_file_tools_reach_outside_workspace_but_never_secret_files(tmp_path):
         assert r["ok"] is True and "ok" in r["content"]
     finally:
         shutil.rmtree(outside_dir, ignore_errors=True)
+
+
+# --- T11: Secrets — no secret value ever leaves the server unmasked -------
+
+def test_secrets_edit_and_card_save_never_leak_a_value(tmp_path):
+    """Edit + card-save + browser-agent card-save: every response and
+    every audit event carries platform + id only — never the value,
+    never its length."""
+    from ora_dot import vault
+
+    client, auth = _authed_headers(tmp_path)
+    db = client.app.state.db
+    canary = "CANARY-T11-5e91c2"
+    login_id = client.post("/api/vault", json={
+        "site": "github.com", "username": "octo.demo",
+        "password": "stub-before-1a2b3c"}, headers=auth).json()["login"]["id"]
+    r = client.request("PUT", f"/api/vault/{login_id}",
+                       json={"password": canary}, headers=auth)
+    assert r.status_code == 200
+    assert canary not in r.text
+    r = client.post("/api/vault/card-credential", json={
+        "platform": "instagram", "account_id": "@testhandle",
+        "credential": canary}, headers=auth)
+    assert r.status_code == 200
+    assert canary not in r.text
+    # The values really landed (read back through the vault only).
+    assert vault.get_github_token(
+        db, client.app.state.settings.data_dir) == canary
+    assert vault.get_social_token(
+        db, client.app.state.settings.data_dir,
+        "instagram", "testhandle") == canary
+    blob = json.dumps(audit.list_events(db, limit=100))
+    assert canary not in blob
+    # No vault audit detail carries a secret length either.
+    for e in audit.list_events(db, limit=100):
+        if e["kind"] == "vault":
+            assert e["detail"] == ""
+    # The new routes are token-gated like every other /api/ route.
+    client.cookies.clear()
+    assert client.request(
+        "PUT", f"/api/vault/{login_id}", json={"password": canary},
+        headers={**LOCAL, "origin": "http://127.0.0.1:8898"}
+    ).status_code == 401
+    assert client.post(
+        "/api/vault/card-credential",
+        json={"platform": "instagram", "account_id": "x",
+              "credential": canary},
+        headers={**LOCAL, "origin": "http://127.0.0.1:8898"}
+    ).status_code == 401

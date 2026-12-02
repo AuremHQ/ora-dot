@@ -2,17 +2,25 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type HelloStatus,
-  type VaultLogin,
+  type VaultAccount,
   type VaultNote,
   type VaultTotp,
 } from "../api/client";
 import EmptyState from "./EmptyState";
 
-/** Password Vault — LIVE. Saved logins, stored encrypted on this PC
+/** Secrets (T11) — the sidebar Secrets section, the front-end over
+ * the vault on this PC. Saved logins, stored encrypted on this PC
  * only; entries stay on this PC — nothing leaves it. Passwords are
  * shown MASKED only ("••••••••"): Dot never shows a password, not
- * even here, and never offers to reveal or copy one in v1. Delete is
- * a live delete, so it asks twice (v2 rule 4): "Delete this login?"
+ * even here, and never offers to show or copy one in v1.
+ *
+ * Accounts table: every saved login is one row — which platform,
+ * which id, password masked. The GitHub token (T5-write) and the
+ * social account tokens (T9-wire) live here as rows too, and Dot
+ * always reads them from here — this is the single source of
+ * truth for credentials. Edit rewrites a row (new password, id, or
+ * site); the old value stops working at once. Delete is a live
+ * delete, so it asks twice (v2 rule 4): "Delete this login?"
  * then "Pakka delete kar dun?" — only the second yes deletes.
  *
  * Lane F: two more vault kinds on the same key and the same rules —
@@ -23,13 +31,19 @@ import EmptyState from "./EmptyState";
  * Hello), the whole vault locks until the fingerprint / PIN prompt
  * passes — locked, it shows nothing at all. */
 export default function VaultPane() {
-  const [logins, setLogins] = useState<VaultLogin[]>([]);
+  const [accounts, setAccounts] = useState<VaultAccount[]>([]);
   const [site, setSite] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  // Edit (T11): one row at a time — new password, id, or site.
+  // An empty new-password field keeps the stored password.
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editSite, setEditSite] = useState("");
+  const [editUsername, setEditUsername] = useState("");
+  const [editPassword, setEditPassword] = useState("");
   // Empty-state kinds (spec 9b): never "No logins" while loading,
   // and a failed load gets the error kind with Retry.
   const [loaded, setLoaded] = useState(false);
@@ -78,8 +92,8 @@ export default function VaultPane() {
     api.vault
       .list()
       .then((d) => {
-        setLogins(d.logins);
-        if (d.logins.length > 0) setHadItems(true);
+        setAccounts(d.accounts ?? []);
+        if ((d.accounts ?? []).length > 0) setHadItems(true);
         setLoadError("");
         loadedRef.current = true;
         setLoaded(true);
@@ -160,7 +174,7 @@ export default function VaultPane() {
       setShownCode(null);
       setOpenNote(null);
       refreshHello();
-      setLogins([]);
+      setAccounts([]);
       setTotps([]);
       setNotes([]);
     } catch (e) {
@@ -179,6 +193,36 @@ export default function VaultPane() {
         setSite("");
         setUsername("");
         setPassword("");
+        refresh();
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveEdit(id: number) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const patch: { site?: string; username?: string; password?: string } =
+        {};
+      if (editSite.trim()) patch.site = editSite.trim();
+      if (editUsername.trim()) patch.username = editUsername.trim();
+      if (editPassword) patch.password = editPassword;
+      if (Object.keys(patch).length === 0) {
+        setError("Change something first — site, id, or new password.");
+        return;
+      }
+      const r = await api.vault.edit(id, patch);
+      if (!r.ok) setError(r.error || "Could not save the change.");
+      else {
+        setEditingId(null);
+        setEditSite("");
+        setEditUsername("");
+        setEditPassword("");
         refresh();
       }
     } catch (e) {
@@ -303,9 +347,9 @@ export default function VaultPane() {
   if (hello?.vault_locked) {
     return (
       <div className="section-inner">
-        <h2>Vault</h2>
+        <h2>Secrets</h2>
         <p className="hint">
-          Your logins, saved encrypted on this PC — nothing leaves it.
+          Your accounts and logins, saved encrypted on this PC — nothing leaves it.
         </p>
         {error && <p className="error">{error}</p>}
         <div className="card">
@@ -332,11 +376,11 @@ export default function VaultPane() {
 
   return (
     <div className="section-inner">
-      <h2>Vault</h2>
+      <h2>Secrets</h2>
       <p className="hint">
-        Your logins, saved encrypted on this PC — nothing leaves it.
-        Passwords stay masked, always: Dot never shows a password, not
-        even here.
+        Your accounts and logins, saved encrypted on this PC — nothing
+        leaves it. Passwords stay masked, always: Dot never shows a
+        password, not even here.
       </p>
       {hello?.hello_vault && (
         <div className="row">
@@ -375,7 +419,7 @@ export default function VaultPane() {
       )}
       {!loadError &&
         loaded &&
-        logins.length === 0 &&
+        accounts.length === 0 &&
         (hadItems ? (
           <EmptyState
             kind="cleared"
@@ -397,21 +441,67 @@ export default function VaultPane() {
             }}
           />
         ))}
-      {logins.map((l) => (
-        <div key={l.id} className="card">
+      <h3 style={{ marginTop: 24, marginBottom: 8, fontSize: 15 }}>
+        Accounts
+      </h3>
+      <p className="hint">
+        One row per account — which platform, which id, password
+        masked. Dot always reads credentials from here: this is the
+        single place a login lives. A credential a chat card collects
+        lands here too, so the next login reads it from here instead
+        of asking again.
+      </p>
+      {accounts.map((a) => (
+        <div key={a.id} className="card">
           <div className="vault-row">
             <div className="vault-meta">
-              <b>{l.site}</b>
-              <small>{l.username}</small>
-              <small className="masked">{l.password_masked}</small>
+              <b>{a.platform}</b>
+              <small>{a.account_id}</small>
+              <small className="masked">{a.password_masked}</small>
             </div>
           </div>
-          {confirmingId === l.id ? (
+          {editingId === a.id ? (
+            <div className="form">
+              <input
+                value={editSite}
+                onChange={(e) => setEditSite(e.target.value)}
+                placeholder="Site — e.g. github.com"
+              />
+              <input
+                value={editUsername}
+                onChange={(e) => setEditUsername(e.target.value)}
+                placeholder="Id"
+              />
+              <input
+                type="password"
+                value={editPassword}
+                onChange={(e) => setEditPassword(e.target.value)}
+                placeholder="New password (empty keeps the old one)"
+                autoComplete="new-password"
+              />
+              <div className="row">
+                <button onClick={() => saveEdit(a.id)} disabled={busy}>
+                  Save
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    setEditingId(null);
+                    setEditSite("");
+                    setEditUsername("");
+                    setEditPassword("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : confirmingId === a.id ? (
             <div className="row">
               <span>
                 <b>Delete this login?</b> Pakka delete kar dun?
               </span>
-              <button className="danger" onClick={() => remove(l.id)}>
+              <button className="danger" onClick={() => remove(a.id)}>
                 Yes, delete
               </button>
               <button className="ghost" onClick={() => setConfirmingId(null)}>
@@ -420,7 +510,18 @@ export default function VaultPane() {
             </div>
           ) : (
             <div className="row">
-              <button className="danger" onClick={() => setConfirmingId(l.id)}>
+              <button
+                onClick={() => {
+                  setConfirmingId(null);
+                  setEditingId(a.id);
+                  setEditSite(a.site);
+                  setEditUsername(a.account_id);
+                  setEditPassword("");
+                }}
+              >
+                Edit
+              </button>
+              <button className="danger" onClick={() => setConfirmingId(a.id)}>
                 Delete
               </button>
             </div>

@@ -28,7 +28,7 @@ SECTIONS = [
     ("Scheduled Tasks", "LIVE"),
     ("Documents & Links", "LIVE"),
     ("Drop Inbox", "LIVE"),
-    ("Vault", "LIVE"),
+    ("Secrets", "LIVE"),
     ("Memory", "LIVE"),
     ("Notes", "LIVE"),
     ("Devices", "LIVE"),
@@ -130,6 +130,16 @@ def test_vault_pane_is_live_and_masked_only():
     assert "vault:" in client
     assert "/api/vault" in client
     assert "confirm_again" in client
+    # T11 Secrets: the pane is headed "Secrets", lists the accounts
+    # table (platform / id / masked password) with an Edit action,
+    # and the client carries the edit + card-save calls.
+    assert "Secrets" in vault
+    assert "Accounts" in vault
+    assert "Edit" in vault
+    assert "edit:" in client
+    assert "/api/vault/card-credential" in client
+    card = read_src("components/ApprovalCard.tsx")
+    assert "Save in Secrets" in card
 
 def test_voice_is_honestly_live():
     """Voice went LIVE (Lane B, Nov 25): read-aloud + push-to-talk are
