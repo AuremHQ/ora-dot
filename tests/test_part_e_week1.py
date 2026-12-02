@@ -294,7 +294,15 @@ def test_stream_payload_uses_per_model_num_ctx(tmp_path):
 
 
 def test_agent_turn_uses_per_model_budget(tmp_path):
-    adapter = StreamAdapter()
+    # The fake must list the model it claims to run: in production
+    # the configured model is always in Ollama's installed list
+    # (select refuses anything else), and the per-run resolver falls
+    # back to qwen3:8b for a model that is not installed.
+    class OneSevenBAdapter(StreamAdapter):
+        def list_models(self) -> list[dict]:
+            return [{"name": "qwen3:8b"}, {"name": "qwen3:1.7b"}]
+
+    adapter = OneSevenBAdapter()
     client = _client(tmp_path, adapter)
     client.app.state.settings.model = "qwen3:1.7b"
     client.app.state.adapter.model = "qwen3:1.7b"

@@ -551,8 +551,48 @@ def cancel_note(partial: str) -> str:
     return text + "\n\n" + CANCELLED_MARKER
 
 
+# The fallback brain (Teji's order Dec 2 17:20 — D-01: all downloaded
+# chat-capable models are usable, default stays qwen3:8b). When the
+# configured model is no longer installed in Ollama, a turn runs on
+# qwen3:8b for THAT TURN ONLY — settings and adapter.model are never
+# silently rewritten (a silent model change is on the Do-NOT-build
+# list); the result records the fallback so the UI can say so.
+FALLBACK_MODEL = "qwen3:8b"
+
+
+def _resolve_chat_model(adapter, settings):
+    """The model this turn actually runs on.
+
+    Returns (effective, fallback, requested):
+    - effective: the model to call, or None when neither the
+      configured model nor the fallback is installed.
+    - fallback: {"requested": ..., "used": "qwen3:8b"} when the turn
+      fell back, else None.
+    - requested: the configured model name (for failure cards).
+    Resolution is best-effort: an adapter without list_models(), or
+    an Ollama that cannot be reached, means the configured model is
+    used as before and the call fails loudly downstream if it cannot
+    chat.
+    """
+    requested = getattr(adapter, "model", None) or settings.model
+    list_models = getattr(adapter, "list_models", None)
+    if not callable(list_models):
+        return requested, None, requested
+    try:
+        installed = {m.get("name", "") for m in list_models()
+                     if isinstance(m, dict)}
+    except Exception:  # noqa: BLE001 — Ollama down is a normal state
+        return requested, None, requested
+    if requested in installed:
+        return requested, None, requested
+    if FALLBACK_MODEL in installed:
+        return FALLBACK_MODEL, {"requested": requested,
+                                "used": FALLBACK_MODEL}, requested
+    return None, None, requested
+
+
 async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
-                        run: Run | None) -> dict:
+                        run: Run | None, model: str | None = None) -> dict:
     """One model call, cancellable when the adapter supports it.
 
     Adapters with an async achat() (the real OllamaAdapter) run on the
@@ -572,7 +612,8 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
         try:
             msg: dict = {"role": "assistant", "content": "",
                          "tool_calls": []}
-            stream = adapter.achat_stream(messages, tools=skill_tools)
+            stream = adapter.achat_stream(messages, tools=skill_tools,
+                                          model=model)
             async for chunk in stream:
                 msg = chunk
                 if run is not None and chunk.get("content"):
@@ -600,12 +641,14 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
             raise
     if hasattr(adapter, "achat"):
         try:
-            return await adapter.achat(messages, tools=skill_tools)
+            return await adapter.achat(messages, tools=skill_tools,
+                                       model=model)
         except asyncio.CancelledError:
             if run is not None:
                 run.note_upstream_closed()
             raise
-    return await asyncio.to_thread(adapter.chat, messages, tools=skill_tools)
+    return await asyncio.to_thread(adapter.chat, messages,
+                                   tools=skill_tools, model=model)
 
 
 async def run_chat_async(
@@ -842,8 +885,14 @@ async def run_chat_async(
     # not the one global constant. Part E G25: token counts use the
     # real Qwen tokenizer when it loaded, else the chars/4 estimate
     # — the usage report says which, so the meter never lies.
-    num_ctx = settings.num_ctx_for(settings.model)
-    counter = tokenizer.get_counter(settings.data_dir, settings.model)
+    # Model selection (D-01): the configured model may have been
+    # deleted from Ollama since it was picked. Resolve the model this
+    # turn actually runs on — once per turn, not per model call — and
+    # budget the prompt to THAT model's window.
+    chat_model, model_fallback, requested_model = _resolve_chat_model(
+        adapter, settings)
+    num_ctx = settings.num_ctx_for(chat_model)
+    counter = tokenizer.get_counter(settings.data_dir, chat_model)
     summary = context.get_summary(db, cid)
     messages, usage, dropped_history = context.build_prompt_messages(
         system_prompt, history, summary,
@@ -865,6 +914,45 @@ async def run_chat_async(
         gate = gates.Gate.chat(run_id=run.id if run is not None else None,
                                conversation_id=cid)
     pending_approvals: list[dict] = []
+    if chat_model is None:
+        # Neither the configured model nor the fallback is installed:
+        # a plain failure card naming both — never a crash, never a
+        # bare traceback, and no model call is attempted.
+        reply = (
+            f"Model '{requested_model}' is not installed in Ollama, and "
+            f"the fallback '{FALLBACK_MODEL}' is not installed either. "
+            "Nothing was sent to a model. Install one of them, or pick "
+            "an installed model in Settings.")
+        failure = {
+            "kind": "model_missing",
+            "title": f"Model '{requested_model}' is not installed",
+            "detail": f"Neither '{requested_model}' nor the fallback "
+                      f"'{FALLBACK_MODEL}' is installed in Ollama.",
+            "safe": "Nothing was sent to a model. Your message is "
+                    "saved in the chat.",
+        }
+        audit.log_event(db, actor=actor, kind="chat", action="reply",
+                        target=cid, detail=reply, status="failed",
+                        duration_ms=timer.ms())
+        save_message(db, cid, "assistant", reply)
+        return {"reply": reply, "conversation_id": cid, "actions": actions,
+                "skill": skill.name, "structured": None, "status": "failed",
+                "citations": [], "citations_invalid": [],
+                "missing_evidence": False,
+                "pending_approvals": pending_approvals,
+                "browser_agent_offer": None,
+                "browser_agent_run_id": handoff_run_id,
+                "browser_agent_task": handoff_task or None,
+                "claims_rewritten": 0,
+                "claims_reframed": 0,
+                "facts_mismatched": 0,
+                "repeated_previous": False,
+                "ttft_ms": run.ttft_ms if run is not None else None,
+                "total_ms": timer.ms(),
+                "context": run.context_usage if run is not None else None,
+                "streamed": False,
+                "model_fallback": None,
+                "failure": failure}
     # Part E G26: overflow guard, BEFORE the 4k wall — Ollama would
     # silently truncate a prompt past the model's loaded context.
     # (1) A single turn that cannot fit even on its own is rejected
@@ -879,14 +967,14 @@ async def run_chat_async(
                   + counter.count(summary) + counter.count(message))
     if min_tokens > max(0, num_ctx - reserve):
         reply = (
-            f"That message is too long for {settings.model} — about "
+            f"That message is too long for {chat_model} — about "
             f"{min_tokens} tokens, and the model fits "
             f"{num_ctx - reserve} for the prompt. Nothing was sent to "
             "the model. Send a shorter message, or switch to a model "
             "with more context.")
         failure = {
             "kind": "message_too_long",
-            "title": f"That message is too long for {settings.model}",
+            "title": f"That message is too long for {chat_model}",
             "detail": f"About {min_tokens} tokens — the model fits "
                       f"{num_ctx - reserve} for the prompt.",
             "safe": ("Nothing was sent to the model. Your message is "
@@ -919,6 +1007,7 @@ async def run_chat_async(
                 "total_ms": timer.ms(),
                 "context": run.context_usage if run is not None else None,
                 "streamed": False,
+                "model_fallback": model_fallback,
                 "failure": failure}
     if dropped_history and not summary.strip():
         new_summary = await context.summarise_dropped(adapter, dropped_history)
@@ -961,7 +1050,7 @@ async def run_chat_async(
     def _sim_model_digest() -> str:
         if "digest" not in _sim_digest_cache:
             _sim_digest_cache["digest"] = sim.model_digest_for(
-                settings.ollama_url, settings.model)
+                settings.ollama_url, chat_model)
         return _sim_digest_cache["digest"] or ""
 
     def _sim_audit(action, target, detail, status="ok"):
@@ -987,7 +1076,7 @@ async def run_chat_async(
     def _sim_begin(problem, change, rationale, predicted, proposal):
         entry = sim.begin_attempt(
             problem, change, rationale, predicted,
-            model=settings.model, model_digest=_sim_model_digest(),
+            model=chat_model, model_digest=_sim_model_digest(),
             bench="chat", proposal_id=proposal, path=sim_path)
         if entry is not None:
             sim_entry_ids.append(entry["id"])
@@ -997,7 +1086,7 @@ async def run_chat_async(
 
     def _sim_blocked(problem, proposal):
         group = sim.read_group(
-            problem, model=settings.model,
+            problem, model=chat_model,
             model_digest=_sim_model_digest(), path=sim_path)
         if proposal not in group["blocked_proposal_ids"]:
             return False
@@ -1055,7 +1144,8 @@ async def run_chat_async(
             _check_cancel(run)
             if run is not None:
                 run.set_stage("generating")
-            msg = await _call_adapter(adapter, messages, skill_tools, run)
+            msg = await _call_adapter(adapter, messages, skill_tools, run,
+                                      model=chat_model)
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
                 reply = msg.get("content", "") or ""
@@ -1179,6 +1269,7 @@ async def run_chat_async(
                 "total_ms": timer.ms(),
                 "context": run.context_usage if run is not None else None,
                 "streamed": bool(run is not None and run.partial_reply),
+                "model_fallback": model_fallback,
                 "failure": None}
     except OllamaError as e:
         reply = f"I could not reach the local model: {e}"
@@ -1203,6 +1294,7 @@ async def run_chat_async(
                 "total_ms": timer.ms(),
                 "context": run.context_usage if run is not None else None,
                 "streamed": bool(run is not None and run.partial_reply),
+                "model_fallback": model_fallback,
                 # Part E spec 8/20: the structured failure the UI
                 # renders as a card (Ollama-down gets Open Ollama /
                 # Retry / another model; never a bare code).
@@ -1301,7 +1393,7 @@ async def run_chat_async(
                                 "you could not find."},
                 ]
                 retry_msg = await _call_adapter(adapter, retry_messages, [],
-                                                run)
+                                                run, model=chat_model)
                 retry_reply = retry_msg.get("content", "") or ""
                 if retry_reply and not claim_guard.is_refusal(retry_reply):
                     reply, _retry_claims = claim_guard.verify_reply(
@@ -1386,7 +1478,8 @@ async def run_chat_async(
             retry_messages = messages + [
                 {"role": "user", "content": claim_guard.REPEAT_REPROMPT}]
             retry_msg = await _call_adapter(
-                adapter, retry_messages, skill_tools, run)
+                adapter, retry_messages, skill_tools, run,
+                model=chat_model)
             retry_calls = retry_msg.get("tool_calls") or []
             if retry_calls:
                 retry_messages.append(retry_msg)
@@ -1437,7 +1530,7 @@ async def run_chat_async(
                          "content": json.dumps(rresult, default=str)})
                 _check_cancel(run)
                 final_msg = await _call_adapter(
-                    adapter, retry_messages, [], run)
+                    adapter, retry_messages, [], run, model=chat_model)
                 retry_reply = final_msg.get("content", "") or ""
             else:
                 retry_reply = retry_msg.get("content", "") or ""
@@ -1473,6 +1566,7 @@ async def run_chat_async(
                     "total_ms": timer.ms(),
                     "context": run.context_usage if run is not None else None,
                     "streamed": bool(run is not None and run.partial_reply),
+                    "model_fallback": model_fallback,
                     "failure": None}
         except OllamaError:
             retry_reply = ""
@@ -1580,6 +1674,9 @@ async def run_chat_async(
             "total_ms": timer.ms(),
             "context": run.context_usage if run is not None else None,
             "streamed": bool(run is not None and run.partial_reply),
+            # Model selection (D-01): the model this turn actually ran
+            # on, when it was not the configured one — None otherwise.
+            "model_fallback": model_fallback,
             # Part E spec 8: no failure on a good turn.
             "failure": None}
 

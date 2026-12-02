@@ -78,6 +78,17 @@ def models(request: Request):
             details = m.get("details") if isinstance(
                 m.get("details"), dict) else {}
             param_size = details.get("parameter_size")
+            # Model selection (D-01): what the model can do, so the
+            # UI can tell a chat model from an embedding model.
+            # Best-effort per model — a /api/show failure for one
+            # model reports None and never breaks the list.
+            caps = None
+            caps_fn = getattr(adapter, "model_capabilities", None)
+            if callable(caps_fn):
+                try:
+                    caps = caps_fn(name)
+                except Exception:  # noqa: BLE001 — one bad model, not the list
+                    caps = None
             out.append({
                 "name": name,
                 "size": m.get("size"),
@@ -87,6 +98,7 @@ def models(request: Request):
                 # (8b vs 14b vs 1.7b differ), not one constant.
                 "parameter_size": param_size,
                 "num_ctx": settings.num_ctx_for(name, param_size),
+                "capabilities": caps,
             })
         return {"models": out}
     except Exception as e:  # noqa: BLE001 — Ollama down is a normal state
@@ -130,6 +142,24 @@ def select_model(body: ModelSelectRequest, request: Request):
         return JSONResponse(
             {"error": f"model '{name}' is not installed; "
                       f"installed: {', '.join(installed) or 'none'}"},
+            status_code=400)
+    # An embedding model cannot be the chat brain: it has no
+    # completion capability, so a chat turn on it would fail. Only a
+    # POSITIVE embedding-only signal refuses — a model whose
+    # capabilities Ollama cannot report (None) is still selectable,
+    # and the chat call fails loudly if it cannot chat.
+    caps = None
+    caps_fn = getattr(adapter, "model_capabilities", None)
+    if callable(caps_fn):
+        try:
+            caps = caps_fn(match)
+        except Exception:  # noqa: BLE001 — unknown capabilities, not a refusal
+            caps = None
+    if isinstance(caps, list) and "embedding" in caps \
+            and "completion" not in caps:
+        return JSONResponse(
+            {"error": f"model '{match}' is an embedding model and "
+                      "cannot be the chat model — pick a chat model"},
             status_code=400)
     settings.model = match
     adapter.model = match

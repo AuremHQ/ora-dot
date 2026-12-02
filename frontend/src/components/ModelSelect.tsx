@@ -33,13 +33,28 @@ export default function ModelSelect({
       aria-label="Model — the quant is part of the tag"
       title="Model — pick an installed model; the quant is part of the tag (qwen3:8b)"
     >
-      {models.map((m) => (
-        <option key={m.name} value={m.name}>
-          {m.name}
-          {/* Part E G28: each model shows its own window. */}
-          {m.num_ctx ? ` · ${Math.round(m.num_ctx / 1024)}k ctx` : ""}
-        </option>
-      ))}
+      {models.map((m) => {
+        // Model selection (D-01): an embedding model cannot chat, so
+        // it is shown but disabled — never pickable as the brain.
+        // capabilities null (unknown) stays enabled: the backend
+        // refuses a positive embedding-only signal at select time.
+        const embeddingOnly =
+          Array.isArray(m.capabilities) &&
+          m.capabilities.includes("embedding") &&
+          !m.capabilities.includes("completion");
+        return (
+          <option
+            key={m.name}
+            value={m.name}
+            disabled={embeddingOnly}
+          >
+            {m.name}
+            {/* Part E G28: each model shows its own window. */}
+            {m.num_ctx ? ` · ${Math.round(m.num_ctx / 1024)}k ctx` : ""}
+            {embeddingOnly ? " · embedding only" : ""}
+          </option>
+        );
+      })}
     </select>
   );
 }
