@@ -889,13 +889,20 @@ async def run_chat_async(
             "title": f"That message is too long for {settings.model}",
             "detail": f"About {min_tokens} tokens — the model fits "
                       f"{num_ctx - reserve} for the prompt.",
-            "safe": "Nothing was sent to the model. Your message is "
-                    "saved in the chat.",
+            "safe": ("Nothing was sent to the model. Your message is "
+                     "saved in the chat." if persist else
+                     "Nothing was sent to the model. Nothing was stored "
+                     "— this was a temporary chat."),
         }
-        audit.log_event(db, actor=actor, kind="chat", action="reply",
-                        target=cid, detail=reply, status="failed",
-                        duration_ms=timer.ms())
-        save_message(db, cid, "assistant", reply)
+        # G6: a temporary turn stores nothing — no audit row, and no
+        # message save (save_message would raise FOREIGN KEY: no
+        # conversation row exists for a tmp- id, and the generic
+        # handler would then write a second audit row for the crash).
+        if persist:
+            audit.log_event(db, actor=actor, kind="chat", action="reply",
+                            target=cid, detail=reply, status="failed",
+                            duration_ms=timer.ms())
+            save_message(db, cid, "assistant", reply)
         return {"reply": reply, "conversation_id": cid, "actions": actions,
                 "skill": skill.name, "structured": None, "status": "failed",
                 "citations": [], "citations_invalid": [],
@@ -1090,7 +1097,7 @@ async def run_chat_async(
                     if run is not None else None)
                 result = await asyncio.to_thread(
                     tools.run_tool, db, settings, name, args, actor=actor,
-                    gate=gate, skill=skill.name)
+                    gate=gate, skill=skill.name, audit_events=persist)
                 if run is not None and trace_id is not None:
                     failed, err = trace.is_failure_result(result)
                     run.trace_finish(trace_id, not failed, err)
@@ -1275,7 +1282,7 @@ async def run_chat_async(
                 search_result = await asyncio.to_thread(
                     tools.run_tool, db, settings, "web_search",
                     {"query": message, "max_results": 5},
-                    actor=actor, gate=gate)
+                    actor=actor, gate=gate, audit_events=persist)
                 actions.append({"tool": "web_search",
                                 "args": {"query": message, "max_results": 5},
                                 "result": search_result})
@@ -1413,7 +1420,7 @@ async def run_chat_async(
                         if run is not None else None)
                     rresult = await asyncio.to_thread(
                         tools.run_tool, db, settings, rname, rargs,
-                        actor=actor, gate=gate)
+                        actor=actor, gate=gate, audit_events=persist)
                     if run is not None and rtrace_id is not None:
                         failed, err = trace.is_failure_result(rresult)
                         run.trace_finish(rtrace_id, not failed, err)
@@ -1438,11 +1445,17 @@ async def run_chat_async(
             if run is not None and run.user_message_saved:
                 save_message(db, cid, "assistant",
                              cancel_note(run.partial_reply if run else ""))
-            audit.log_event(db, actor=actor, kind="chat", action="cancel",
-                            target=cid,
-                            detail=f"stopped during repeat retry after "
-                                   f"{len(actions)} completed tool call(s)",
-                            status="cancelled", duration_ms=timer.ms())
+            # G6: same guard as the sibling cancel handler — a
+            # temporary turn writes no cancel row. (Unreachable for
+            # temporary turns today: is_repeat is False when there is
+            # no previous assistant message, and a tmp- id has no
+            # history — defence in depth, fixed by inspection.)
+            if persist:
+                audit.log_event(db, actor=actor, kind="chat", action="cancel",
+                                target=cid,
+                                detail=f"stopped during repeat retry after "
+                                       f"{len(actions)} completed tool call(s)",
+                                status="cancelled", duration_ms=timer.ms())
             return {"reply": None, "conversation_id": cid, "actions": actions,
                     "skill": skill.name, "structured": None,
                     "status": "cancelled",
