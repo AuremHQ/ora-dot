@@ -143,7 +143,7 @@ Section "ORA dot" SecMain
     ; Forward slashes: makensis on Linux treats a backslash in the file
     ; spec as a literal character, so "staging\*" finds nothing when the
     ; script path is relative. NSIS on Windows accepts "/" here too.
-    File /r "${STAGING}/*.*"
+    File /r "${STAGING}\*.*"
 
     DetailPrint "Creating the Python environment (one-time)..."
     ExecWait '"$PythonExe" -m venv "$INSTDIR\venv"' $0
