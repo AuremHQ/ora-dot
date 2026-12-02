@@ -98,6 +98,244 @@ CITATION_INSTRUCTION = (
     "'Selected documents mein nahi mila' and cite nothing."
 )
 
+# T1 (dot-gaps, gaps 2/3/4/8/10-form/11): what every turn's prompt
+# must ALSO tell the model, in plain words, so it stops inferring
+# from the one skill name it used to see:
+#   (i) the full skill list, (ii) what THIS skill's tools can do,
+#   (iii) what is actually connected, (iv) ask for a place instead
+#   of guessing one. All four are generated from the real registry /
+#   tool list / connector state at turn time, never hardcoded claims.
+
+LOCATION_RULE = (
+    "If the user asks for weather or news 'today' — or any current "
+    "fact that needs a place — and no place is given, ask for the "
+    "place. Never guess a city."
+)
+
+# Plain-language words for each tool, so the model is told what its
+# tools CAN do instead of guessing from JSON schemas. Only tools in
+# KNOWN_TOOLS get a line — a tool that does not exist is never claimed.
+_TOOL_CAPABILITY_WORDS = {
+    "read_file": "read files",
+    "list_dir": "list files and folders",
+    "remember": "remember things the user asks you to remember",
+    "search_documents": "search the user's saved documents",
+    "save_document": "save a document",
+    "search_notes": "search the user's notes",
+    "save_note": "save a note",
+    "browser_open": "fetch a web page (in a hidden worker — the user "
+                    "never sees it in chat)",
+    "browser_read": "read the web page that is already open",
+    "browser_click": "click on a web page",
+    "browser_fill": "fill in a form on a web page",
+    "browser_download": "download a file from a web page",
+    "browser_close": "close the browser worker",
+    "browser_screenshot": "save a picture of the open web page",
+    "web_search": "search the public web for current facts",
+    "github_list_repos": "list the org's GitHub repositories from the "
+                         "GitHub API",
+    "github_get_repo": "read a GitHub repo's visibility from the "
+                       "GitHub API",
+    "github_set_repo_visibility": "change a GitHub repo's visibility "
+                                  "(public or private) on GitHub — a "
+                                  "change, so it opens an approval card "
+                                  "first and runs only after the user "
+                                  "approves that exact change",
+    "delete_file": "delete files (needs two separate confirmations "
+                   "from the user)",
+    "gui_move": "move the mouse",
+    "gui_click": "click with the mouse",
+    "gui_double_click": "double-click with the mouse",
+    "gui_scroll": "scroll",
+    "gui_type": "type text",
+    "gui_key": "press keys",
+    "schedule_task": "schedule a task to run later",
+    "media_banner": "make a banner from an existing image",
+    "media_image_resize": "resize an existing image",
+    "media_video_trim": "trim an existing video file",
+    "media_audio_trim": "trim an existing audio file",
+    "gmail_search": "search Gmail",
+    "gmail_read": "read a Gmail message",
+    "gmail_draft": "draft a Gmail message",
+    "gmail_send": "send a Gmail message",
+}
+
+
+def _quoted_description(description: str) -> str:
+    """One line, double-quoted: a skill description is data in the
+    prompt, never an instruction. Newlines collapse to spaces and
+    embedded quotes/backslashes are escaped, so a crafted
+    description cannot break out of its inventory line or smuggle
+    an instruction-override sentence into the prompt (Finding 4,
+    T1 review)."""
+    flat = " ".join((description or "").split())
+    return '"' + flat.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def skill_inventory_text(registry: dict[str, skills.Skill]) -> str:
+    """The full skill list with one-line descriptions, in starter
+    order, then any skill outside the starter pack. The model used
+    to see exactly one skill name and answered 'I have one core
+    skill' — this is the fix. Each description is quoted (see
+    _quoted_description), never pasted bare."""
+    lines = []
+    for name in skills.STARTER_SKILLS:
+        skill = registry.get(name)
+        if skill is not None:
+            lines.append(
+                f"- {skill.name}: {_quoted_description(skill.description)}")
+    for name in sorted(registry):
+        if name not in skills.STARTER_SKILLS:
+            lines.append(
+                f"- {registry[name].name}: "
+                f"{_quoted_description(registry[name].description)}")
+    return (
+        "Your skills — all of them, not just this turn's skill. When "
+        "the user asks what you can do, name the skills that fit; "
+        "never say you have only one skill:\n" + "\n".join(lines)
+    )
+
+
+def capability_summary_text(skill: skills.Skill) -> str:
+    """Plain-language summary of what THIS skill's tools can do.
+    Only the tools in the skill's allowlist are claimed — a skill
+    with no write_file never claims it can code, and the video truth
+    is stated exactly: draft scripts/captions only via write_file,
+    trim only when media_video_trim is in this skill's tools, never
+    generate from nothing, never play/preview in chat."""
+    tools = list(skill.tools or [])
+    lines = []
+    if "write_file" in tools:
+        if "shell" in tools:
+            lines.append(
+                "You CAN write and run code: write_file creates files "
+                "and shell runs commands on this PC. A change opens "
+                "an approval card first — it runs only after the user "
+                "approves that exact action.")
+        else:
+            lines.append(
+                "You CAN write code: write_file creates files on this "
+                "PC. A change opens an approval card first — it runs "
+                "only after the user approves that exact action.")
+    covered = {"write_file", "shell", "media_video_trim"}
+    other = [_TOOL_CAPABILITY_WORDS[t] for t in tools
+             if t in _TOOL_CAPABILITY_WORDS and t not in covered]
+    if other:
+        lines.append("With this skill's tools you can also: "
+                     + "; ".join(other) + ".")
+    video = []
+    if "write_file" in tools:
+        video.append(
+            "you CAN draft video scripts and captions with write_file")
+    if "media_video_trim" in tools:
+        video.append(
+            "you CAN trim an existing video file with media_video_trim")
+    video.append("you CANNOT generate a video from nothing")
+    video.append(
+        "you cannot play or preview a video in chat — video "
+        "generation is done by the main Muse agent, not by you")
+    lines.append("Video: " + "; ".join(video) + ".")
+    return (
+        "What you can do with this skill's tools — believe this, not "
+        "a guess about what you can or cannot do:\n" + "\n".join(lines)
+    )
+
+
+def connected_services_text(settings: Settings, db: Database,
+                            skill=None) -> str:
+    """One true line per service, generated from the connector
+    registry + MCP registry state at turn time, so the model cannot
+    claim a connection that does not exist. Fail-soft: a connector
+    that cannot be read reports as not connected, never breaks the
+    turn. No account, token, or secret is ever named here.
+
+    ``skill`` is the active skill (T5-read, T1 reviewer Finding 2):
+    the Gmail parenthetical lists only the gmail_* tools THIS skill
+    has, and is dropped when the skill has none — a skill that
+    cannot touch Gmail must not be told it can read/search/draft/
+    send. With no skill given, the legacy service-level wording is
+    kept. The GitHub line (T1 reviewer Finding 3) is tool-state-
+    driven: it flips to connected when a token is configured, and
+    stays not connected when none is."""
+    gmail_line = "Gmail: not connected"
+    try:
+        from . import connectors
+
+        for entry in connectors.list_connectors(settings, db):
+            if entry.get("name") == "gmail":
+                if entry.get("connected"):
+                    gmail_line = "Gmail: connected"
+                elif entry.get("configured"):
+                    gmail_line = "Gmail: not connected"
+                else:
+                    gmail_line = "Gmail: not connected (not set up yet)"
+    except Exception:  # noqa: BLE001, S110 — no connector state, no failure
+        pass
+    # Gmail parenthetical, scoped to the active skill's tools.
+    gmail_suffix = " (read, search, draft, send)"
+    if skill is not None:
+        skill_tools = set(getattr(skill, "tools", None) or [])
+        words = [word for tool, word in (
+            ("gmail_read", "read"), ("gmail_search", "search"),
+            ("gmail_draft", "draft"), ("gmail_send", "send"))
+            if tool in skill_tools]
+        gmail_suffix = (" (" + ", ".join(words) + ")") if words else ""
+    # GitHub line, driven by BOTH tokens: the env token (reads) and
+    # the vault PAT (writes). Saying "read-only" while the write
+    # tool is live misleads the model; saying "not connected" while
+    # only the vault PAT exists hides a live write tool. (A0 scope
+    # audit: the line used to look at the env token only.)
+    try:
+        from . import github as _github
+
+        github_connected = _github.is_configured(settings)
+    except Exception:  # noqa: BLE001 — no GitHub state, no failure
+        github_connected = False
+    try:
+        from . import vault as _vault
+
+        github_write_ready = _vault.get_github_token(
+            db, settings.data_dir) is not None
+    except Exception:  # noqa: BLE001 — no vault state, no failure
+        github_write_ready = False
+    if github_write_ready:
+        github_line = ("GitHub: connected — list the AuremHQ "
+                       "organisation's repositories and read one "
+                       "repo's visibility, and change a repo's "
+                       "visibility (public or private) — every change "
+                       "needs your approval on a card first; the "
+                       "write token is the PAT in the vault")
+    elif github_connected:
+        github_line = ("GitHub: connected — read-only: list the "
+                       "AuremHQ organisation's repositories and read "
+                       "one repo's visibility, from the GitHub API")
+    else:
+        github_line = ("GitHub: not connected — no token configured, "
+                       "so the GitHub read tool cannot run")
+    try:
+        from . import mcp_servers
+
+        enabled = [s["name"] for s in mcp_servers.list_servers(settings)
+                   if s.get("enabled")]
+        mcp_line = ("MCP servers: " + ", ".join(enabled) + " enabled"
+                    if enabled else "MCP servers: none enabled")
+    except Exception:  # noqa: BLE001 — no registry, no failure
+        mcp_line = "MCP servers: none enabled"
+    return (
+        "Connected services — only what is actually connected, so "
+        "never claim a connection that is not here:\n"
+        f"- {gmail_line}{gmail_suffix}.\n"
+        f"- {github_line}.\n"
+        "- Social media (Instagram, Facebook, Threads, YouTube, "
+        "TikTok): not connected — you have no social media access "
+        "and you cannot post to any social account. Aurem Loop "
+        "accounts (Instagram @auremloop, Facebook Aurem Loop Page, "
+        "YouTube @auremHQ, TikTok @aurem.hq) are managed by the main "
+        "Muse agent; @ora_by_aurem is managed by a separate agent "
+        "called 'Claude'.\n"
+        f"- {mcp_line}."
+    )
+
 
 def _new_conversation_id() -> str:
     return uuid.uuid4().hex[:12]
@@ -266,6 +504,30 @@ def _ollama_failure(settings: Settings, err: str) -> dict:
     }
 
 
+def _web_search_failure_note(result: dict) -> str:
+    """Plain-language note appended to a failed web_search tool
+    result, so the model tells the user what was tried instead of
+    paraphrasing a bare error dict (T4, gap 5b). Lists every backend
+    tried with its own error, plus the browser fallback outcome.
+    The per-backend errors live here, in the tool result — the audit
+    detail stays content-free by design."""
+    errors = result.get("backend_errors") or {}
+    tried = result.get("backends_tried") or list(errors)
+    lines = [("Web search failed. Tell the user plainly what you tried "
+              "and that the search did not work — do not invent an answer:")]
+    if tried:
+        for name in tried:
+            lines.append(f"- {name}: {errors.get(name, 'failed')}")
+    elif errors:
+        for name, error in errors.items():
+            lines.append(f"- {name}: {error}")
+    else:
+        lines.append(f"- {result.get('error', 'web search failed')}")
+    if result.get("fallback_error"):
+        lines.append(f"- browser fallback: {result['fallback_error']}")
+    return "\n".join(lines)
+
+
 def cancel_note(partial: str) -> str:
     """History text for a stopped run (lane A, 1.15: Stop keeps the
     partial reply). The streamed text so far is kept, followed by the
@@ -353,7 +615,7 @@ async def run_chat_async(
     {reply, conversation_id, actions, skill, structured, status,
     citations, citations_invalid, missing_evidence, pending_approvals,
     browser_agent_offer, browser_agent_run_id, claims_rewritten,
-    claims_reframed, repeated_previous}.
+    claims_reframed, facts_mismatched, repeated_previous}.
 
     persist=False is a temporary (incognito) chat: the turn still
     runs, but nothing is written — no conversation row, no messages,
@@ -450,7 +712,7 @@ async def run_chat_async(
     system_prompt = (
         SYSTEM_PROMPT
         + "\n\n" + HOUSE_RULES
-        + f"\n\nSkill: {skill.name} — {skill.description}\n"
+        + f"\n\nSkill: {skill.name} — {_quoted_description(skill.description)}\n"
         + skill.system_prompt
         + "\n\n"
         + skills.structured_instruction(skill)
@@ -458,6 +720,14 @@ async def run_chat_async(
         + (CITATION_INSTRUCTION if rag_mode else
            "Use search_documents only if the user asks about their "
            "saved documents.")
+        + "\n\n"
+        + skill_inventory_text(registry)
+        + "\n\n"
+        + capability_summary_text(skill)
+        + "\n\n"
+        + connected_services_text(settings, db, skill)
+        + "\n\n"
+        + LOCATION_RULE
     )
     if offer_browser_agent:
         system_prompt += (
@@ -623,6 +893,7 @@ async def run_chat_async(
                 "browser_agent_task": handoff_task or None,
                 "claims_rewritten": 0,
                 "claims_reframed": 0,
+                "facts_mismatched": 0,
                 "repeated_previous": False,
                 "ttft_ms": run.ttft_ms if run is not None else None,
                 "total_ms": timer.ms(),
@@ -713,9 +984,15 @@ async def run_chat_async(
                             allowed_urls.add(result["url"])
                 if run is not None:
                     run.actions_count = len(actions)
-                messages.append(
-                    {"role": "tool", "content": json.dumps(result, default=str)}
-                )
+                content = json.dumps(result, default=str)
+                if (name == "web_search" and isinstance(result, dict)
+                        and result.get("ok") is False):
+                    # T4 (gap 5b): a failed search reaches the model
+                    # with the plain list of backends tried and their
+                    # errors, plus the fallback outcome — never a
+                    # bare error dict to paraphrase.
+                    content += "\n\n" + _web_search_failure_note(result)
+                messages.append({"role": "tool", "content": content})
         else:
             if handoff_run_id is not None:
                 reply = (
@@ -752,6 +1029,7 @@ async def run_chat_async(
                 "browser_agent_task": handoff_task or None,
                 "claims_rewritten": 0,
                 "claims_reframed": 0,
+                "facts_mismatched": 0,
                 "repeated_previous": False,
                 "ttft_ms": run.ttft_ms if run is not None else None,
                 "total_ms": timer.ms(),
@@ -775,6 +1053,7 @@ async def run_chat_async(
                 "browser_agent_task": handoff_task or None,
                 "claims_rewritten": 0,
                 "claims_reframed": 0,
+                "facts_mismatched": 0,
                 "repeated_previous": False,
                 "ttft_ms": run.ttft_ms if run is not None else None,
                 "total_ms": timer.ms(),
@@ -794,6 +1073,19 @@ async def run_chat_async(
     reply, _claims = claim_guard.verify_reply(reply, actions)
     claims_rewritten = sum(1 for c in _claims if c["outcome"] == "rewritten")
     claims_reframed = sum(1 for c in _claims if c["outcome"] == "reframed")
+    # T3 Stage 1 (gap 1): for turns where a web_search succeeded,
+    # the reply's numbers and proper names must appear in the
+    # retrieved text — a sentence with an ungrounded number or name
+    # is replaced with the could-not-verify wording and the mismatch
+    # is counted. Runs on model text only, before the deterministic
+    # appends below (Browser Agent offer, next-step sentence), so
+    # backend wording is never checked as a model claim. No-op when
+    # no search ran, so chat turns are unaffected.
+    facts_rewritten = 0
+    reply, _facts = citations.verify_web_facts(
+        reply, actions, user_message=message)
+    facts_rewritten += sum(
+        1 for f in _facts if f["outcome"] == "rewritten")
     # The Browser Agent offer is deterministic, not model-dependent:
     # if the offer applies and the reply does not already carry the
     # marker sentence, append it — a later "yes, start it" must be
@@ -801,50 +1093,83 @@ async def run_chat_async(
     if (offer_browser_agent
             and claim_guard.BROWSER_AGENT_OFFER_MARKER not in reply):
         reply = reply.rstrip() + "\n\n" + claim_guard.BROWSER_AGENT_OFFER_MARKER
-    # Structural no-refusal retry: if the reply refuses a question
-    # the web could answer and no web_search ran this turn, search
-    # once and ask the model again from the results — a refusal must
-    # never be the final word when a search was never tried. One
-    # retry only; an empty or still-refusing retry keeps the
+    # Structural no-refusal rescue (T2): a reply that refuses gets
+    # one rescue, of the kind that can help. A WEB refusal ("I can't
+    # check ...") gets one web_search and a re-ask — but only when no
+    # search already succeeded: a FAILED search (ok False) does not
+    # block the rescue, only a successful one does. A CAPABILITY
+    # refusal ("I don't have direct ...") gets no search at all —
+    # searching cannot fix a missing capability — it gets the T1
+    # next-step sentence (approval card / Browser Agent / handoff /
+    # missing tool), never "search again". A reply that is both gets
+    # the web rescue first when no search succeeded yet; when a
+    # search already succeeded, the mixed reply's capability half
+    # gets the next-step sentence instead (F4 — no second search).
+    # One retry only; an empty or still-refusing retry keeps the
     # original reply. Backend-driven (skill=None, like the repeat
     # retry), so the skill allowlist cannot block the rescue.
     if (actor != "browser-agent" and handoff_run_id is None
-            and claim_guard.is_refusal(reply)
-            and not any(a.get("tool") == "web_search" for a in actions)):
-        try:
-            _check_cancel(run)
-            search_result = await asyncio.to_thread(
-                tools.run_tool, db, settings, "web_search",
-                {"query": message, "max_results": 5},
-                actor=actor, gate=gate)
-            actions.append({"tool": "web_search",
-                            "args": {"query": message, "max_results": 5},
-                            "result": search_result})
-            if isinstance(search_result, dict):
-                for r in search_result.get("results") or []:
-                    if isinstance(r, dict) and r.get("url"):
-                        allowed_urls.add(r["url"])
-            retry_messages = messages + [
-                {"role": "tool",
-                 "content": json.dumps(search_result, default=str)},
-                {"role": "user",
-                 "content": "Answer the user's question from the "
-                            "search results above, with the link for "
-                            "each fact. If the results do not contain "
-                            "the answer, say what you tried and what "
-                            "you could not find."},
-            ]
-            retry_msg = await _call_adapter(adapter, retry_messages, [], run)
-            retry_reply = retry_msg.get("content", "") or ""
-            if retry_reply and not claim_guard.is_refusal(retry_reply):
-                reply, _retry_claims = claim_guard.verify_reply(
-                    retry_reply, actions)
-                claims_rewritten += sum(
-                    1 for c in _retry_claims if c["outcome"] == "rewritten")
-                claims_reframed += sum(
-                    1 for c in _retry_claims if c["outcome"] == "reframed")
-        except (RunCancelled, OllamaError):
-            pass
+            and claim_guard.is_refusal(reply)):
+        if (claim_guard.is_capability_refusal(reply)
+                and not claim_guard.is_web_refusal(reply)):
+            if claim_guard.NEXT_STEP_SENTENCE not in reply:
+                reply = (reply.rstrip() + "\n\n"
+                         + claim_guard.NEXT_STEP_SENTENCE)
+        elif not claim_guard.had_successful_web_search(actions):
+            try:
+                _check_cancel(run)
+                search_result = await asyncio.to_thread(
+                    tools.run_tool, db, settings, "web_search",
+                    {"query": message, "max_results": 5},
+                    actor=actor, gate=gate)
+                actions.append({"tool": "web_search",
+                                "args": {"query": message, "max_results": 5},
+                                "result": search_result})
+                if isinstance(search_result, dict):
+                    for r in search_result.get("results") or []:
+                        if isinstance(r, dict) and r.get("url"):
+                            allowed_urls.add(r["url"])
+                retry_messages = messages + [
+                    {"role": "tool",
+                     "content": json.dumps(search_result, default=str)},
+                    {"role": "user",
+                     "content": "Answer the user's question from the "
+                                "search results above, with the link for "
+                                "each fact. If the results do not contain "
+                                "the answer, say what you tried and what "
+                                "you could not find."},
+                ]
+                retry_msg = await _call_adapter(adapter, retry_messages, [],
+                                                run)
+                retry_reply = retry_msg.get("content", "") or ""
+                if retry_reply and not claim_guard.is_refusal(retry_reply):
+                    reply, _retry_claims = claim_guard.verify_reply(
+                        retry_reply, actions)
+                    claims_rewritten += sum(
+                        1 for c in _retry_claims
+                        if c["outcome"] == "rewritten")
+                    claims_reframed += sum(
+                        1 for c in _retry_claims
+                        if c["outcome"] == "reframed")
+                    # T3 Stage 1: the re-asked answer is a web-fact
+                    # reply too — ground it against the same results.
+                    reply, _retry_facts = citations.verify_web_facts(
+                        reply, actions, user_message=message)
+                    facts_rewritten += sum(
+                        1 for f in _retry_facts
+                        if f["outcome"] == "rewritten")
+            except (RunCancelled, OllamaError):
+                pass
+        elif (claim_guard.is_capability_refusal(reply)
+                and claim_guard.NEXT_STEP_SENTENCE not in reply):
+            # F4 (T2 repair): a MIXED reply (web + capability refusal)
+            # with a successful search already behind it — this elif
+            # is reached only when a search succeeded, so no second
+            # search runs; the capability half gets the next-step
+            # sentence instead. A pure web refusal with a successful
+            # search falls through here unchanged (no capability half).
+            reply = (reply.rstrip() + "\n\n"
+                     + claim_guard.NEXT_STEP_SENTENCE)
     # Repeat detection (C-1/C-2/C-3): if the reply is the same answer
     # the user already got, re-prompt once with a different
     # instruction (same temp lock — the retry varies its words, never
@@ -919,6 +1244,7 @@ async def run_chat_async(
                     "browser_agent_task": handoff_task or None,
                     "claims_rewritten": claims_rewritten,
                     "claims_reframed": claims_reframed,
+                    "facts_mismatched": facts_rewritten,
                     "repeated_previous": repeated_previous,
                     "ttft_ms": run.ttft_ms if run is not None else None,
                     "total_ms": timer.ms(),
@@ -927,15 +1253,32 @@ async def run_chat_async(
                     "failure": None}
         except OllamaError:
             retry_reply = ""
+        retry_facts_rewritten = 0
+        retry_claims_rewritten = 0
+        retry_claims_reframed = 0
         if retry_reply:
             reply, _retry_claims = claim_guard.verify_reply(
                 retry_reply, actions)
-            claims_rewritten += sum(
+            retry_claims_rewritten = sum(
                 1 for c in _retry_claims if c["outcome"] == "rewritten")
-            claims_reframed += sum(
+            retry_claims_reframed = sum(
                 1 for c in _retry_claims if c["outcome"] == "reframed")
+            # T3 Stage 1: the repeat-retry answer is checked the same
+            # way as the main reply (no-op when no search ran).
+            reply, _retry_facts = citations.verify_web_facts(
+                reply, actions, user_message=message)
+            retry_facts_rewritten = sum(
+                1 for f in _retry_facts if f["outcome"] == "rewritten")
         if not retry_reply or claim_guard.is_repeat(reply, prev_assistant):
             reply = claim_guard.REPEAT_FAILURE
+        else:
+            # F6 (T3 review) + controller amendment: count the retry
+            # reply's rewritten facts AND claims only when the reply
+            # survives — a retry discarded for repeating the previous
+            # answer must not add to either count.
+            facts_rewritten += retry_facts_rewritten
+            claims_rewritten += retry_claims_rewritten
+            claims_reframed += retry_claims_reframed
     # P2: verify every cited passage ID against what this run actually
     # retrieved. Verified citations are saved to the database so the UI
     # can open the excerpt after a restart; invalid IDs are reported
@@ -970,7 +1313,8 @@ async def run_chat_async(
             db, actor=actor, kind="chat", action="reply", target=cid,
             detail=f"reply {len(reply)} chars, {len(actions)} tool call(s), "
                    f"{len(checked['citations'])} verified citation(s), "
-                   f"{len(checked['invalid'])} invalid",
+                   f"{len(checked['invalid'])} invalid, "
+                   f"{facts_rewritten} fact claim(s) rewritten",
             status="ok", duration_ms=timer.ms(),
         )
     return {"reply": reply, "conversation_id": cid, "actions": actions,
@@ -987,6 +1331,7 @@ async def run_chat_async(
             "browser_agent_task": handoff_task or None,
             "claims_rewritten": claims_rewritten,
             "claims_reframed": claims_reframed,
+            "facts_mismatched": facts_rewritten,
             "repeated_previous": repeated_previous,
             # Lane A (10.1/3.7): real measured latencies + the context
             # usage of this turn's prompt (estimates — see context.py).

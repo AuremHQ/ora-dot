@@ -502,7 +502,7 @@ def is_repeat(reply: str, prev_assistant: str,
 # does NOT prove the question was answerable — it only triggers one
 # web search before the refusal stands, so a false positive costs
 # one search, never a wrong answer.
-REFUSAL_PHRASES = (
+WEB_REFUSAL_PHRASES = (
     "i can t check", "i cannot check",
     "i can t look up", "i cannot look up",
     "i can t look that up", "i cannot look that up",
@@ -518,11 +518,111 @@ REFUSAL_PHRASES = (
     "i don t have live", "i do not have live",
 )
 
+# Capability refusals (T2, gaps 2/10/11): the model refuses a
+# capability, not a lookup — "I don't have direct coding
+# capabilities", "I cannot directly change repository visibility",
+# "I cannot access or manage social media accounts directly", "I
+# don't have direct access to video generation tools". A search
+# cannot fix these, so their rescue is the T1 next-step sentence,
+# never "search again". The "no direct ... capabilities" shape has
+# words in between, so it is a regex, not a fixed phrase — a bare
+# "no direct" would also match "no direct flight", which is not a
+# refusal at all.
+CAPABILITY_REFUSAL_PHRASES = (
+    "cannot directly",
+    "cannot change repository visibility",
+    "don t have direct",
+    "do not have direct",
+    "cannot access or manage",
+    # F1 (T2 repair, reviewer Dec 1 ~09:05): paraphrase shapes the
+    # Dec 1 list missed. "have no direct access" and "can t
+    # directly" are the two named shapes; the rest cover the other
+    # reviewer-listed paraphrases. First-person present-tense forms
+    # only ("m not able to", not bare "not able to") so a past-tense
+    # failure report ("was not able to open it") does not trip the
+    # guardrail, and "have the capability" stays positive-only —
+    # only "don't have the capability" is a refusal.
+    "have no direct access",
+    "can t directly",
+    "don t have access to",
+    "do not have access to",
+    "don t have the capability",
+    "do not have the capability",
+    "m not able to",
+    "am not able to",
+    "m unable to",
+    "am unable to",
+    "can t code",
+    "cannot code",
+)
+CAPABILITY_REFUSAL_PATTERNS = (
+    re.compile(r"no direct [a-z ]{0,40}capabilit"),
+)
+
+REFUSAL_PHRASES = WEB_REFUSAL_PHRASES + CAPABILITY_REFUSAL_PHRASES
+
+# T1 next-step sentence (house rule 9: say what is missing and what
+# happens next — never a bare "I cannot"). The deterministic rescue
+# for a non-web refusal: it names the real paths — an approval card
+# for a change on this PC, the Browser Agent for a web task — or,
+# for an account Dot does not own, says which agent owns it and what
+# to ask that agent (F3, T2 repair: the old "hand it to the agent"
+# wording promised a handoff channel T9 has not defined yet, so it
+# is qualified until then). It deliberately does NOT say "search
+# again": a search cannot fix a capability refusal, and it does NOT
+# promise the 'yes, start it' trigger, which only works when the
+# Browser Agent offer marker was appended.
+NEXT_STEP_SENTENCE = (
+    "I can't do that part from here — here is what happens next: "
+    "tell me the exact step you want, and I will either open an "
+    "approval card for it, offer the Browser Agent for a web task, "
+    "or I will tell you which agent owns that account and what to "
+    "ask it. If it needs a tool I do not have yet, I will say which "
+    "one is missing."
+)
+
 
 def is_refusal(reply: str) -> bool:
-    """True when the reply refuses to check something live — the
-    shape the structural retry looks for before searching once."""
+    """True when the reply refuses to check something live or
+    refuses a capability — the shape the structural rescue looks
+    for. Either kind triggers a rescue; which kind decides what
+    the rescue is (see is_web_refusal / is_capability_refusal)."""
     norm = _normalize(reply)
     if not norm:
         return False
-    return any(phrase in norm for phrase in REFUSAL_PHRASES)
+    if any(phrase in norm for phrase in REFUSAL_PHRASES):
+        return True
+    return any(p.search(norm) for p in CAPABILITY_REFUSAL_PATTERNS)
+
+
+def is_web_refusal(reply: str) -> bool:
+    """True when the reply refuses a lookup the web could answer —
+    the kind a search-once retry can fix."""
+    norm = _normalize(reply)
+    if not norm:
+        return False
+    return any(phrase in norm for phrase in WEB_REFUSAL_PHRASES)
+
+
+def is_capability_refusal(reply: str) -> bool:
+    """True when the reply refuses a capability, not a lookup —
+    the kind whose rescue is the T1 next-step sentence."""
+    norm = _normalize(reply)
+    if not norm:
+        return False
+    if any(phrase in norm for phrase in CAPABILITY_REFUSAL_PHRASES):
+        return True
+    return any(p.search(norm) for p in CAPABILITY_REFUSAL_PATTERNS)
+
+
+def had_successful_web_search(actions) -> bool:
+    """True when a web_search already ran AND returned ok True. A
+    FAILED search (ok False) does not count — T2: it must not block
+    the rescue, only a successful search does."""
+    for a in (actions or []):
+        if not isinstance(a, dict) or a.get("tool") != "web_search":
+            continue
+        result = a.get("result")
+        if isinstance(result, dict) and result.get("ok") is True:
+            return True
+    return False

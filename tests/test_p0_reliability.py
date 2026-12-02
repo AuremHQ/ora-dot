@@ -114,9 +114,12 @@ def test_general_assistant_tools_include_gated_user_tools():
     assert registry["general-assistant"].tools == [
         "read_file", "write_file", "list_dir", "remember",
         "search_documents", "search_notes", "browser_open", "browser_read",
+        "web_search",
         "shell", "delete_file",
         "gui_move", "gui_click", "gui_double_click",
         "gui_scroll", "gui_type", "gui_key",
+        "github_list_repos", "github_get_repo",
+        "github_set_repo_visibility",
     ]
 
 

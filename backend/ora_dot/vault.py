@@ -262,6 +262,36 @@ def delete_login(db: Database, login_id: int) -> dict:
     return {"ok": True, "login": public_login(row)}
 
 
+# --- GitHub PAT (T5-write, dot-gaps gap 5a) -------------------------------
+# The fine-grained PAT Teji creates from his personal GitHub account
+# is stored as a vault login: site "github.com", username his GitHub
+# username, password the PAT (Fernet-encrypted at rest, like every
+# other vault login). Teji saves it there himself (Secrets UI, T11);
+# the write tool reads it here at call time, never from config/env,
+# never from code. The plaintext is returned in memory only, to the
+# one caller that sends it as a Bearer header — it is never logged,
+# audited, or returned in any result.
+
+GITHUB_TOKEN_SITE = "github.com"
+
+
+def get_github_token(db: Database, data_dir: Path) -> str | None:
+    """The stored GitHub PAT, or None when no github.com login
+    exists (or its ciphertext cannot be decrypted with this key).
+    Newest login for the site wins. Fail closed: a missing or
+    unreadable token is None, never an exception, never a guess."""
+    row = db.query_one(
+        "SELECT * FROM vault_logins WHERE site = ? "
+        "ORDER BY id DESC LIMIT 1", (GITHUB_TOKEN_SITE,))
+    if row is None:
+        return None
+    try:
+        token = _decrypt(data_dir, row_to_dict(row)["password_enc"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    return token.strip() or None
+
+
 # --- TOTP (authenticator codes) --------------------------------------------
 
 def _normalise_totp_secret(secret: str) -> str | None:

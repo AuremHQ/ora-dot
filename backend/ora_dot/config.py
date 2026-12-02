@@ -90,6 +90,24 @@ class Settings:
     # database, or a log.
     google_client_id: str = ""
     google_client_secret: str = ""
+    # GitHub read tool (T5-read, dot-gaps gap 5a): the fine-grained
+    # PAT Teji creates from his personal account, scoped to ONLY
+    # the necessary repos. Env: GITHUB_TOKEN (or local.env). The
+    # token is a credential: it lives in env/local.env only, never
+    # in code, the database, or a log. Empty = not connected — the
+    # tool says so plainly instead of inventing repo data. The
+    # token does not exist yet; the read tool needs no approval.
+    github_token: str = ""
+    # GitHub write tool (A0 scope audit, dot-gaps gap 5a): the repos
+    # whose visibility Dot may change — Teji names them, nobody
+    # else. Env: GITHUB_VISIBILITY_REPOS, comma-separated, e.g.
+    # "ora-dot,Aurem". Empty = fail closed: EVERY visibility change
+    # is refused until Teji names repos. The PAT's own scope is the
+    # other boundary (Administration only on these repos); the
+    # allowlist is the code-level one, so a PAT scoped to "all
+    # repositories" cannot widen what Dot may do. Reads are NOT
+    # allowlisted — the PAT's read scope governs those.
+    github_visibility_repos: frozenset = field(default_factory=frozenset)
     # Lane A (Dot v2 streaming + context): the context window the
     # model is asked for on every chat call, in tokens. Ollama reads
     # num_ctx ONLY from the request's `options` object (a top-level
@@ -200,6 +218,11 @@ class Settings:
             s.google_client_id = v
         if v := _pick("ORA_DOT_GOOGLE_CLIENT_SECRET"):
             s.google_client_secret = v
+        if v := _pick("GITHUB_TOKEN"):
+            s.github_token = v
+        if v := _pick("GITHUB_VISIBILITY_REPOS"):
+            s.github_visibility_repos = frozenset(
+                part.strip() for part in v.split(",") if part.strip())
         if v := _pick("ORA_DOT_NUM_CTX"):
             try:
                 # Never below 1024: a smaller window cannot hold the

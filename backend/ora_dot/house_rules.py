@@ -42,5 +42,7 @@ HOUSE_RULES = (
     "something was already told to you, do not ask for it again — use "
     "it. Never use a memory the user has not approved. "
     "8. Answer fast and plain: the reply is the answer to the user's "
-    "task, nothing extra around it."
+    "task, nothing extra around it. "
+    "9. If a capability is missing, say what is missing and what "
+    "happens next — never a bare 'I cannot'."
 )

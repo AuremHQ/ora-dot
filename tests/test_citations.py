@@ -497,3 +497,163 @@ def test_verify_web_sources():
     assert citations.extract_urls("See https://example.com/news.") == [
         "https://example.com/news"]
     assert citations.extract_urls("nothing here") == []
+
+
+# --- T3 Stage 1: factual-claim grounding for web-fact turns -------------
+
+def _four_repo_search_actions():
+    """One successful web_search listing FOUR repos — the evidence
+    the Dec 1 reply's '5 public repositories including claude-ai-mcp'
+    is checked against."""
+    return [{"tool": "web_search",
+             "args": {"query": "AuremHQ GitHub repositories"},
+             "result": {"ok": True, "results": [
+                 {"title": "AuremHQ / aurem-loop",
+                  "url": "https://github.com/AuremHQ/aurem-loop",
+                  "snippet": "AuremHQ has 4 public repositories. "
+                             "aurem-loop — the local AI workspace loop."},
+                 {"title": "AuremHQ / ora-dot",
+                  "url": "https://github.com/AuremHQ/ora-dot",
+                  "snippet": "ora-dot — local AI workspace."},
+                 {"title": "AuremHQ / wsp-kit",
+                  "url": "https://github.com/AuremHQ/"
+                         "weight-space-programming",
+                  "snippet": "wsp-kit — weight-space programming."},
+                 {"title": "AuremHQ / aurem-site",
+                  "url": "https://github.com/AuremHQ/aurem-site",
+                  "snippet": "aurem-site — the Aurem website."},
+             ]}}]
+
+
+def test_verify_web_facts_rewrites_invented_count_and_name():
+    """Gap 1: '5 public repositories including claude-ai-mcp' against
+    search results listing 4 repos and no such name — the sentence
+    is replaced with the could-not-verify wording, and the mismatch
+    is reported with the ungrounded tokens named."""
+    reply, facts = citations.verify_web_facts(
+        "AuremHQ has 5 public repositories including claude-ai-mcp.",
+        _four_repo_search_actions())
+    assert "claude-ai-mcp" not in reply
+    assert "5 public repositories" not in reply
+    assert "could not verify" in reply.lower()
+    assert len(facts) == 1
+    assert facts[0]["outcome"] == "rewritten"
+    assert "5" in facts[0]["ungrounded"]
+    assert "claude-ai-mcp" in facts[0]["ungrounded"]
+
+
+def test_verify_web_facts_passes_matching_numbers_and_names():
+    """A reply whose numbers and names all appear in the retrieved
+    snippets passes through unchanged, with an empty facts report."""
+    answer = ("AuremHQ has 4 public repositories: aurem-loop, ora-dot, "
+              "wsp-kit, and aurem-site.")
+    reply, facts = citations.verify_web_facts(
+        answer, _four_repo_search_actions())
+    assert reply == answer
+    assert facts == []
+
+
+def test_verify_web_facts_number_word_form_matches_digit():
+    """'five' in the reply matches '5' in the snippets — number
+    words are normalised to digits before matching, so a true claim
+    in words is not flagged."""
+    actions = [{"tool": "web_search", "args": {"query": "x"},
+                "result": {"ok": True, "results": [
+                    {"title": "t", "url": "https://example.com",
+                     "snippet": "The org has 5 public repos."}]}}]
+    reply, facts = citations.verify_web_facts(
+        "The org has five public repos.", actions)
+    assert reply == "The org has five public repos."
+    assert facts == []
+
+
+def test_verify_web_facts_no_search_is_a_noop():
+    """No successful web_search ran → nothing to check against, so
+    the reply is returned untouched. Chat turns are unaffected."""
+    reply, facts = citations.verify_web_facts(
+        "I have 5 ideas including claude-ai-mcp.", [])
+    assert reply == "I have 5 ideas including claude-ai-mcp."
+    assert facts == []
+
+
+def test_verify_web_facts_failed_search_is_a_noop():
+    """A FAILED web_search contributes no evidence — the check cannot
+    run, so it does not rewrite. (The refusal rescue handles the
+    failed search; this check must not pile a second rewrite on.)"""
+    actions = [{"tool": "web_search", "args": {"query": "x"},
+                "result": {"ok": False, "error": "web search failed"}}]
+    reply, facts = citations.verify_web_facts(
+        "AuremHQ has 5 public repositories including claude-ai-mcp.",
+        actions)
+    assert reply == ("AuremHQ has 5 public repositories including "
+                     "claude-ai-mcp.")
+    assert facts == []
+
+
+def test_verify_web_facts_empty_results_are_a_noop():
+    """A successful search that returned zero results leaves an
+    empty evidence corpus — with nothing to check against, the reply
+    stands. Flagging everything would punish an empty result set."""
+    actions = [{"tool": "web_search", "args": {"query": "x"},
+                "result": {"ok": True, "results": []}}]
+    reply, facts = citations.verify_web_facts(
+        "AuremHQ has 5 public repositories.", actions)
+    assert reply == "AuremHQ has 5 public repositories."
+    assert facts == []
+
+
+def test_verify_web_facts_ignores_numbers_in_urls():
+    """Digits inside a URL the reply cites are not number claims —
+    the link itself is verified by verify_web_sources, not here."""
+    actions = _four_repo_search_actions()
+    reply, facts = citations.verify_web_facts(
+        "See the list at https://github.com/orgs/AuremHQ/repositories.",
+        actions)
+    assert reply == ("See the list at https://github.com/orgs/"
+                     "AuremHQ/repositories.")
+    assert facts == []
+
+
+def test_verify_web_facts_ignores_numbers_from_the_user_message():
+    """A number the USER supplied is not the model inventing one —
+    echoing it is grounded by the user's own words."""
+    reply, facts = citations.verify_web_facts(
+        "You asked about 5 repos — here is what I found.",
+        _four_repo_search_actions(),
+        user_message="do I have 5 repos?")
+    assert reply == "You asked about 5 repos — here is what I found."
+    assert facts == []
+
+
+def test_verify_web_facts_only_rewrites_the_ungrounded_sentence():
+    """Two sentences, one grounded, one invented — only the invented
+    one is replaced; the good sentence survives byte-identical."""
+    reply, facts = citations.verify_web_facts(
+        "AuremHQ has 4 public repositories. "
+        "There is also claude-ai-mcp.",
+        _four_repo_search_actions())
+    assert reply.startswith("AuremHQ has 4 public repositories.")
+    assert "claude-ai-mcp" not in reply
+    assert len(facts) == 1
+    assert facts[0]["outcome"] == "rewritten"
+
+
+def test_verify_web_facts_browser_open_evidence_counts():
+    """When a web_search ran, a browser_open title/URL in the same
+    turn is evidence too — the Thames Centre turn's page title is
+    what grounds the city name."""
+    actions = _four_repo_search_actions() + [
+        {"tool": "browser_open",
+         "args": {"url": "https://www.theweathernetwork.com/en/city/"
+                         "ca/ontario/thames-centre/current"},
+         "result": {"ok": True,
+                    "url": "https://www.theweathernetwork.com/en/city/"
+                           "ca/ontario/thames-centre/current",
+                    "title": "Thames Centre, ON Current Weather - "
+                             "The Weather Network",
+                    "text": ""}}]
+    reply, facts = citations.verify_web_facts(
+        "Today's weather in Thames Centre, ON: sunny.",
+        actions)
+    assert reply == "Today's weather in Thames Centre, ON: sunny."
+    assert facts == []
