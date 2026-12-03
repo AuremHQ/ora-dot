@@ -379,25 +379,27 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_20_has_vault_logins_notifications_drafts_and_watched_folders(tmp_path):
-    # v20 (lane K, Dot v2, renumbered at rebase time because
-    # lanes A–C, I, F, G, H, L, N and J merged first and kept
-    # v12–v19): watched_folders on top of v19 (lane J:
+def test_schema_version_21_has_vault_logins_notifications_drafts_watched_folders_and_x1_tables(tmp_path):
+    # v21 (X1, Dot 10/10 Stage 1) on top of v20 (lane K, Dot v2,
+    # renumbered at rebase time because lanes A–C, I, F, G, H, L,
+    # N and J merged first and kept v12–v19): watched_folders
+    # on top of v19 (lane J:
     # scheduled_drafts + scheduled_tasks.task_type) on top of
     # v18 (lane H: notifications + model_downloads) on top of
     # v11 (Vault pane, Lane A, PR #22): saved logins,
     # ciphertext only. The v11 assertions below (table +
     # columns + index) are unchanged, and the v19
-    # highest-version check is superseded by the v20 one.
+    # highest-version check is superseded by the v21 one.
     # Renumbered from the branch's v7 — P0 took v8, #17 took
     # v9, #18 took v10. The vault table lives in _migrate_v11,
     # the notification/download tables in _migrate_v18, the
     # drafts table in _migrate_v19, the watched-folders table
-    # in _migrate_v20, not _SCHEMA.
+    # in _migrate_v20, and the X1 tables/columns in _migrate_v21,
+    # not _SCHEMA.
     db, settings = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 20
+    )["version"] == 21
     dcols = [r["name"] for r in db.query("PRAGMA table_info(scheduled_drafts)")]
     for col in ("task_id", "title", "content", "status"):
         assert col in dcols
@@ -415,6 +417,27 @@ def test_schema_version_20_has_vault_logins_notifications_drafts_and_watched_fol
     assert db.query_one(
         "SELECT name FROM sqlite_master WHERE type='index' AND "
         "name='idx_watched_folders_enabled'") is not None
+    # X1 (v21): the job queue, the memory embedding/summary
+    # tables, the audit hash-chain columns and the memory
+    # provenance/confidence columns.
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='table' AND "
+        "name='jobs'") is not None
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='table' AND "
+        "name='memory_embeddings'") is not None
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='table' AND "
+        "name='memory_summaries'") is not None
+    acols = [r["name"] for r in db.query(
+        "PRAGMA table_info(audit_events)")]
+    for col in ("arguments_hash", "prev_hash", "entry_hash",
+                "approval_id", "provenance", "result"):
+        assert col in acols
+    mcols = [r["name"] for r in db.query(
+        "PRAGMA table_info(memory_items)")]
+    for col in ("provenance", "confidence"):
+        assert col in mcols
     ncols = [r["name"] for r in db.query("PRAGMA table_info(notifications)")]
     for col in ("thread_id", "os_eligible", "blocker", "job_key",
                 "job_state", "long_task"):

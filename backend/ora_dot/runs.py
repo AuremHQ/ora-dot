@@ -93,6 +93,169 @@ def _now_ms() -> float:
     return time.monotonic() * 1000.0
 
 
+# --- X1: durable job model (contract §9) ------------------------------
+# A job is one unit of durable work: created queued, started to
+# running, then done / failed / held. The state machine is
+# JOB_TRANSITIONS — anything outside it raises ValueError, so a job
+# can never jump queued -> done or escape a terminal state. Retries
+# are capped: fail_job bumps attempts, and attempts > max_retries
+# lands the job in "failed" (terminal) instead of re-queueing it
+# forever. The same kind + idempotency key always returns the same
+# job — a retried submission never creates a duplicate row.
+
+JOB_TRANSITIONS: dict[str, set[str]] = {
+    "queued": {"running", "held"},
+    "running": {"done", "failed", "held", "queued"},
+    "held": {"queued"},
+    "done": set(),
+    "failed": set(),
+}
+
+_JOB_STATUSES = set(JOB_TRANSITIONS)
+
+
+def _job_from_row(row) -> dict:
+    import json as _json
+
+    job = dict(row)
+    try:
+        job["payload"] = _json.loads(job.get("payload_json") or "{}")
+    except (ValueError, TypeError):
+        job["payload"] = {}
+    result_json = job.get("result_json")
+    if result_json is None:
+        job["result"] = None
+    else:
+        try:
+            job["result"] = _json.loads(result_json)
+        except (ValueError, TypeError):
+            job["result"] = None
+    job.pop("payload_json", None)
+    job.pop("result_json", None)
+    return job
+
+
+class JobStore:
+    """Durable jobs in the SQLite queue (WAL mode)."""
+
+    def __init__(self, db):
+        self.db = db
+
+    # -- create / read -------------------------------------------------
+    def create_job(self, kind, payload=None, idempotency_key=None,
+                   max_retries: int = 3) -> dict:
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError("kind must be a non-empty string")
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int):
+            raise TypeError("max_retries must be an integer")
+        if max_retries < 0:
+            raise ValueError("max_retries must not be negative")
+        if payload is not None and not isinstance(payload, dict):
+            raise TypeError("payload must be a dict or None")
+        if (idempotency_key is not None
+                and not isinstance(idempotency_key, str)):
+            raise TypeError("idempotency_key must be a string or None")
+        if idempotency_key is not None:
+            existing = self.db.query_one(
+                "SELECT * FROM jobs WHERE kind = ? AND idempotency_key = ?",
+                (kind, idempotency_key),
+            )
+            if existing is not None:
+                return _job_from_row(existing)
+        import json as _json
+
+        now = _now_iso()
+        cur = self.db.execute(
+            "INSERT INTO jobs (kind, payload_json, idempotency_key,"
+            " status, attempts, max_retries, result_json, error,"
+            " created_at, updated_at)"
+            " VALUES (?, ?, ?, 'queued', 0, ?, NULL, '', ?, ?)",
+            (kind, _json.dumps(payload or {}, ensure_ascii=False),
+             idempotency_key, max_retries, now, now),
+        )
+        return self.get_job(cur.lastrowid)
+
+    def get_job(self, job_id) -> dict | None:
+        if isinstance(job_id, bool) or not isinstance(job_id, int):
+            return None
+        try:
+            row = self.db.query_one("SELECT * FROM jobs WHERE id = ?",
+                                    (job_id,))
+        except OverflowError:
+            # An id too large for SQLite's 64-bit INTEGER is
+            # "not found", never a crash.
+            return None
+        return _job_from_row(row) if row is not None else None
+
+    def list_jobs(self, status: str | None = None) -> list[dict]:
+        if status is None:
+            rows = self.db.query("SELECT * FROM jobs ORDER BY id")
+        else:
+            rows = self.db.query(
+                "SELECT * FROM jobs WHERE status = ? ORDER BY id",
+                (status,))
+        return [_job_from_row(r) for r in rows]
+
+    # -- transitions ----------------------------------------------------
+    def _transition(self, job_id, target: str, **updates) -> dict:
+        job = self.get_job(job_id)
+        if job is None:
+            raise ValueError(f"job {job_id} not found")
+        if target not in JOB_TRANSITIONS.get(job["status"], set()):
+            raise ValueError(
+                f"illegal job transition: {job['status']} -> {target}")
+        return self._update(job, target, **updates)
+
+    def _update(self, job: dict, status: str, **updates) -> dict:
+        import json as _json
+
+        sets = ["status = ?", "updated_at = ?"]
+        params: list = [status, _now_iso()]
+        if "result" in updates:
+            sets.append("result_json = ?")
+            params.append(
+                None if updates["result"] is None
+                else _json.dumps(updates["result"], ensure_ascii=False))
+        if "error" in updates:
+            sets.append("error = ?")
+            params.append(str(updates["error"] or ""))
+        if "attempts" in updates:
+            sets.append("attempts = ?")
+            params.append(int(updates["attempts"]))
+        params.append(job["id"])
+        self.db.execute(
+            f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?",
+            tuple(params),
+        )
+        return self.get_job(job["id"])
+
+    def start_job(self, job_id) -> dict:
+        return self._transition(job_id, "running")
+
+    def complete_job(self, job_id, result=None) -> dict:
+        return self._transition(job_id, "done", result=result)
+
+    def fail_job(self, job_id, error=None) -> dict:
+        # A job only fails while it is running — failing a queued,
+        # held or terminal job is an illegal transition.
+        job = self.get_job(job_id)
+        if job is None:
+            raise ValueError(f"job {job_id} not found")
+        if job["status"] != "running":
+            raise ValueError(
+                f"illegal job transition: {job['status']} -> failed")
+        attempts = int(job["attempts"]) + 1
+        target = "failed" if attempts > int(job["max_retries"]) else "queued"
+        return self._update(job, target, attempts=attempts,
+                            error=error or "")
+
+    def hold_job(self, job_id) -> dict:
+        return self._transition(job_id, "held")
+
+    def release_job(self, job_id) -> dict:
+        return self._transition(job_id, "queued")
+
+
 class Run:
     """One chat turn: its stage, its stop state, its three latencies."""
 

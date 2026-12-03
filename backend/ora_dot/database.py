@@ -73,7 +73,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -105,7 +105,13 @@ CREATE TABLE IF NOT EXISTS audit_events (
     target TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL,
-    duration_ms INTEGER NOT NULL DEFAULT 0
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    arguments_hash TEXT NOT NULL DEFAULT '',
+    prev_hash TEXT NOT NULL DEFAULT '',
+    entry_hash TEXT NOT NULL DEFAULT '',
+    approval_id TEXT,
+    provenance TEXT NOT NULL DEFAULT '[]',
+    result TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS memory_items (
@@ -114,8 +120,55 @@ CREATE TABLE IF NOT EXISTS memory_items (
     kind TEXT NOT NULL,
     content TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'proposed',
+    provenance TEXT NOT NULL DEFAULT 'derived-from-untrusted',
+    confidence REAL NOT NULL DEFAULT 0.5,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+-- X1 (Dot 10/10 Stage 1): durable job queue — one row per job, with
+-- an idempotency key, capped retries and a state machine (see runs.py
+-- JOB_TRANSITIONS). payload_json / result_json hold the job's input
+-- and outcome as JSON; error is the last failure's message.
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_retries INTEGER NOT NULL DEFAULT 3,
+    result_json TEXT,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id);
+CREATE INDEX IF NOT EXISTS idx_jobs_idempotency
+    ON jobs(kind, idempotency_key);
+
+-- X1: memory embeddings — one row per stored embedding, keyed to its
+-- memory item. forget_memory deletes these with the item (cascade).
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES memory_items(id),
+    embedding_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_item
+    ON memory_embeddings(item_id);
+
+-- X1: memory summaries — one row per summary, source_item_ids as a
+-- JSON list of the memory items it was built from. forget_memory
+-- drops the forgotten id from the list and deletes the row only when
+-- the list becomes empty.
+CREATE TABLE IF NOT EXISTS memory_summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL DEFAULT '',
+    source_item_ids TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS documents (
@@ -862,6 +915,79 @@ CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
 """)
 
 
+    @staticmethod
+    def _migrate_v21(conn: sqlite3.Connection) -> None:
+        """Idempotent v21 migration: X1 core bus (Dot 10/10 Stage 1).
+
+        - audit_events gains the hash-chain columns (arguments_hash,
+          prev_hash, entry_hash) plus approval_id / provenance /
+          result, so a database created by an older version can hold
+          chained entries. ALTER TABLE ... ADD COLUMN only when the
+          column is missing.
+        - memory_items gains provenance + confidence (same rule).
+        - jobs / memory_embeddings / memory_summaries tables (CREATE
+          TABLE / CREATE INDEX IF NOT EXISTS — safe to run twice, or
+          on a fresh database where _SCHEMA already created them).
+        """
+        for table, columns in (
+            ("audit_events", (
+                ("arguments_hash", "TEXT NOT NULL DEFAULT ''"),
+                ("prev_hash", "TEXT NOT NULL DEFAULT ''"),
+                ("entry_hash", "TEXT NOT NULL DEFAULT ''"),
+                ("approval_id", "TEXT"),
+                ("provenance", "TEXT NOT NULL DEFAULT '[]'"),
+                ("result", "TEXT NOT NULL DEFAULT ''"),
+            )),
+            ("memory_items", (
+                ("provenance",
+                 "TEXT NOT NULL DEFAULT 'derived-from-untrusted'"),
+                ("confidence", "REAL NOT NULL DEFAULT 0.5"),
+            )),
+        ):
+            existing = {r[1] for r in conn.execute(
+                f"PRAGMA table_info({table})")}
+            for column, ddl in columns:
+                if column not in existing:
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_retries INTEGER NOT NULL DEFAULT 3,
+    result_json TEXT,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id);
+CREATE INDEX IF NOT EXISTS idx_jobs_idempotency
+    ON jobs(kind, idempotency_key);
+
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES memory_items(id),
+    embedding_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_item
+    ON memory_embeddings(item_id);
+
+CREATE TABLE IF NOT EXISTS memory_summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL DEFAULT '',
+    source_item_ids TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+""")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -884,6 +1010,8 @@ CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
 #   v18 is lane H (notifications + model_downloads).
 #   v19 is lane J (scheduled_tasks.task_type + scheduled_drafts).
 #   v20 is lane K (watched_folders).
+#   v21 is X1 (Dot 10/10 Stage 1: audit hash-chain columns,
+#   memory provenance/confidence, jobs/embeddings/summaries).
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 #   v20 (lane K): watched_folders.
@@ -901,6 +1029,7 @@ MIGRATIONS = [
     (18, Database._migrate_v18),
     (19, Database._migrate_v19),
     (20, Database._migrate_v20),
+    (21, Database._migrate_v21),
 ]
 
 
