@@ -23,7 +23,7 @@ from ..backup import backup_router
 from ..config import Settings
 from ..database import Database
 from ..downloads import downloads_router
-from ..models import OllamaAdapter
+from ..models import OllamaAdapter, ResourceArbiter, estimate_prompt_bytes
 from ..notifications import notifications_router
 from ..runs import RunRegistry
 
@@ -221,6 +221,48 @@ class ChatRequest(BaseModel):
 chat_router = APIRouter()
 
 
+def _admission_refusal(settings: Settings, message: str) -> str | None:
+    """X2 admission control for POST /api/chat (contract §7).
+
+    Estimates the prompt's KV cache and asks an arbiter on the
+    LARGEST supported tier (24 GB) whether the model's weights +
+    that KV fit. Returns a clear refusal message when they cannot
+    fit on any tier, else None. A fresh arbiter per call keeps this
+    stateless: the one-active-run slot in runs.py is what
+    serialises real runs. Never raises — any estimation failure
+    lets the normal path handle the prompt.
+
+    Why the 24 GB bound, not the 8 GB one: the run itself already
+    rejects a single message over the context window before the
+    model is called (agent.py, failure kind "message_too_long"),
+    so an over-window message must still REACH the run to fail
+    there — a 125k-char message is refused inside the run, not at
+    the HTTP layer. This HTTP gate is the last-resort OOM backstop
+    for prompts no supported tier could ever load (a ~570k-char
+    stuffing prompt needs ~26 GB of weights + KV).
+    """
+    try:
+        kv_bytes = estimate_prompt_bytes(
+            message,
+            kv_cache_type=getattr(settings, "ollama_kv_cache_type", "f16"))
+    except ValueError:
+        return None
+    try:
+        arbiter = ResourceArbiter(settings, tier="24gb")
+        decision = arbiter.request(
+            settings.model or "qwen3:8b",
+            5_200_000_000 + kv_bytes, "interactive")
+    except Exception:  # noqa: BLE001 — admission must never break chat
+        return None
+    if decision.outcome == "deny":
+        return (
+            "Message too long for the available GPU memory (admission "
+            "refused): the model weights plus this message's context "
+            "do not fit the GPU budget. Try a shorter message or a "
+            "smaller model.")
+    return None
+
+
 async def _execute_run(app, run, system_addendum: str | None = None) -> None:
     """Worker task for one chat run. Runs the agent loop under the
     one-active-run slot, then records the terminal state.
@@ -312,7 +354,17 @@ async def chat(body: ChatRequest, request: Request):
     """Start a chat run. Returns the run at once — the reply arrives by
     polling GET /api/chat/runs/{run_id}. The old synchronous reply is
     gone on purpose: a 68-second answer with no Stop was the P0 finding
-    this endpoint fixes."""
+    this endpoint fixes.
+
+    X2 admission control runs first: a context-stuffing prompt whose
+    weights + KV cache cannot fit ANY supported GPU tier is refused
+    here (413, clear message) instead of being queued and OOMing
+    Ollama.
+    """
+    settings = _settings(request)
+    refusal = _admission_refusal(settings, body.message)
+    if refusal is not None:
+        return JSONResponse({"error": refusal}, status_code=413)
     registry: RunRegistry = request.app.state.runs
     run = registry.create(
         message=body.message,

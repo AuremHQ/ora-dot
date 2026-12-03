@@ -33,6 +33,152 @@ def _default_data_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "data"
 
 
+# ---------------------------------------------------------------------------
+# X2 — resource arbiter: tier budgets + Ollama server settings (contract §7)
+# ---------------------------------------------------------------------------
+
+GiB = 1024 ** 3
+MiB = 1024 ** 2
+
+# KV cache bytes per element: f16 = 2 B, q8_0 = 1 B (~half of f16),
+# q4_0 = 0.5 B (~a quarter). (Contract §7.)
+_KV_BYTES_PER_ELEMENT: dict[str, float] = {
+    "f16": 2.0, "q8_0": 1.0, "q4_0": 0.5}
+
+# Keep-alive values Ollama accepts: "0" (unload at once) or a
+# number plus a unit (s/m/h), e.g. "5m", "1h".
+_KEEP_ALIVE_RE = re.compile(r"^(0|\d+[smh])$")
+
+# VRAM totals per tier (contract §7). "cpu" has no GPU total — its
+# budget comes from the system RAM size the caller passes in.
+_TIER_TOTALS: dict[str, int] = {
+    "4gb": 4 * GiB, "6gb": 6 * GiB, "8gb": 8 * GiB,
+    "12gb": 12 * GiB, "16gb": 16 * GiB, "24gb": 24 * GiB}
+
+# qwen3:8b reference numbers (L6: the brain stays qwen3:8b).
+_QWEN3_8B_WEIGHTS = 5_200_000_000
+_SD15_MEDIA_BYTES = 2 * GiB
+
+
+def tier_for_total_vram(total_vram_bytes) -> str:
+    """The tier for a GPU's total VRAM (contract §7).
+
+    None / 0 / negative / non-numeric means no usable GPU, so
+    "cpu". Boundaries are inclusive: exactly 8 GiB is the 8 GB tier.
+    """
+    if isinstance(total_vram_bytes, bool) \
+            or not isinstance(total_vram_bytes, (int, float)):
+        return "cpu"
+    if total_vram_bytes <= 0:
+        return "cpu"
+    if total_vram_bytes <= 4 * GiB:
+        return "4gb"
+    if total_vram_bytes <= 6 * GiB:
+        return "6gb"
+    if total_vram_bytes <= 8 * GiB:
+        return "8gb"
+    if total_vram_bytes <= 12 * GiB:
+        return "12gb"
+    if total_vram_bytes <= 16 * GiB:
+        return "16gb"
+    return "24gb"
+
+
+def kv_cache_bytes(num_ctx, kv_cache_type, *, layers=36, kv_heads=8,
+                   head_dim=128) -> int:
+    """KV-cache bytes for a context window.
+
+    KV bytes = 2 * layers * kv_heads * head_dim * bytes_per_elem *
+    num_ctx. The defaults (36 layers, 8 KV heads, 128 head dim) are
+    qwen3:8b's published dims (L6). Raises ValueError on a bad
+    window or an unknown KV type — never silently guesses.
+    """
+    if isinstance(num_ctx, bool) or not isinstance(num_ctx, int):
+        raise ValueError(  # noqa: TRY004 — X2 tests require ValueError
+            f"num_ctx must be an int, got {num_ctx!r}")
+    if num_ctx < 0:
+        raise ValueError(f"num_ctx must not be negative, got {num_ctx}")
+    if kv_cache_type not in _KV_BYTES_PER_ELEMENT:
+        raise ValueError(
+            f"unknown kv_cache_type {kv_cache_type!r}; "
+            "expected one of f16, q8_0, q4_0")
+    per_token = (2 * layers * kv_heads * head_dim
+                 * _KV_BYTES_PER_ELEMENT[kv_cache_type])
+    return int(per_token * num_ctx)
+
+
+def tier_budget(tier, *, num_ctx=12288, kv_cache_type="f16",
+                weights_bytes=_QWEN3_8B_WEIGHTS,
+                media_bytes=_SD15_MEDIA_BYTES,
+                total_bytes=None) -> dict:
+    """The VRAM budget for one tier (contract §7).
+
+    The budget is computed at num_ctx 12288 (L3) unless told
+    otherwise. Safety margin = max(512 MiB, 5% of the tier total).
+    ``fits_llm`` means weights + KV + margin fit; ``fits_llm_plus_
+    media`` means weights + KV + media model + margin fit. "cpu"
+    needs ``total_bytes`` (the system RAM size) and raises
+    ValueError without it. Bad inputs fail loudly, never silently.
+    """
+    if not isinstance(tier, str) or (
+            tier not in _TIER_TOTALS and tier != "cpu"):
+        raise ValueError(f"unknown tier {tier!r}")
+    if isinstance(num_ctx, bool) or not isinstance(num_ctx, int) \
+            or num_ctx <= 0:
+        raise ValueError(f"num_ctx must be a positive int, got {num_ctx!r}")
+    if isinstance(weights_bytes, bool) \
+            or not isinstance(weights_bytes, int) or weights_bytes < 0:
+        raise ValueError(
+            f"weights_bytes must be a non-negative int, got {weights_bytes!r}")
+    if isinstance(media_bytes, bool) \
+            or not isinstance(media_bytes, int) or media_bytes < 0:
+        raise ValueError(
+            f"media_bytes must be a non-negative int, got {media_bytes!r}")
+    kv_bytes = kv_cache_bytes(num_ctx, kv_cache_type)
+    if tier == "cpu":
+        if isinstance(total_bytes, bool) \
+                or not isinstance(total_bytes, int) or total_bytes <= 0:
+            raise ValueError(
+                "tier 'cpu' needs total_bytes (system RAM size)")
+        total = total_bytes
+    else:
+        total = _TIER_TOTALS[tier]
+    safety_margin = max(512 * MiB, int(total * 0.05))
+    used = weights_bytes + kv_bytes + media_bytes
+    return {
+        "tier": tier,
+        "total_bytes": total,
+        "weights_bytes": weights_bytes,
+        "kv_bytes": kv_bytes,
+        "media_bytes": media_bytes,
+        "safety_margin_bytes": safety_margin,
+        "used_bytes": used,
+        "free_bytes": total - safety_margin - used,
+        "fits_llm": (weights_bytes + kv_bytes + safety_margin) <= total,
+        "fits_llm_plus_media": (used + safety_margin) <= total,
+    }
+
+
+def ollama_settings_for_tier(tier) -> dict:
+    """The Ollama server settings for one tier (contract §7).
+
+    max_loaded_models is 1 on tiers <= 8 GB and stays 1 on larger
+    tiers too until a measurement proves more is safe;
+    num_parallel is 1 unless measured. Raises ValueError on an
+    unknown tier.
+    """
+    if not isinstance(tier, str) or (
+            tier not in _TIER_TOTALS and tier != "cpu"):
+        raise ValueError(f"unknown tier {tier!r}")
+    return {
+        "flash_attention": True,
+        "kv_cache_type": "f16",
+        "max_loaded_models": 1,
+        "num_parallel": 1,
+        "keep_alive": "5m",
+    }
+
+
 @dataclass
 class Settings:
     data_dir: Path = _default_data_dir()
@@ -140,6 +286,18 @@ class Settings:
     # so a full history cannot starve the answer. Env:
     # ORA_DOT_CONTEXT_RESERVE_TOKENS.
     context_reserve_tokens: int = 1024
+    # X2 (resource arbiter): the Ollama server settings Dot owns.
+    # Env: OLLAMA_FLASH_ATTENTION / OLLAMA_KV_CACHE_TYPE /
+    # OLLAMA_MAX_LOADED_MODELS / OLLAMA_NUM_PARALLEL / OLLAMA_KEEP_ALIVE.
+    # KV cache type f16 is the default; q8_0 is ~half the KV memory
+    # of f16 and q4_0 ~a quarter (contract §7). Keep-alive "0"
+    # unloads a model at once; the default "5m" keeps it loaded for
+    # five minutes after the last use.
+    ollama_flash_attention: bool = True
+    ollama_kv_cache_type: str = "f16"
+    ollama_max_loaded_models: int = 1
+    ollama_num_parallel: int = 1
+    ollama_keep_alive: str = "5m"
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
         """A gitignored local.env that survives updates: values set
@@ -251,7 +409,42 @@ class Settings:
                 s.context_reserve_tokens = max(0, int(v))
             except ValueError:
                 pass
+        # X2 Ollama server settings (contract §7). Parsing is
+        # forgiving by design: an unrecognised value falls back to
+        # the default instead of crashing startup.
+        if (raw := _pick("OLLAMA_FLASH_ATTENTION")) is not None:
+            s.ollama_flash_attention = (
+                raw.strip().lower() not in {"0", "false", "no", "off"})
+        if (raw := _pick("OLLAMA_KV_CACHE_TYPE")) is not None:
+            v = raw.strip().lower()
+            s.ollama_kv_cache_type = (
+                v if v in _KV_BYTES_PER_ELEMENT else "f16")
+        if (raw := _pick("OLLAMA_MAX_LOADED_MODELS")) is not None:
+            try:
+                s.ollama_max_loaded_models = max(1, int(raw.strip()))
+            except ValueError:
+                s.ollama_max_loaded_models = 1
+        if (raw := _pick("OLLAMA_NUM_PARALLEL")) is not None:
+            try:
+                s.ollama_num_parallel = max(1, int(raw.strip()))
+            except ValueError:
+                s.ollama_num_parallel = 1
+        if (raw := _pick("OLLAMA_KEEP_ALIVE")) is not None:
+            v = raw.strip()
+            s.ollama_keep_alive = (
+                v if _KEEP_ALIVE_RE.match(v) else "5m")
         return s
+
+    def ollama_server_env(self) -> dict[str, str]:
+        """The five OLLAMA_* server variables, as strings, for
+        spawning or configuring the Ollama server (contract §7)."""
+        return {
+            "OLLAMA_FLASH_ATTENTION": "1" if self.ollama_flash_attention else "0",
+            "OLLAMA_KV_CACHE_TYPE": self.ollama_kv_cache_type,
+            "OLLAMA_MAX_LOADED_MODELS": str(self.ollama_max_loaded_models),
+            "OLLAMA_NUM_PARALLEL": str(self.ollama_num_parallel),
+            "OLLAMA_KEEP_ALIVE": self.ollama_keep_alive,
+        }
 
     def num_ctx_for(self, model: str | None,
                     parameter_size: str | None = None) -> int:
