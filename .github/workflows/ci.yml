@@ -1,0 +1,109 @@
+# CI for ora-dot (C2 of the CI test-floor program).
+#
+# Triggers: pull_request (which includes draft PRs) and push to main.
+# NEVER pull_request_target: it runs untrusted PR code with write secrets.
+#
+# permissions: contents:read only. No secrets are used anywhere in this file.
+#
+# No paths filters are set on purpose: both jobs run on every PR and push,
+# so a PR touching backend code always runs the backend job and a PR touching
+# the frontend always runs the frontend job. A paths filter that let a PR
+# skip an affected job would be a silent hole.
+#
+# Third-party actions are pinned to full commit SHAs with a version comment.
+# actions/checkout v4 and actions/setup-node v4 SHAs were resolved from the
+# v4 tags via the GitHub API on 2026-12-03.
+#
+# Python: the runner's pre-installed Python 3.12 is used (ubuntu-latest is
+# Ubuntu 24.04, whose system Python is 3.12), with a version assertion step.
+# actions/setup-python was deliberately NOT used: its v5 commit SHA could
+# not be verified at authoring time (the tag lookup was rate-limited), and
+# this workflow never pins an action to an unverified SHA. A later update
+# may switch to actions/setup-python once its SHA is verified.
+#
+# Frontend job status: it goes green only once C4 lands. C4 adds .nvmrc
+# (setup-node reads the Node version from it), the "lint" script and the
+# "test" (vitest) script. Until then the frontend job fails at setup-node
+# (.nvmrc missing) or at the missing scripts. That is EXPECTED, not a
+# workflow defect. Do not weaken the workflow to pass without lint/tests.
+#
+# Backend job skips (OWED-HARDWARE, visible reason in each case):
+# - tests/test_installer.py (whole file, 12 tests): Windows installer
+#   packaging (NSIS exe, CRLF launcher). Needs a Windows runner.
+# - tests/test_tools.py::test_browser_fallback_available_needs_worker_or_playwright:
+#   needs a Playwright browser or a live worker, neither present on
+#   ubuntu-latest. Proven environmental on main (Step 0.3 baseline).
+# The first CI run may reveal further environment-dependent failures; add
+# them to this skip list with a reason instead of hiding them.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js from .nvmrc
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # actions/setup-node v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build (tsc + vite build)
+        working-directory: frontend
+        run: npm run build
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+      - name: Test (vitest)
+        working-directory: frontend
+        run: npm run test
+
+  backend:
+    name: backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+        with:
+          persist-credentials: false
+      - name: Confirm Python 3.12
+        run: |
+          python3.12 --version
+          python3.12 -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version"
+      - name: Create virtual environment
+        run: python3.12 -m venv .venv
+      - name: Install dependencies
+        run: |
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/pip install ruff
+      - name: Ruff (repo root)
+        run: .venv/bin/ruff check .
+      - name: Pytest
+        run: >-
+          .venv/bin/python -m pytest -q
+          --ignore=tests/test_installer.py
+          --deselect tests/test_tools.py::test_browser_fallback_available_needs_worker_or_playwright
