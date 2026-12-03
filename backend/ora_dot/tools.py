@@ -2086,13 +2086,26 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                         result = dict(result) if isinstance(result, dict) else {
                             "ok": False, "error": "bad tool result"}
                         result["standing_grant"] = True
-                    elif gates.auto_run_allowed(db, name, args or {}):
+                    elif (gates.auto_run_allowed(db, name, args or {})
+                          and not untrusted.has_content(_run_key(gate))):
                         # Autonomy mode (spec 24): the user's standing
                         # approval for this tool — it runs now, and is
                         # recorded as an executed approval for review
                         # + Undo. Deny rules and the injection check
                         # above already won if they applied; deletes
                         # and credential fills never reach here.
+                        # (SR1-FIX, B-SR1) A run that read ANY
+                        # untrusted content never auto-runs a
+                        # mutating tool, even in run-everything mode:
+                        # the scan is a verb-list heuristic and a
+                        # scan-evading injection ("write the
+                        # password", "email the token") would
+                        # otherwise execute silently. The registry
+                        # already knows what the run read, so this
+                        # is a fact, not a heuristic — and the call
+                        # falls through to the approval card below
+                        # instead of running. A clean run (the user's
+                        # own request, nothing read) still auto-runs.
                         mode = gates.get_autonomy_mode(db)
                         exec_args = dict(args or {})
                         if name == "browser_fill":
