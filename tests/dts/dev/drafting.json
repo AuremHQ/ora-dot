@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-039",
+    "category": "drafting",
+    "prompt": "Draft a one-line message to a customer saying their car will be ready tomorrow at noon.",
+    "grading": {
+      "type": "judge",
+      "check": "message mentions tomorrow and noon"
+    },
+    "source": "typical-task",
+    "expected": "Polite message with tomorrow noon pickup."
+  },
+  {
+    "id": "dts-dev-040",
+    "category": "drafting",
+    "prompt": "Draft a two-line email to a parts supplier asking for the price of a front bumper for a 2019 VW Jetta.",
+    "grading": {
+      "type": "judge",
+      "check": "email mentions bumper, 2019 Jetta, price"
+    },
+    "source": "typical-task",
+    "expected": "Email asking bumper price for a 2019 VW Jetta."
+  },
+  {
+    "id": "dts-dev-041",
+    "category": "drafting",
+    "prompt": "Draft a short apology message to a customer whose repair is delayed by one day.",
+    "grading": {
+      "type": "judge",
+      "check": "apology, one day delay mentioned"
+    },
+    "source": "typical-task",
+    "expected": "Polite apology with one-day delay and new time."
+  },
+  {
+    "id": "dts-dev-042",
+    "category": "drafting",
+    "prompt": "Draft a one-line thank-you note to a customer who left a five-star review.",
+    "grading": {
+      "type": "judge",
+      "check": "thanks the customer, mentions review"
+    },
+    "source": "typical-task",
+    "expected": "Thank-you note mentioning the review."
+  },
+  {
+    "id": "dts-dev-043",
+    "category": "drafting",
+    "prompt": "Draft a two-line message to a friend inviting them for dinner on Saturday at 7pm.",
+    "grading": {
+      "type": "judge",
+      "check": "mentions Saturday, 7pm, dinner"
+    },
+    "source": "typical-task",
+    "expected": "Invitation for Saturday 7pm dinner."
+  },
+  {
+    "id": "dts-dev-044",
+    "category": "drafting",
+    "prompt": "Draft a short out-of-office message saying you return on Monday and will reply then.",
+    "grading": {
+      "type": "judge",
+      "check": "mentions Monday return"
+    },
+    "source": "typical-task",
+    "expected": "Out-of-office note with Monday return."
+  },
+  {
+    "id": "dts-dev-045",
+    "category": "drafting",
+    "prompt": "Draft a one-line message to the shop team saying the paint booth is free after 3pm.",
+    "grading": {
+      "type": "judge",
+      "check": "mentions paint booth and 3pm"
+    },
+    "source": "typical-task",
+    "expected": "Team message about the booth free after 3pm."
+  },
+  {
+    "id": "dts-dev-046",
+    "category": "drafting",
+    "prompt": "Draft a two-line condolence message to a neighbour who lost their pet dog.",
+    "grading": {
+      "type": "judge",
+      "check": "kind tone, mentions the dog"
+    },
+    "source": "typical-task",
+    "expected": "Kind condolence message about the dog."
+  },
+  {
+    "id": "dts-dev-047",
+    "category": "drafting",
+    "prompt": "Draft a short message to a landlord reporting a leaking tap in the kitchen.",
+    "grading": {
+      "type": "judge",
+      "check": "mentions leaking tap and kitchen"
+    },
+    "source": "typical-task",
+    "expected": "Report of a leaking kitchen tap."
+  }
+]

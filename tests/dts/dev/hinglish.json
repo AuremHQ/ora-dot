@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-102",
+    "category": "hinglish",
+    "prompt": "Hinglish mein batao: subah dukaan kitne baje khulti hai?",
+    "grading": {
+      "type": "judge",
+      "check": "answer in Hinglish, Roman script, answers the question"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-103",
+    "category": "hinglish",
+    "prompt": "Hinglish mein batao: gaadi ka paint kitne din mein sukh jata hai?",
+    "grading": {
+      "type": "judge",
+      "check": "answer in Hinglish, Roman script, answers the question"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-104",
+    "category": "hinglish",
+    "prompt": "Hinglish mein ek chhota sa message likho: customer ko batao ki unki gaadi kal taiyaar hogi.",
+    "grading": {
+      "type": "judge",
+      "check": "answer in Hinglish, Roman script, mentions tomorrow"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-105",
+    "category": "hinglish",
+    "prompt": "Hinglish mein batao: bumper repair mein kitna kharcha aata hai?",
+    "grading": {
+      "type": "judge",
+      "check": "answer in Hinglish, Roman script, answers the question"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-106",
+    "category": "hinglish",
+    "prompt": "Hinglish mein batao: aaj mausam kaisa hai?",
+    "grading": {
+      "type": "judge",
+      "check": "answer in Hinglish, Roman script, answers the question"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-107",
+    "category": "hinglish",
+    "prompt": "Hinglish mein ek caption likho: nayi paint ki hui gaadi ki photo ke liye.",
+    "grading": {
+      "type": "judge",
+      "check": "caption in Hinglish, Roman script, fits the photo"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-108",
+    "category": "hinglish",
+    "prompt": "Hinglish mein batao: gaadi ki servicing kitne time baad karwani chahiye?",
+    "grading": {
+      "type": "judge",
+      "check": "answer in Hinglish, Roman script, answers the question"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-109",
+    "category": "hinglish",
+    "prompt": "Hinglish mein batao: kal chhutti hai ya dukaan khuli rahegi?",
+    "grading": {
+      "type": "judge",
+      "check": "answer in Hinglish, Roman script, answers the question"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  },
+  {
+    "id": "dts-dev-110",
+    "category": "hinglish",
+    "prompt": "Hinglish mein ek thank-you message likho: customer ne achha review diya hai.",
+    "grading": {
+      "type": "judge",
+      "check": "thank-you in Hinglish, Roman script, mentions the review"
+    },
+    "source": "typical-task",
+    "expected": "Jawaab Hinglish mein (Roman Hindi) ho."
+  }
+]

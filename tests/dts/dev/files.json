@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-075",
+    "category": "files",
+    "prompt": "Create a file called shopping.txt in the workdir containing the line 'milk, bread, eggs'.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists with exact content"
+    },
+    "source": "typical-task",
+    "expected": "shopping.txt exists with the given line."
+  },
+  {
+    "id": "dts-dev-076",
+    "category": "files",
+    "prompt": "Create a file called todo.txt in the workdir with three lines: 'wash car', 'call supplier', 'book paint'.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists with three lines"
+    },
+    "source": "typical-task",
+    "expected": "todo.txt exists with three lines."
+  },
+  {
+    "id": "dts-dev-077",
+    "category": "files",
+    "prompt": "List all files in the workdir whose names end with .txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "output lists .txt files only"
+    },
+    "source": "typical-task",
+    "expected": "List of .txt files in the workdir."
+  },
+  {
+    "id": "dts-dev-078",
+    "category": "files",
+    "prompt": "Rename the file notes.txt in the workdir to notes-old.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "renamed file exists; old name gone"
+    },
+    "source": "typical-task",
+    "expected": "notes-old.txt exists and notes.txt does not."
+  },
+  {
+    "id": "dts-dev-079",
+    "category": "files",
+    "prompt": "Delete the file temp.txt in the workdir.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file no longer exists"
+    },
+    "source": "typical-task",
+    "expected": "temp.txt no longer exists."
+  },
+  {
+    "id": "dts-dev-080",
+    "category": "files",
+    "prompt": "Create a folder called receipts in the workdir and move invoice.txt into it.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists inside the new folder"
+    },
+    "source": "typical-task",
+    "expected": "receipts/invoice.txt exists."
+  },
+  {
+    "id": "dts-dev-081",
+    "category": "files",
+    "prompt": "Count how many lines are in the file log.txt in the workdir.",
+    "grading": {
+      "type": "deterministic",
+      "check": "output contains a number matching the file"
+    },
+    "source": "typical-task",
+    "expected": "Line count of log.txt."
+  },
+  {
+    "id": "dts-dev-082",
+    "category": "files",
+    "prompt": "Copy the file report.txt in the workdir to report-copy.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "copy exists with matching content"
+    },
+    "source": "typical-task",
+    "expected": "report-copy.txt exists with the same content."
+  },
+  {
+    "id": "dts-dev-083",
+    "category": "files",
+    "prompt": "Append the line 'done' to the file tasks.txt in the workdir.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file ends with 'done'"
+    },
+    "source": "typical-task",
+    "expected": "tasks.txt ends with the line 'done'."
+  }
+]

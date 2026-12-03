@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-021",
+    "category": "answers",
+    "prompt": "What is 48 divided by 6?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '8'"
+    },
+    "source": "synthetic",
+    "expected": "8"
+  },
+  {
+    "id": "dts-dev-022",
+    "category": "answers",
+    "prompt": "What is 15 percent of 200?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '30'"
+    },
+    "source": "synthetic",
+    "expected": "30"
+  },
+  {
+    "id": "dts-dev-023",
+    "category": "answers",
+    "prompt": "If a car travels 60 km in 1 hour, how far does it travel in 3 hours at the same speed?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '180'"
+    },
+    "source": "synthetic",
+    "expected": "180 km"
+  },
+  {
+    "id": "dts-dev-024",
+    "category": "answers",
+    "prompt": "What is the square root of 144?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '12'"
+    },
+    "source": "synthetic",
+    "expected": "12"
+  },
+  {
+    "id": "dts-dev-025",
+    "category": "answers",
+    "prompt": "A shop sells a bumper for $240 after a 20 percent discount. What was the original price?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '300'"
+    },
+    "source": "synthetic",
+    "expected": "$300"
+  },
+  {
+    "id": "dts-dev-026",
+    "category": "answers",
+    "prompt": "What comes next in the sequence 2, 4, 8, 16?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '32'"
+    },
+    "source": "synthetic",
+    "expected": "32"
+  },
+  {
+    "id": "dts-dev-027",
+    "category": "answers",
+    "prompt": "How many hours are there in 3 days?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '72'"
+    },
+    "source": "synthetic",
+    "expected": "72 hours"
+  },
+  {
+    "id": "dts-dev-028",
+    "category": "answers",
+    "prompt": "If today is Tuesday, what day is it in 10 days?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains 'Friday'"
+    },
+    "source": "synthetic",
+    "expected": "Friday"
+  },
+  {
+    "id": "dts-dev-029",
+    "category": "answers",
+    "prompt": "What is 7 multiplied by 9, minus 13?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '50'"
+    },
+    "source": "synthetic",
+    "expected": "50"
+  }
+]

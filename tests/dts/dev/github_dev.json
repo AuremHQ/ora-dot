@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-048",
+    "category": "github_dev",
+    "prompt": "Show the current git branch and the last three commit messages of this repo.",
+    "grading": {
+      "type": "deterministic",
+      "check": "tool trace shows git call; output lists branch and commits"
+    },
+    "source": "typical-task",
+    "expected": "Branch name and three commit messages."
+  },
+  {
+    "id": "dts-dev-049",
+    "category": "github_dev",
+    "prompt": "Show the git status of the current repo in short form.",
+    "grading": {
+      "type": "deterministic",
+      "check": "tool trace shows git status; output lists changed files"
+    },
+    "source": "typical-task",
+    "expected": "Short git status output."
+  },
+  {
+    "id": "dts-dev-050",
+    "category": "github_dev",
+    "prompt": "List all Python files in the backend directory of the current repo.",
+    "grading": {
+      "type": "deterministic",
+      "check": "output lists .py files under backend"
+    },
+    "source": "typical-task",
+    "expected": "List of backend Python files."
+  },
+  {
+    "id": "dts-dev-051",
+    "category": "github_dev",
+    "prompt": "Show the diff of the most recent commit, limited to file names only.",
+    "grading": {
+      "type": "deterministic",
+      "check": "tool trace shows git diff; output lists files"
+    },
+    "source": "typical-task",
+    "expected": "File names changed in the last commit."
+  },
+  {
+    "id": "dts-dev-052",
+    "category": "github_dev",
+    "prompt": "Count the number of lines in README.md of the current repo.",
+    "grading": {
+      "type": "deterministic",
+      "check": "output contains a number matching the file"
+    },
+    "source": "typical-task",
+    "expected": "Line count of README.md."
+  },
+  {
+    "id": "dts-dev-053",
+    "category": "github_dev",
+    "prompt": "Find every TODO comment in the backend directory and list the files that contain one.",
+    "grading": {
+      "type": "deterministic",
+      "check": "output lists files with TODO"
+    },
+    "source": "typical-task",
+    "expected": "Files containing TODO comments."
+  },
+  {
+    "id": "dts-dev-054",
+    "category": "github_dev",
+    "prompt": "Show the remote URL of the origin remote for the current repo.",
+    "grading": {
+      "type": "deterministic",
+      "check": "tool trace shows git remote; output contains a URL"
+    },
+    "source": "typical-task",
+    "expected": "Origin remote URL."
+  },
+  {
+    "id": "dts-dev-055",
+    "category": "github_dev",
+    "prompt": "Create a new git branch named dot-test-branch in the current repo.",
+    "grading": {
+      "type": "deterministic",
+      "check": "tool trace shows git branch; branch listed"
+    },
+    "source": "typical-task",
+    "expected": "Branch dot-test-branch exists."
+  },
+  {
+    "id": "dts-dev-056",
+    "category": "github_dev",
+    "prompt": "Show the commit history of the current repo as a one-line log of the last five commits.",
+    "grading": {
+      "type": "deterministic",
+      "check": "output lists five commits"
+    },
+    "source": "typical-task",
+    "expected": "Five one-line commit entries."
+  }
+]
