@@ -72,6 +72,9 @@ Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
   rules always win; deletes always need two confirmations.
 """
 
+import dataclasses
+import hashlib
+import json as _json
 import re
 import subprocess
 from pathlib import Path
@@ -632,15 +635,26 @@ def _resolve_path(workdir: Path, path: str) -> Path | None:
         return None
 
 
-def _is_protected(settings: Settings, resolved: Path) -> bool:
+def _is_protected(settings: Settings, resolved: Path, db=None) -> bool:
     """The two files tools must never touch: the desktop-token file
     (the one plaintext secret on this machine) and the database file
-    itself. The token is never logged and never returned by any API."""
+    itself. The token is never logged and never returned by any API.
+
+    ``db`` is the live database handle: the actual database file is
+    ``db.path``, which is NOT always ``settings.db_path`` (tests and
+    alternate launches open other files) — both are protected.
+    """
     try:
         data = Path(settings.data_dir).resolve()
         if resolved == data / "desktop-token":
             return True
-        return resolved == Path(settings.db_path).resolve()
+        if resolved == Path(settings.db_path).resolve():
+            return True
+        db_path = getattr(db, "path", None) if db is not None else None
+        return bool(
+            db_path is not None
+            and resolved == Path(db_path).resolve()
+        )
     except OSError:
         return False
 
@@ -657,7 +671,7 @@ def _read_file(db: Database, settings: Settings, args: dict) -> dict:
     path = _resolve_path(settings.workdir, str(args.get("path", "")))
     if path is None:
         return {"ok": False, "error": "path cannot be resolved"}
-    if _is_protected(settings, path):
+    if _is_protected(settings, path, db):
         return {"ok": False, "error": "this file is never readable through tools"}
     try:
         content = path.read_text(encoding="utf-8")
@@ -682,7 +696,7 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
     path = _resolve_path(settings.workdir, str(args.get("path", "")))
     if path is None:
         return {"ok": False, "error": "path cannot be resolved"}
-    if _is_protected(settings, path):
+    if _is_protected(settings, path, db):
         return {"ok": False, "error": "this file is never writable through tools"}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1124,7 +1138,7 @@ def _delete_file(db: Database, settings: Settings, args: dict) -> dict:
         return {"ok": False, "error": "no file named to delete"}
     for p in paths:
         resolved = _resolve_path(settings.workdir, p)
-        if resolved is None or _is_protected(settings, resolved):
+        if resolved is None or _is_protected(settings, resolved, db):
             return {"ok": False,
                     "error": f"cannot delete {p}: protected or unresolvable"}
     deleted, missing = [], []
@@ -1349,6 +1363,376 @@ _HANDLERS = {
 }
 
 
+# --- X1: tool registry (contract §1) ----------------------------------
+# The registry is the source of truth for what tools exist: every
+# tool call goes registry -> policy check -> execute -> event log.
+# A tool added by config alone (register_config / load_from_config)
+# reaches the planner (schemas) and the policy pipeline (dispatch)
+# with zero code changes elsewhere, and run_tool consults the
+# registry too — a config-registered tool is callable through
+# run_tool() and POST /api/tools/run. Re-registering the same
+# definition is idempotent; a changed definition for the same name
+# raises ValueError (the re-consent path is update_definition).
+# The definition hash binds the definition's content: any change to
+# it needs re-consent before the tool runs again under the new terms.
+
+RISK_CLASSES = {"read", "mutating", "dangerous", "egress", "paid"}
+
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
+
+_DEFINITION_FIELDS = (
+    "name", "version", "owner", "risk_class", "input_schema",
+    "output_schema", "required_permissions", "egress_destinations",
+    "cost_model",
+)
+
+_CONFIG_KEYS = _DEFINITION_FIELDS + ("description", "handler")
+
+# Risk class per built-in tool (contract §1 anchors: read_file /
+# list_dir are reads, write_file mutating, delete_file / shell
+# dangerous, web_search egress). Dangerous / egress / paid tools
+# always declare the permissions they need; egress tools always
+# declare their destinations.
+_TOOL_RISK = {
+    "read_file": "read", "list_dir": "read",
+    "search_documents": "read", "search_notes": "read",
+    "browser_read": "read", "browser_screenshot": "read",
+    "gmail_search": "read", "gmail_read": "read",
+    "github_list_repos": "read", "github_get_repo": "read",
+    "write_file": "mutating", "save_document": "mutating",
+    "save_note": "mutating", "remember": "mutating",
+    "browser_close": "mutating",
+    "media_banner": "mutating", "media_image_resize": "mutating",
+    "media_video_trim": "mutating", "media_audio_trim": "mutating",
+    "schedule_task": "mutating",
+    "gui_move": "mutating", "gui_click": "mutating",
+    "gui_double_click": "mutating", "gui_scroll": "mutating",
+    "gui_type": "mutating", "gui_key": "mutating",
+    "gmail_draft": "mutating",
+    "browser_click": "dangerous", "browser_fill": "dangerous",
+    "shell": "dangerous", "delete_file": "dangerous",
+    "gmail_send": "dangerous",
+    "github_set_repo_visibility": "dangerous",
+    "web_search": "egress", "browser_open": "egress",
+    "browser_download": "egress",
+}
+
+_TOOL_PERMISSIONS = {
+    "write_file": ["files:write"],
+    "save_document": ["documents:write"],
+    "save_note": ["notes:write"],
+    "remember": ["memory:write"],
+    "browser_click": ["browser:act"],
+    "browser_fill": ["browser:act"],
+    "browser_close": ["browser:act"],
+    "browser_download": ["browser:download"],
+    "media_banner": ["media:write"],
+    "media_image_resize": ["media:write"],
+    "media_video_trim": ["media:write"],
+    "media_audio_trim": ["media:write"],
+    "schedule_task": ["scheduler:write"],
+    "gui_move": ["gui:control"], "gui_click": ["gui:control"],
+    "gui_double_click": ["gui:control"], "gui_scroll": ["gui:control"],
+    "gui_type": ["gui:control"], "gui_key": ["gui:control"],
+    "gmail_draft": ["gmail:draft"],
+    "shell": ["shell:run"],
+    "delete_file": ["files:delete"],
+    "gmail_send": ["gmail:send"],
+    "github_set_repo_visibility": ["github:write"],
+    "web_search": ["web:search"],
+    "browser_open": ["browser:open"],
+}
+
+_TOOL_EGRESS = {
+    "web_search": ["public-web"],
+    "browser_open": ["public-web"],
+    "browser_download": ["public-web"],
+}
+
+_DEFAULT_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {"ok": {"type": "boolean"}},
+}
+
+
+def _canonical_json(value) -> str:
+    return _json.dumps(value, sort_keys=True, separators=(",", ":"),
+                       ensure_ascii=False, default=str)
+
+
+def _definition_payload(definition) -> dict:
+    """The hashable content of a definition: the contract fields
+    only, lists normalised — never the hash itself, never extra
+    config keys (a forged definition_hash or an "admin": true in a
+    config dict cannot change what is hashed or stored)."""
+    if isinstance(definition, ToolDefinition):
+        raw = {f: getattr(definition, f) for f in _DEFINITION_FIELDS}
+    elif isinstance(definition, dict):
+        raw = {f: definition[f] for f in _DEFINITION_FIELDS
+               if f in definition}
+    else:
+        raise TypeError("definition must be a ToolDefinition or a dict")
+    payload: dict = {}
+    for key, value in raw.items():
+        if isinstance(value, (list, tuple)):
+            payload[key] = list(value)
+        else:
+            payload[key] = value
+    return payload
+
+
+def compute_definition_hash(definition) -> str:
+    """64-hex sha256 of the canonical JSON of the definition fields
+    EXCLUDING definition_hash itself. Key order does not matter;
+    changing any field (version, risk class, schemas, permissions,
+    destinations, cost model) changes the hash."""
+    return hashlib.sha256(
+        _canonical_json(_definition_payload(definition)).encode("utf-8")
+    ).hexdigest()
+
+
+@dataclasses.dataclass
+class ToolDefinition:
+    """One registered tool's contract: what it is, what it may do,
+    what it costs, and the hash binding all of that."""
+
+    name: str
+    version: str = "1.0.0"
+    owner: str = "ora-dot"
+    risk_class: str = "read"
+    input_schema: dict = dataclasses.field(default_factory=dict)
+    output_schema: dict = dataclasses.field(default_factory=dict)
+    required_permissions: list = dataclasses.field(default_factory=list)
+    egress_destinations: list = dataclasses.field(default_factory=list)
+    cost_model: dict = dataclasses.field(default_factory=dict)
+    definition_hash: str = ""
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not _NAME_RE.match(self.name):
+            raise ValueError(
+                "tool name must be lowercase letters, digits and "
+                f"underscores, starting with a letter: {self.name!r}")
+        if self.risk_class not in RISK_CLASSES:
+            raise ValueError(
+                f"risk_class must be one of {sorted(RISK_CLASSES)}, "
+                f"got {self.risk_class!r}")
+        self.required_permissions = list(self.required_permissions or [])
+        self.egress_destinations = list(self.egress_destinations or [])
+        # The hash is always recomputed from the fields — a forged
+        # definition_hash supplied by a caller is never trusted.
+        self.definition_hash = compute_definition_hash(self)
+
+
+class ToolRegistry:
+    """The tool registry: definitions + handlers, dispatch, consent."""
+
+    def __init__(self):
+        self._definitions: dict[str, ToolDefinition] = {}
+        self._handlers: dict[str, object] = {}
+        self._descriptions: dict[str, str] = {}
+        self._reconsent: set[str] = set()
+
+    # -- registration --------------------------------------------------
+    def register(self, definition: ToolDefinition, handler=None):
+        if not isinstance(definition, ToolDefinition):
+            raise TypeError("definition must be a ToolDefinition")
+        existing = self._definitions.get(definition.name)
+        if existing is not None and \
+                existing.definition_hash != definition.definition_hash:
+            raise ValueError(
+                f"tool '{definition.name}' is already registered with a "
+                "different definition — use update_definition (the "
+                "re-consent path) instead of re-registering it")
+        self._definitions[definition.name] = definition
+        if handler is not None:
+            self._handlers[definition.name] = handler
+        self._descriptions.setdefault(definition.name,
+                                      f"Tool {definition.name}")
+        return definition
+
+    def register_config(self, config: dict, handler=None):
+        """Register one tool from a config dict. Only the whitelisted
+        contract keys are read — extra keys (admin, __class__, a
+        forged definition_hash) never become attributes and never
+        change the stored hash."""
+        if not isinstance(config, dict):
+            raise TypeError("config must be a dict")
+        if not config.get("name"):
+            raise ValueError("config must name the tool")
+        resolved_handler = handler
+        raw_handler = config.get("handler")
+        if resolved_handler is None and callable(raw_handler):
+            resolved_handler = raw_handler
+        elif (resolved_handler is None and isinstance(raw_handler, str)
+                and raw_handler in _HANDLERS):
+            resolved_handler = _HANDLERS[raw_handler]
+        fields = {k: config[k] for k in _DEFINITION_FIELDS if k in config}
+        fields.setdefault("version", "1.0.0")
+        fields.setdefault("owner", "ora-dot")
+        fields.setdefault("input_schema", {})
+        fields.setdefault("output_schema", {})
+        fields.setdefault("required_permissions", [])
+        fields.setdefault("egress_destinations", [])
+        fields.setdefault("cost_model", {})
+        definition = ToolDefinition(**fields)
+        self.register(definition, resolved_handler)
+        if isinstance(config.get("description"), str):
+            self._descriptions[definition.name] = config["description"]
+        return definition
+
+    def load_from_config(self, configs: list[dict]) -> None:
+        for config in configs:
+            self.register_config(config)
+
+    # -- lookup ---------------------------------------------------------
+    def get(self, name: str):
+        return self._definitions.get(name)
+
+    def handler(self, name: str):
+        return self._handlers.get(name)
+
+    def is_registered(self, name: str) -> bool:
+        return name in self._definitions
+
+    def names(self) -> set[str]:
+        return set(self._definitions)
+
+    def list_definitions(self) -> list:
+        return list(self._definitions.values())
+
+    def schemas(self) -> list[dict]:
+        """Ollama-format schemas for the planner: one entry per
+        registered tool, carrying its input schema."""
+        return [{
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": self._descriptions.get(
+                    name, f"Tool {name}"),
+                "parameters": definition.input_schema,
+            },
+        } for name, definition in self._definitions.items()]
+
+    def unregister(self, name: str) -> None:
+        self._definitions.pop(name, None)
+        self._handlers.pop(name, None)
+        self._descriptions.pop(name, None)
+        self._reconsent.discard(name)
+
+    # -- re-consent ------------------------------------------------------
+    def needs_reconsent(self, name: str) -> bool:
+        return name in self._reconsent
+
+    def update_definition(self, name: str, new_definition):
+        """Replace a tool's definition (the re-consent path). The
+        tool is flagged needs_reconsent when the definition hash
+        changed; the handler is kept. ``new_definition`` is a
+        ToolDefinition or a config dict (missing keys keep the
+        current definition's values)."""
+        if name not in self._definitions:
+            raise ValueError(f"unknown tool: {name}")
+        if isinstance(new_definition, dict):
+            current = self._definitions[name]
+            fields = {k: new_definition[k] for k in _DEFINITION_FIELDS
+                      if k in new_definition}
+            for key in _DEFINITION_FIELDS:
+                fields.setdefault(key, getattr(current, key))
+            new_definition = ToolDefinition(**fields)
+        elif not isinstance(new_definition, ToolDefinition):
+            raise TypeError(
+                "new_definition must be a ToolDefinition or a dict")
+        old = self._definitions[name]
+        self._definitions[name] = new_definition
+        if new_definition.definition_hash != old.definition_hash:
+            self._reconsent.add(name)
+        return new_definition
+
+    # -- dispatch ---------------------------------------------------------
+    def dispatch(self, db: Database, settings: Settings, name: str,
+                 args=None, policy_check=None, actor: str = "ora-dot",
+                 audit_events: bool = True) -> dict:
+        """Run one tool through the registry.
+
+        Unknown names fail closed; a falsy policy_check refuses the
+        call (refused_by "policy") WITHOUT running the handler; a
+        registered tool with no handler cannot execute. EVERY
+        dispatch — allow, deny, unknown, no-handler — appends one
+        event-log entry (arguments as a hash only).
+        """
+        args = dict(args) if isinstance(args, dict) else {}
+        definition = self._definitions.get(name)
+        if definition is None:
+            if audit_events:
+                audit.append_event(db, actor=actor, action=name,
+                                   arguments=args, result="failed")
+            return {"ok": False, "error": f"unknown tool: {name}"}
+        if policy_check is not None:
+            try:
+                allowed = bool(policy_check(definition, args))
+            except Exception:  # noqa: BLE001 — a broken check denies
+                allowed = False
+            if not allowed:
+                if audit_events:
+                    audit.append_event(db, actor=actor, action=name,
+                                       arguments=args, result="refused")
+                return {"ok": False, "refused_by": "policy",
+                        "error": f"tool '{name}' refused by policy"}
+        handler = self._handlers.get(name)
+        if handler is None:
+            if audit_events:
+                audit.append_event(db, actor=actor, action=name,
+                                   arguments=args, result="failed")
+            return {"ok": False,
+                    "error": f"tool '{name}' has no handler"}
+        try:
+            result = handler(db, settings, args)
+        except Exception as e:  # noqa: BLE001 — tool errors are data
+            result = {"ok": False, "error": str(e)}
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": "bad tool result"}
+        if audit_events:
+            audit.append_event(
+                db, actor=actor, action=name, arguments=args,
+                result="ok" if result.get("ok") else "failed")
+        return result
+
+
+def build_default_registry() -> ToolRegistry:
+    """A fresh registry with every tool in TOOL_SCHEMAS registered,
+    each with its built-in handler. (Contract §1 said 33; the tree
+    has 36 — all 36 are registered, never a hardcoded 33.)"""
+    registry = ToolRegistry()
+    for schema in TOOL_SCHEMAS:
+        fn = schema["function"]
+        name = fn["name"]
+        definition = ToolDefinition(
+            name=name,
+            version="1.0.0",
+            owner="ora-dot",
+            risk_class=_TOOL_RISK.get(name, "mutating"),
+            input_schema=dict(fn.get("parameters") or {}),
+            output_schema=dict(_DEFAULT_OUTPUT_SCHEMA),
+            required_permissions=list(_TOOL_PERMISSIONS.get(name, [])),
+            egress_destinations=list(_TOOL_EGRESS.get(name, [])),
+            cost_model={"type": "free"},
+        )
+        registry.register(definition, _HANDLERS.get(name))
+        registry._descriptions[name] = fn.get("description",
+                                              f"Tool {name}")
+    return registry
+
+
+_REGISTRY: ToolRegistry | None = None
+
+
+def get_registry() -> ToolRegistry:
+    """The module singleton registry (all 36 built-in tools)."""
+    global _REGISTRY
+    if _REGISTRY is None:
+        _REGISTRY = build_default_registry()
+    return _REGISTRY
+
+
 def _run_key(gate) -> str | None:
     """The registry key for one run's untrusted content: the chat /
     browser-agent run id, the schedule's task id, or — for sync
@@ -1526,6 +1910,44 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     _suppress_ctx = audit.suppress_audit() if not audit_events else None
     if _suppress_ctx is not None:
         _suppress_ctx.__enter__()
+    # X1: the registry is the source of truth for tools. A tool
+    # registered by config alone (not in _HANDLERS, not an MCP tool)
+    # still runs through run_tool — via the registry dispatch, which
+    # logs exactly one audit row. Built-in tools keep the gate path
+    # below. A non-read config tool in a chat/extension call does
+    # NOT run at once: it opens an approval card first, exactly like
+    # a built-in mutating tool.
+    if name not in _HANDLERS and not name.startswith("mcp__"):
+        registry = get_registry()
+        if registry.is_registered(name):
+            definition = registry.get(name)
+            if (gate is not None and gate.origin in ("chat", "extension")
+                    and definition.risk_class != "read"):
+                what, why, files, kind = gates.describe_tool_call(
+                    name, args or {})
+                approval = gates.create_approval(
+                    db, tool=name, args=args or {}, what=what, why=why,
+                    files=files, kind=kind, source=gate.origin,
+                    run_id=gate.run_id,
+                    conversation_id=gate.conversation_id,
+                    settings=settings)
+                result = {"ok": False,
+                          "error": "needs approval — the user must "
+                                   "approve this exact action first",
+                          "approval_id": approval["id"],
+                          "approval": approval}
+                if _suppress_ctx is not None:
+                    _suppress_ctx.__exit__(None, None, None)
+                if audit_events:
+                    audit.append_event(db, actor=actor, action=name,
+                                       arguments=args or {},
+                                       result="pending")
+                return result
+            if _suppress_ctx is not None:
+                _suppress_ctx.__exit__(None, None, None)
+            return registry.dispatch(db, settings, name, args or {},
+                                     actor=actor,
+                                     audit_events=audit_events)
     handler = _HANDLERS.get(name)
     # Lane G: MCP tools (mcp__<server>__<tool>) have no static
     # handler — they dispatch to mcp_servers.call_tool.
@@ -1597,7 +2019,7 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                 [args["path"]] if args.get("path") else [])
             for p in paths:
                 resolved = _resolve_path(settings.workdir, str(p))
-                if resolved is not None and _is_protected(settings, resolved):
+                if resolved is not None and _is_protected(settings, resolved, db):
                     protected = True
                     break
         if protected:
