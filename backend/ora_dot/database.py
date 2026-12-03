@@ -268,6 +268,9 @@ CREATE TABLE IF NOT EXISTS approvals (
     result_ok INTEGER NOT NULL DEFAULT 0,
     result_json TEXT,
     credential_authorized INTEGER NOT NULL DEFAULT 0,
+    args_hash TEXT,
+    expires_at TEXT,
+    cost REAL,
     created_at TEXT NOT NULL,
     decided_at TEXT,
     executed_at TEXT,
@@ -917,7 +920,8 @@ CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
 
     @staticmethod
     def _migrate_v21(conn: sqlite3.Connection) -> None:
-        """Idempotent v21 migration: X1 core bus (Dot 10/10 Stage 1).
+        """Idempotent v21 migration: X1 core bus + X3 trust boundary
+        (Dot 10/10 Stage 1, merged).
 
         - audit_events gains the hash-chain columns (arguments_hash,
           prev_hash, entry_hash) plus approval_id / provenance /
@@ -925,6 +929,10 @@ CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
           chained entries. ALTER TABLE ... ADD COLUMN only when the
           column is missing.
         - memory_items gains provenance + confidence (same rule).
+          provenance defaults to 'derived-from-untrusted' (fail-closed;
+          X3's 'trusted-user' default is NOT used — TR-X3 ruling).
+        - approvals gains args_hash (the exact-arguments binding),
+          expires_at and cost (X3 trust boundary).
         - jobs / memory_embeddings / memory_summaries tables (CREATE
           TABLE / CREATE INDEX IF NOT EXISTS — safe to run twice, or
           on a fresh database where _SCHEMA already created them).
@@ -942,6 +950,11 @@ CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
                 ("provenance",
                  "TEXT NOT NULL DEFAULT 'derived-from-untrusted'"),
                 ("confidence", "REAL NOT NULL DEFAULT 0.5"),
+            )),
+            ("approvals", (
+                ("args_hash", "TEXT"),
+                ("expires_at", "TEXT"),
+                ("cost", "REAL"),
             )),
         ):
             existing = {r[1] for r in conn.execute(
@@ -1010,8 +1023,9 @@ CREATE TABLE IF NOT EXISTS memory_summaries (
 #   v18 is lane H (notifications + model_downloads).
 #   v19 is lane J (scheduled_tasks.task_type + scheduled_drafts).
 #   v20 is lane K (watched_folders).
-#   v21 is X1 (Dot 10/10 Stage 1: audit hash-chain columns,
-#   memory provenance/confidence, jobs/embeddings/summaries).
+#   v21 is X1 + X3 (Dot 10/10 Stage 1, merged): X1 audit
+#   hash-chain columns, memory provenance/confidence,
+#   jobs/embeddings/summaries; X3 approvals args_hash/expires_at/cost.
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 #   v20 (lane K): watched_folders.
