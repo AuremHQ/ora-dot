@@ -1,0 +1,27 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import App from "./App";
+import { installFailingFetch } from "./test/mockFetch";
+
+describe("API error", () => {
+  it("shows an error state, not a blank page", async () => {
+    // The api module's transport fails: every request answers HTTP 500,
+    // so api.health() rejects and App puts the error in its .error UI.
+    // (Mocked at the fetch layer so the real req() error path runs.)
+    installFailingFetch();
+    // Desktop viewport so the sidebar brand reads "ORA Dot" (see App.test.tsx).
+    Object.defineProperty(window, "innerWidth", {
+      value: 1280,
+      configurable: true,
+    });
+    render(<App />);
+    await waitFor(() => {
+      const el = document.querySelector(".error");
+      expect(el).not.toBeNull();
+      expect(el?.textContent).toMatch(/HTTP 500 on \/api\/health/);
+    });
+    // The app shell is still there — an error state, not a blank page.
+    await screen.findByText("ORA Dot");
+    expect(document.querySelector(".app")).not.toBeNull();
+  });
+});
