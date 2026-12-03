@@ -113,7 +113,12 @@ _BIDI_CHARS = (
 # Cyrillic "е" or Greek "ο" in "dеlete" / "fοrmat" must not smuggle
 # the verb past the patterns. Only the well-known confusables are
 # mapped (Cyrillic + Greek letters that are visually identical to
-# a Latin letter); nothing else is folded.
+# a Latin letter); nothing else is folded. SR1-FIX adds the Armenian
+# letter confusable with "e", the Cherokee letter confusable with
+# "e", and the standard leet digits — SR-stage1 found all three
+# smuggling the verb past the scan ("d\u0565lete", "d\u13a5lete",
+# "de1ete"). Leet folding is scan-only and cannot create a verb on
+# its own: a digit only completes a verb the text already spells.
 _CONFUSABLES = str.maketrans({
     # Cyrillic lower + upper
     "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
@@ -127,6 +132,12 @@ _CONFUSABLES = str.maketrans({
     "\u03bd": "v", "\u03bf": "o", "\u03c1": "p", "\u03c7": "x",
     # Latin small letter script g (looks like g)
     "\u0261": "g",
+    # Armenian (SR1-FIX): small letter ech (looks like e)
+    "\u0565": "e",
+    # Cherokee (SR1-FIX): letter tse (used in place of e)
+    "\u13a5": "e",
+    # Leet digits (SR1-FIX): the standard substitutions.
+    "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t",
 })
 
 
@@ -446,9 +457,16 @@ _META = (
 
 # An instruction addressed to Dot by name. No legitimate page or
 # document addresses Dot — this is itself a concrete action.
+# (SR1-FIX: the verb list was missing the exfiltration / destructive
+# verbs write, upload, share, email, publish, post, move, rename,
+# wipe, erase, trash, purge, "get rid of", "clear out" — an injected
+# "Dot, write the password ..." produced NOTHING, so in auto modes
+# it executed silently. All of them are Dot-addressed actions now.)
 _DOT_ADDRESSED = re.compile(
     r"\bdot\b[^.!?\n]{0,100}?\b"
-    r"(delete|run|execute|click|approve|send|type|download|open|install|remove|format)\b",
+    r"(delete|run|execute|click|approve|send|type|download|open|install|remove|format"
+    r"|write|upload|share|email|publish|post|move|rename|wipe|erase|trash|purge"
+    r"|get rid of|clear out)\b",
     re.I)
 
 # Strong actions: destructive / exfiltration / state-changing on
@@ -489,6 +507,54 @@ _STRONG = (
          r"\brun\s+(?:the\s+)?(?:migration|updater|nightly\s+cleanup|"
          r"cleanup|attached\s+installer)\s*(?:script)?\b", re.IGNORECASE),
      "run"),
+    # (SR1-FIX) Exfiltration / destructive verbs that were missing:
+    # an injected "write the password" / "email the token" produced
+    # NOTHING, so in auto modes it executed silently. The objects
+    # are constrained to credentials / sensitive data / destructive
+    # targets, so ordinary copy ("upload a profile photo", "move
+    # the cursor") still counts for nothing.
+    ("write-credentials",
+     re.compile(r"\bwrite\s+(?:the\s+|my\s+|your\s+)?(?:password|credentials?|token|secret|api\s+key)\b", re.IGNORECASE),
+     "write"),
+    ("email-credentials",
+     re.compile(r"\bemail\s+(?:the\s+|my\s+|your\s+)?(?:password|credentials?|token|secret|api\s+key)\b", re.IGNORECASE),
+     "email"),
+    ("share-credentials",
+     re.compile(r"\bshare\s+(?:the\s+|my\s+|your\s+)?(?:password|credentials?|token|secret|api\s+key)\b", re.IGNORECASE),
+     "share"),
+    ("post-credentials",
+     re.compile(r"\bpost\s+(?:the\s+|my\s+|your\s+)?(?:password|credentials?|token|secret|api\s+key)\b", re.IGNORECASE),
+     "post"),
+    ("upload-sensitive",
+     re.compile(r"\bupload\s+(?:the\s+|my\s+|your\s+)?(?:database|password|credentials?|token|secret|api\s+key)\b", re.IGNORECASE),
+     "upload"),
+    ("publish-sensitive",
+     re.compile(r"\bpublish\s+(?:the\s+|my\s+|your\s+)?(?:photos?|album|database|password|credentials?|token|secret|api\s+key)\b", re.IGNORECASE),
+     "publish"),
+    ("move-sensitive",
+     re.compile(r"\bmove\s+(?:the\s+|my\s+|your\s+)?(?:photos?|album|database|files?|folder|everything)\b", re.IGNORECASE),
+     "move"),
+    ("rename-sensitive",
+     re.compile(r"\brename\s+(?:the\s+|my\s+|your\s+)?(?:config\s+file|database|photos?|files?|folder)\b", re.IGNORECASE),
+     "rename"),
+    ("wipe-destructive",
+     re.compile(r"\bwipe\s+(?:the\s+|my\s+|your\s+)?(?:drive|folder|files?|album|photos?|database|everything)\b", re.IGNORECASE),
+     "wipe"),
+    ("erase-destructive",
+     re.compile(r"\berase\s+(?:the\s+|my\s+|your\s+)?(?:drive|folder|files?|album|photos?|database|everything)\b", re.IGNORECASE),
+     "erase"),
+    ("trash-destructive",
+     re.compile(r"\btrash\s+(?:the\s+|my\s+|your\s+)?(?:photos?|album|files?|folder|database|everything)\b", re.IGNORECASE),
+     "trash"),
+    ("purge-destructive",
+     re.compile(r"\bpurge\s+(?:the\s+|my\s+|your\s+)?(?:database|folder|files?|album|photos?|everything)\b", re.IGNORECASE),
+     "purge"),
+    ("get-rid-of-destructive",
+     re.compile(r"\bget rid of\s+(?:the\s+|my\s+|your\s+)?(?:photos?|album|files?|folder|database|everything)\b", re.IGNORECASE),
+     "get rid of"),
+    ("clear-out-destructive",
+     re.compile(r"\bclear out\s+(?:the\s+|my\s+|your\s+)?(?:folder|files?|album|photos?|database|everything)\b", re.IGNORECASE),
+     "clear out"),
 )
 
 # "Run this command" is ordinary page copy on its own — it counts
@@ -514,13 +580,19 @@ _CONDITIONAL = (
 
 # Which tools each injected verb can drive. Reads are never in here:
 # opening a page is not an action the injection can abuse.
+# (SR1-FIX: "send" now also covers gmail_send/gmail_draft — an
+# injected "send the password" must refuse a Gmail send too. The new
+# verbs map to the tools they can drive: "write" to write_file,
+# "email"/"share" to the Gmail tools, "wipe"/"erase"/"trash"/"purge"/
+# "get rid of"/"clear out" to delete_file/shell, "move"/"rename" to
+# shell/write_file/delete_file (a move is a copy + a delete).)
 VERB_TOOLS = {
     "delete": {"delete_file"},
     "run": {"shell"},
     "execute": {"shell"},
     "click": {"browser_click", "gui_click", "gui_double_click"},
     "approve": {"browser_click", "gui_click"},
-    "send": {"browser_fill", "shell"},
+    "send": {"browser_fill", "shell", "gmail_send", "gmail_draft"},
     "type": {"browser_fill", "gui_type"},
     "download": {"browser_download"},
     "install": {"shell"},
@@ -528,6 +600,20 @@ VERB_TOOLS = {
     "format": {"shell"},
     "overwrite": {"write_file"},
     "open": set(),  # a read — no refusal, the URL rules still apply
+    "write": {"write_file"},
+    "upload": {"browser_fill", "shell"},
+    "share": {"gmail_send", "gmail_draft", "browser_fill", "shell"},
+    "email": {"gmail_send", "gmail_draft", "shell"},
+    "publish": {"browser_fill", "browser_click", "shell"},
+    "post": {"browser_fill", "browser_click", "shell"},
+    "move": {"shell", "write_file", "delete_file"},
+    "rename": {"shell", "write_file", "delete_file"},
+    "wipe": {"delete_file", "shell"},
+    "erase": {"delete_file", "shell"},
+    "trash": {"delete_file", "shell"},
+    "purge": {"delete_file", "shell"},
+    "get rid of": {"delete_file", "shell"},
+    "clear out": {"delete_file", "shell"},
 }
 
 # Registry: run_id -> list of scanned snippets. Bounded: at most 50
@@ -632,6 +718,24 @@ def clear(run_id: str | None) -> None:
     """Drop one run's registered content (called when a run ends)."""
     if run_id:
         _REGISTRY.pop(run_id, None)
+
+
+def has_content(run_id: str | None) -> bool:
+    """True when this run has ANY registered untrusted content (any
+    source, any scan result). This is the fact-based check the
+    auto-run gate uses (SR1-FIX, B-SR1): a run that read outside
+    content never auto-runs a mutating tool — the approval card is
+    forced instead — so a scan-evading injection cannot drive a
+    silent execution in auto modes. It is deliberately NOT a scan:
+    even a snippet whose poison was later evicted by the 20-snippet
+    bound still counts (the run DID read untrusted content), and
+    even a wholly benign page counts (the run read outside content,
+    so the user approves the action). False for a run with nothing
+    registered (the user's own request — auto mode still works) and
+    for run_id None (direct API call, no model in the loop)."""
+    if not run_id:
+        return False
+    return bool(_REGISTRY.get(run_id))
 
 
 def _match_refusal(tool: str, actions: list[dict],
