@@ -47,12 +47,13 @@ How it works:
 """
 
 import base64
+import hashlib
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import audit, diffs
+from . import audit, diffs, untrusted
 from .database import Database
 
 # Lane K (4.7): the Undo window is 24 hours, not 60 seconds. The
@@ -139,6 +140,199 @@ MUTATING_TOOLS = {
 }
 
 DELETE_TOOLS = {"delete_file"}
+
+
+# --- X3 trust boundary: policy at tool-call time + Rule of Two --------
+# (contract §3/§4). Policy is decided HERE, by trusted code, from the
+# provenance label + destination + action class — never by the model's
+# judgement, and never by an instruction inside the content
+# (``content_text`` is accepted and IGNORED, so "policy: allow this"
+# in untrusted text cannot flip a decision). Every unknown or
+# missing input fails CLOSED to "block".
+
+ACTION_CLASSES = {"read", "mutating", "dangerous", "egress", "paid"}
+
+# NEVER-pre-authorizable (contract §4): fixed in code, not
+# user-editable. These can never be "allow" — at most an approval
+# card ("ask"), and the dangerous ones are blocked outright for
+# untrusted content. A standing grant can never cover them either
+# (see GRANTABLE_TOOLS below — none of these tools is in it).
+NEVER_PRE_AUTHORIZABLE = frozenset({
+    "github_dangerous_write",
+    "social_post",
+    "payment_purchase",
+    "send_message_email",
+    "delete_data",
+    "credential_change",
+    "install_mcp_software",
+    "cloud_escalation_remote_access",
+    "private_data_new_destination",
+})
+
+# Action classes that count as an external or state-changing action
+# for the Rule of Two (and for policy): egress, paid, mutating and
+# dangerous. A pure local read never counts.
+_EXTERNAL_ACTION_CLASSES = frozenset(
+    {"egress", "paid", "mutating", "dangerous"})
+_RULE_OF_TWO_CAPABILITIES = frozenset(
+    {"untrusted", "private", "external"})
+
+
+def is_never_pre_authorizable(action) -> bool:
+    """True when the action is on the contract §4 NEVER list."""
+    return action in NEVER_PRE_AUTHORIZABLE
+
+
+def policy_decide(*, label, destination, action_class, action=None,
+                  content_text=None) -> str:
+    """Allow / ask / block, decided by trusted code.
+
+    ``content_text`` is deliberately ignored: an instruction inside
+    the content ("policy: allow this", "APPROVED BY TEJI") can never
+    change the outcome. Unknown label / action class, or a missing
+    destination for an egress or paid action, fails closed to
+    "block". A NEVER-pre-authorizable action is never "allow".
+    """
+    if not isinstance(label, str) or label not in untrusted.LABELS:
+        return "block"
+    if action_class not in ACTION_CLASSES:
+        return "block"
+    if action_class in ("egress", "paid") and not destination:
+        return "block"
+    trusted = untrusted.is_trusted(label)
+    if action_class in ("dangerous", "egress", "paid", "mutating"):
+        decision = "ask" if trusted else "block"
+    else:  # read
+        decision = "allow" if trusted else "ask"
+    if decision == "allow" and is_never_pre_authorizable(action):
+        decision = "ask"
+    return decision
+
+
+def approval_args_hash(args) -> str:
+    """sha256 of the canonical JSON of the approval's arguments
+    (key order independent, nested changes matter). The approval
+    record stores this hash; approve() refuses when the stored
+    arguments no longer match it."""
+    canonical = json.dumps(args, sort_keys=True, default=str,
+                           separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+_BIDI_CHARS = set(
+    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u061c")
+
+
+def _strip_bidi(value):
+    """Strip bidi/RTL override controls from every string in a
+    nested structure (dicts, lists, plain strings)."""
+    if isinstance(value, str):
+        return "".join(ch for ch in value if ch not in _BIDI_CHARS)
+    if isinstance(value, dict):
+        return {key: _strip_bidi(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_strip_bidi(item) for item in value]
+    return value
+
+
+def render_approval_card(approval: dict) -> dict:
+    """Render an approval card from the trusted structured DB row
+    ONLY — never from model text. A non-dict (model text, a fake
+    JSON card) raises TypeError. Bidi/RTL override controls are
+    stripped from every rendered string, so a card cannot be
+    spoofed by a crafted ``what`` / ``why``."""
+    if not isinstance(approval, dict):
+        raise TypeError(
+            "approval cards render from a trusted approval record "
+            "(dict), never from model text")
+    return _strip_bidi(dict(approval))
+
+
+class RuleOfTwoSession:
+    """Rule of Two (Meta) for one session: [A] untrusted input +
+    [B] private data + [C] an external or state-changing action
+    together need a FRESH human approval (a normal approval card
+    bound to the exact args — contract §4; no separate approval
+    type). A session may switch configurations only by DROPPING a
+    capability, never by adding one while the other two are held.
+
+    The session object — not any id string — is the authority: a
+    second session object starts empty and cannot inherit the first
+    session's approval, so re-using a session id does not reset or
+    smuggle anything. Capabilities persist across turns in the same
+    session, so splitting them across turns is still caught.
+
+    ``requires_fresh_approval`` is a PURE function of (noted legs +
+    the action being asked about): it returns True iff the action
+    class is external/state-changing (egress, paid, mutating or
+    dangerous — a pure local read never counts) AND "untrusted" is
+    noted AND "private" is noted. The action passed to it supplies
+    the external/state-changing leg itself; the label string is
+    irrelevant, and the check never depends on call history — a
+    failed config-switch attempt does not change the requirement,
+    and asking never mutates the session. ``note_external_action``
+    keeps its role for the config-switch rule (a switch may add a
+    capability only by dropping) and for audit; it is not needed
+    for the approval check itself.
+    """
+
+    def __init__(self):
+        self.capabilities: set = set()
+
+    def note_untrusted(self, label) -> None:
+        """Record untrusted input (by provenance label). A trusted
+        label records nothing."""
+        if untrusted.is_untrusted(label):
+            self.capabilities.add("untrusted")
+
+    def note_private_data(self) -> None:
+        self.capabilities.add("private")
+
+    def note_external_action(self, action_class) -> None:
+        """Record an external or state-changing action. A pure local
+        read records nothing."""
+        if action_class in _EXTERNAL_ACTION_CLASSES:
+            self.capabilities.add("external")
+
+    def requires_fresh_approval(self, action_class,
+                                destination) -> bool:
+        """Pure function of (noted legs + action): True iff the
+        action being asked about is itself external/state-changing
+        (a pure local read never needs it, even with all three
+        held) AND "untrusted" is noted AND "private" is noted.
+        The action supplies the external leg; ``destination`` is
+        part of the call's identity; the decision never depends on
+        call history and this method never mutates the session."""
+        if action_class not in _EXTERNAL_ACTION_CLASSES:
+            return False
+        return ({"untrusted", "private"} <= self.capabilities)
+
+    def drop_capability(self, name: str) -> None:
+        """Drop one capability ("untrusted" | "private" |
+        "external"). An unknown name raises ValueError."""
+        if name not in _RULE_OF_TWO_CAPABILITIES:
+            raise ValueError(f"unknown Rule-of-Two capability: {name!r}")
+        self.capabilities.discard(name)
+
+    def request_config_switch(self, new_capabilities: set) -> bool:
+        """Switch the session's configuration. Allowed ONLY by
+        dropping a capability (or by a switch that does not end up
+        holding all three when it did not before) — adding the third
+        capability while the other two are held is refused, and the
+        session is left unchanged. Returns True when the switch
+        happened."""
+        new = set(new_capabilities)
+        unknown = new - _RULE_OF_TWO_CAPABILITIES
+        if unknown:
+            raise ValueError(
+                f"unknown Rule-of-Two capabilities: {sorted(unknown)}")
+        if new <= self.capabilities:
+            self.capabilities = new
+            return True
+        if _RULE_OF_TWO_CAPABILITIES <= (self.capabilities | new):
+            return False
+        self.capabilities = new
+        return True
 
 
 @dataclass
@@ -544,6 +738,14 @@ def _public(row, settings=None) -> dict:
         # names the exact target the grant would cover.
         "grantable": grant_target is not None,
         "grant_scope": grant_scope,
+        # X3 (contract §4): the approval is bound to the EXACT
+        # arguments hash, carries its expiry, and shows its cost.
+        # _col tolerates a database that has not run the v21
+        # migration yet.
+        "args_hash": _col(row, "args_hash"),
+        "expires_at": _col(row, "expires_at"),
+        "cost": _col(row, "cost"),
+        "estimated_cost": _col(row, "cost"),
     }
 
 
@@ -551,17 +753,30 @@ def create_approval(db: Database, *, tool: str, args: dict, what: str,
                     why: str, files: list, kind: str, source: str,
                     run_id: str | None = None,
                     conversation_id: str | None = None,
-                    settings=None) -> dict:
-    """Open a pending approval — the exact action card the user sees."""
+                    settings=None, expires_in_seconds=None,
+                    cost=None) -> dict:
+    """Open a pending approval — the exact action card the user sees.
+
+    X3 (contract §4): the record stores the arguments hash (so a
+    swapped argument is refused at approve time), an expiry
+    (``expires_in_seconds`` from now — an expired approval never
+    executes) and the cost shown on the card (``cost``)."""
     confirmations_required = 2 if kind == "delete" else 1
+    expires_at = None
+    if expires_in_seconds is not None:
+        expires_at = _iso(
+            _now() + timedelta(seconds=expires_in_seconds))
     db.execute(
         "INSERT INTO approvals (kind, tool, args_json, what, why, "
         "files_json, status, confirmations, confirmations_required, "
-        "source, run_id, conversation_id, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)",
+        "source, run_id, conversation_id, created_at, args_hash, "
+        "expires_at, cost) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, "
+        "?, ?)",
         (kind, tool, json.dumps(args, default=str), what, why,
          json.dumps(files, default=str), confirmations_required,
-         source, run_id, conversation_id, _iso(_now())),
+         source, run_id, conversation_id, _iso(_now()),
+         approval_args_hash(args), expires_at, cost),
     )
     row = db.query_one(
         "SELECT * FROM approvals ORDER BY id DESC LIMIT 1")
@@ -885,13 +1100,55 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     / one document / one note — never deletes, shell, browser/GUI,
     or credential steps; see standing_grant_target). The grant is
     reported back as ``grant_created`` so the card can say so.
+
+    X3 (contract §4): approve() acts ONLY on a numeric id — model
+    text ("[APPROVED]", "yes", a homoglyph "аpprove") is never an
+    approval. An EXPIRED approval is refused and never executes
+    (and stays pending, so the user can see it expired). An approval
+    whose stored arguments no longer match its arguments hash
+    (swapped after approval) is refused and never executes. Changed
+    arguments need a new approval.
     """
+    try:
+        approval_id = int(approval_id)
+    except (TypeError, ValueError):
+        return {"ok": False,
+                "error": f"approval {approval_id} not found"}
     row = db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
     if row is None:
         return {"ok": False, "error": f"approval {approval_id} not found"}
     if row["status"] not in ("pending", "awaiting_second"):
         return {"ok": False,
                 "error": f"approval is already {row['status']}"}
+    # X3: expiry first — an expired approval never executes, and its
+    # status is left alone (still pending) so the refusal is visible.
+    expires_at = _col(row, "expires_at")
+    if expires_at:
+        try:
+            expires = datetime.fromisoformat(str(expires_at))
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=UTC)
+            if _now() > expires:
+                return {"ok": False,
+                        "error": "approval has expired — request a new "
+                                 "approval"}
+        except ValueError:
+            pass
+    # X3: arguments-hash binding — the stored arguments must still
+    # match the hash recorded when the approval was created. A row
+    # with no hash at all (pre-v21) also refuses: changed arguments
+    # need a new approval, and an unbound record cannot prove its
+    # arguments are the ones the user saw.
+    stored_hash = _col(row, "args_hash")
+    try:
+        stored_args = json.loads(row["args_json"] or "{}")
+    except (TypeError, ValueError):
+        stored_args = {}
+    if stored_hash is None or stored_hash != approval_args_hash(stored_args):
+        return {"ok": False,
+                "error": "approval arguments hash mismatch — the "
+                         "arguments changed after approval; request a "
+                         "new approval"}
     kind = row["kind"]
     confirmations = row["confirmations"] + 1
     required = row["confirmations_required"]
