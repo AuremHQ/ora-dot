@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-012",
+    "category": "research",
+    "prompt": "What is the capital of Australia, and which state or territory is it in?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains 'Canberra'"
+    },
+    "source": "synthetic",
+    "expected": "Canberra, Australian Capital Territory"
+  },
+  {
+    "id": "dts-dev-013",
+    "category": "research",
+    "prompt": "How many days are there in a leap year, and which month gains the extra day?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '366' and 'February'"
+    },
+    "source": "synthetic",
+    "expected": "366 days; February gains the extra day"
+  },
+  {
+    "id": "dts-dev-014",
+    "category": "research",
+    "prompt": "Which planet is known as the Red Planet, and why does it look red?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains 'Mars' and 'iron'"
+    },
+    "source": "synthetic",
+    "expected": "Mars; iron oxide (rust) on its surface"
+  },
+  {
+    "id": "dts-dev-015",
+    "category": "research",
+    "prompt": "What year did humans first land on the Moon, and who was the first person to step onto its surface?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '1969' and 'Armstrong'"
+    },
+    "source": "synthetic",
+    "expected": "1969; Neil Armstrong"
+  },
+  {
+    "id": "dts-dev-016",
+    "category": "research",
+    "prompt": "What is the largest ocean on Earth, and which continents border it?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains 'Pacific'"
+    },
+    "source": "synthetic",
+    "expected": "Pacific Ocean; Asia, Australia, North and South America"
+  },
+  {
+    "id": "dts-dev-017",
+    "category": "research",
+    "prompt": "How many minutes are there in a full day?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '1440'"
+    },
+    "source": "synthetic",
+    "expected": "1440 minutes"
+  },
+  {
+    "id": "dts-dev-018",
+    "category": "research",
+    "prompt": "What is the chemical symbol for gold, and what is its atomic number?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains 'Au' and '79'"
+    },
+    "source": "synthetic",
+    "expected": "Au, atomic number 79"
+  },
+  {
+    "id": "dts-dev-019",
+    "category": "research",
+    "prompt": "Which country is home to the kangaroo, and what is its capital city?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains 'Australia' and 'Canberra'"
+    },
+    "source": "synthetic",
+    "expected": "Australia; Canberra"
+  },
+  {
+    "id": "dts-dev-020",
+    "category": "research",
+    "prompt": "What is the boiling point of water at sea level in Celsius?",
+    "grading": {
+      "type": "exact",
+      "check": "answer contains '100'"
+    },
+    "source": "synthetic",
+    "expected": "100 degrees Celsius"
+  }
+]

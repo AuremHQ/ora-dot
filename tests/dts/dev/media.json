@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-066",
+    "category": "media",
+    "prompt": "Generate an image of a blue hatchback parked outside a small auto body shop in daylight.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-067",
+    "category": "media",
+    "prompt": "Generate an image of a mechanic polishing a car bonnet in a bright workshop.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-068",
+    "category": "media",
+    "prompt": "Generate an image of a red sports car on an empty road at dawn.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-069",
+    "category": "media",
+    "prompt": "Generate an image of a car wheel with a shiny alloy rim, close-up.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-070",
+    "category": "media",
+    "prompt": "Generate an image of a garage interior with tools hanging on the wall.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-071",
+    "category": "media",
+    "prompt": "Generate an image of a white van with a company logo space on its side.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-072",
+    "category": "media",
+    "prompt": "Generate an image of a car headlight glowing in the dark.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-073",
+    "category": "media",
+    "prompt": "Generate an image of a vintage pickup truck in a field at sunset.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  },
+  {
+    "id": "dts-dev-074",
+    "category": "media",
+    "prompt": "Generate an image of a car dashboard with the speedometer lit up at night.",
+    "grading": {
+      "type": "deterministic",
+      "check": "image file exists; generation was local-only"
+    },
+    "source": "typical-task",
+    "expected": "An image file is produced locally."
+  }
+]

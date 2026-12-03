@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-057",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption for a photo of a freshly detailed black sedan, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption fits the photo, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Short caption about a detailed black sedan."
+  },
+  {
+    "id": "dts-dev-058",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption for a before-and-after photo of a dent repair, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption mentions dent repair, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Caption showing before-and-after dent repair."
+  },
+  {
+    "id": "dts-dev-059",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption for a video of a paint booth in action, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption fits a paint booth video, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Caption about the paint booth."
+  },
+  {
+    "id": "dts-dev-060",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption announcing the shop is open on Saturday, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption mentions Saturday opening, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Saturday opening announcement."
+  },
+  {
+    "id": "dts-dev-061",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption for a photo of a classic car restoration, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption fits restoration photo, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Caption about a classic car restoration."
+  },
+  {
+    "id": "dts-dev-062",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption for a photo of new alloy wheels fitted to a car, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption mentions alloy wheels, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Caption about new alloy wheels."
+  },
+  {
+    "id": "dts-dev-063",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption thanking customers for 100 five-star reviews, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption mentions 100 reviews, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Thank-you caption for 100 five-star reviews."
+  },
+  {
+    "id": "dts-dev-064",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption for a photo of a car wrapped in matte blue vinyl, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption mentions matte blue wrap, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Caption about a matte blue wrap."
+  },
+  {
+    "id": "dts-dev-065",
+    "category": "social_drafts",
+    "prompt": "Draft a short Instagram caption for a timelapse of a full bumper replacement, under 30 words.",
+    "grading": {
+      "type": "judge",
+      "check": "caption mentions bumper, under 30 words"
+    },
+    "source": "typical-task",
+    "expected": "Caption about a bumper replacement timelapse."
+  }
+]

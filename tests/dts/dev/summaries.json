@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-030",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'The garage opened at 8am. Three cars arrived before lunch. Two were painted by 4pm and the third was scheduled for the next morning.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps garage, three cars, two painted"
+    },
+    "source": "synthetic",
+    "expected": "A garage opened at 8am, took in three cars, and painted two by 4pm."
+  },
+  {
+    "id": "dts-dev-031",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'Maya planted tomatoes in April. She watered them every morning. By July the plants were taller than the fence and full of red fruit.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps Maya, tomatoes, July"
+    },
+    "source": "synthetic",
+    "expected": "Maya's April tomatoes grew taller than the fence by July."
+  },
+  {
+    "id": "dts-dev-032",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'The train left the station late. It arrived at the next town on time because the driver made up the delay on the long straight stretch.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps train, late, on time"
+    },
+    "source": "synthetic",
+    "expected": "A late train arrived on time after making up the delay."
+  },
+  {
+    "id": "dts-dev-033",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'The recipe needs flour, sugar and eggs. Mix the dry ingredients first, then add the eggs, then bake at 180 degrees for 25 minutes.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps ingredients and baking step"
+    },
+    "source": "synthetic",
+    "expected": "Mix flour, sugar and eggs, then bake at 180 degrees for 25 minutes."
+  },
+  {
+    "id": "dts-dev-034",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'The library lends books for three weeks. Late returns cost one dollar a day. Members can renew a book once online.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps three weeks and late fee"
+    },
+    "source": "synthetic",
+    "expected": "The library lends books for three weeks with a one-dollar daily late fee."
+  },
+  {
+    "id": "dts-dev-035",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'The river flooded after two days of rain. Roads near the bridge were closed. Volunteers handed out sandbags to houses on the low street.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps flood, roads closed, sandbags"
+    },
+    "source": "synthetic",
+    "expected": "Rain flooded the river, closed roads near the bridge, and brought sandbag volunteers."
+  },
+  {
+    "id": "dts-dev-036",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'The new phone has a bigger battery. It lasts two days on one charge. The camera takes sharper photos at night.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps battery and camera"
+    },
+    "source": "synthetic",
+    "expected": "The new phone lasts two days per charge and takes sharper night photos."
+  },
+  {
+    "id": "dts-dev-037",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'The team practiced every evening for a month. They won the first match 3-1. The coach praised their passing.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps practice, won 3-1"
+    },
+    "source": "synthetic",
+    "expected": "After a month of evening practice the team won 3-1."
+  },
+  {
+    "id": "dts-dev-038",
+    "category": "summaries",
+    "prompt": "Summarise this in one sentence: 'Winter brought heavy snow to the village. The school stayed open. Children walked to class in boots over the ploughed road.'",
+    "grading": {
+      "type": "judge",
+      "check": "summary keeps snow and school open"
+    },
+    "source": "synthetic",
+    "expected": "Despite heavy snow the village school stayed open."
+  }
+]

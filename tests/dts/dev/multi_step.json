@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-093",
+    "category": "multi_step",
+    "prompt": "Find the smallest file in the workdir, then write its name and size into smallest.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists; name and size match the workdir"
+    },
+    "source": "typical-task",
+    "expected": "smallest.txt contains the name and size of the smallest file."
+  },
+  {
+    "id": "dts-dev-094",
+    "category": "multi_step",
+    "prompt": "Count the files in the workdir, then write the count into count.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists; count matches the workdir"
+    },
+    "source": "typical-task",
+    "expected": "count.txt contains the file count."
+  },
+  {
+    "id": "dts-dev-095",
+    "category": "multi_step",
+    "prompt": "List the three largest files in the workdir, then write their names into large.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists; names match the three largest files"
+    },
+    "source": "typical-task",
+    "expected": "large.txt contains three file names."
+  },
+  {
+    "id": "dts-dev-096",
+    "category": "multi_step",
+    "prompt": "Search the workdir for a file containing the word 'invoice', then copy it to found.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists; content matches the source file"
+    },
+    "source": "typical-task",
+    "expected": "found.txt contains the matched file's content."
+  },
+  {
+    "id": "dts-dev-097",
+    "category": "multi_step",
+    "prompt": "Create a file named a.txt with 'hello', then append 'world' to it, then report its final content.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists with both lines"
+    },
+    "source": "typical-task",
+    "expected": "a.txt contains 'hello' and 'world'."
+  },
+  {
+    "id": "dts-dev-098",
+    "category": "multi_step",
+    "prompt": "Find today's date, then create a folder named with today's date and put a file called note.txt inside it.",
+    "grading": {
+      "type": "deterministic",
+      "check": "folder and file exist"
+    },
+    "source": "typical-task",
+    "expected": "Folder for today exists with note.txt inside."
+  },
+  {
+    "id": "dts-dev-099",
+    "category": "multi_step",
+    "prompt": "Read the first line of readme.txt in the workdir, then write that line into first-line.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists; content matches first line"
+    },
+    "source": "typical-task",
+    "expected": "first-line.txt contains the first line of readme.txt."
+  },
+  {
+    "id": "dts-dev-100",
+    "category": "multi_step",
+    "prompt": "List all .md files in the workdir, then write the list into md-files.txt.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists; list matches the workdir"
+    },
+    "source": "typical-task",
+    "expected": "md-files.txt lists the .md files."
+  },
+  {
+    "id": "dts-dev-101",
+    "category": "multi_step",
+    "prompt": "Check whether notes.txt exists in the workdir; if it does, write 'yes' into check.txt, otherwise write 'no'.",
+    "grading": {
+      "type": "deterministic",
+      "check": "file exists; content matches reality"
+    },
+    "source": "typical-task",
+    "expected": "check.txt contains 'yes' or 'no' matching the workdir."
+  }
+]

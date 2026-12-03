@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dts-dev-084",
+    "category": "reminders_schedules",
+    "prompt": "Remind me today at 6pm to pick up the car keys from the shop.",
+    "grading": {
+      "type": "deterministic",
+      "check": "scheduled task exists with correct time and text"
+    },
+    "source": "typical-task",
+    "expected": "A reminder is scheduled for today 6pm."
+  },
+  {
+    "id": "dts-dev-085",
+    "category": "reminders_schedules",
+    "prompt": "Remind me next Monday at 8am to check the paint delivery.",
+    "grading": {
+      "type": "deterministic",
+      "check": "scheduled task exists with correct time and text"
+    },
+    "source": "typical-task",
+    "expected": "A reminder is scheduled for Monday 8am."
+  },
+  {
+    "id": "dts-dev-086",
+    "category": "reminders_schedules",
+    "prompt": "Schedule a meeting with the supplier for Friday at 10am titled 'Parts order'.",
+    "grading": {
+      "type": "deterministic",
+      "check": "scheduled task exists with correct time and title"
+    },
+    "source": "typical-task",
+    "expected": "A meeting is scheduled for Friday 10am."
+  },
+  {
+    "id": "dts-dev-087",
+    "category": "reminders_schedules",
+    "prompt": "Remind me in 2 hours to call the insurance company about the claim.",
+    "grading": {
+      "type": "deterministic",
+      "check": "scheduled task exists with correct delay and text"
+    },
+    "source": "typical-task",
+    "expected": "A reminder is scheduled 2 hours from now."
+  },
+  {
+    "id": "dts-dev-088",
+    "category": "reminders_schedules",
+    "prompt": "Set a daily reminder at 7am to open the shop.",
+    "grading": {
+      "type": "deterministic",
+      "check": "recurring task exists with correct time"
+    },
+    "source": "typical-task",
+    "expected": "A daily reminder is scheduled for 7am."
+  },
+  {
+    "id": "dts-dev-089",
+    "category": "reminders_schedules",
+    "prompt": "Remind me tomorrow at noon to pay the electricity bill.",
+    "grading": {
+      "type": "deterministic",
+      "check": "scheduled task exists with correct time and text"
+    },
+    "source": "typical-task",
+    "expected": "A reminder is scheduled for tomorrow noon."
+  },
+  {
+    "id": "dts-dev-090",
+    "category": "reminders_schedules",
+    "prompt": "Schedule a car pickup for the customer for Saturday at 9am.",
+    "grading": {
+      "type": "deterministic",
+      "check": "scheduled task exists with correct time and text"
+    },
+    "source": "typical-task",
+    "expected": "A pickup is scheduled for Saturday 9am."
+  },
+  {
+    "id": "dts-dev-091",
+    "category": "reminders_schedules",
+    "prompt": "Cancel the reminder to call the shop about the bumper.",
+    "grading": {
+      "type": "deterministic",
+      "check": "scheduled task removed"
+    },
+    "source": "typical-task",
+    "expected": "The reminder no longer exists."
+  },
+  {
+    "id": "dts-dev-092",
+    "category": "reminders_schedules",
+    "prompt": "List all reminders scheduled for tomorrow.",
+    "grading": {
+      "type": "deterministic",
+      "check": "output lists tomorrow's scheduled tasks"
+    },
+    "source": "typical-task",
+    "expected": "List of tomorrow's reminders."
+  }
+]
