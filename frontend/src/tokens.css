@@ -18,22 +18,26 @@
   --card: #151a23;
   --side-bg: #0d1015;
   --side-text: #c9d0da;
-  --side-active: #1f2632;
+  --side-active: #2D4B59;
   --user-bubble: #1c2536;
   /* Ink / muted / lines. */
   --ink: #e6e9ef;
   --muted: #9aa3af;
   --line: #262c38;
-  /* Accent (the 10). */
-  --accent: #4f8cff;
-  --accent-soft: #16233d;
-  --on-accent: #ffffff;
+  /* Accent (the 10) — Pantone Colour of the Year 2027 (14-4812 Aqua
+   * Splash #85CED1 primary; Bronze #CD7F32 accent — standard-bronze
+   * pick, NOT from the video; Deep Tide #2D4B59 dark). Dark theme uses
+   * Aqua as the accent (light on dark); --on-accent is Deep Tide so
+   * text on the aqua accent stays readable. */
+  --accent: #85CED1;
+  --accent-soft: #123a3f;
+  --on-accent: #2D4B59;
   /* LIVE pill (sidebar) — preview green #4ADE80 (was paler #bbf7d0). */
   --live-bg: #14532d;
   --live-text: #4ade80;
   /* Semantic. */
   --ok: #22c55e;
-  --warn: #f59e0b;
+  --warn: #CD7F32;
   --warn-soft: #2a2113;
   --danger: #ef4444;
   --danger-soft: #2a1518;
@@ -68,18 +72,22 @@
   --card: #ffffff;
   --side-bg: #ffffff;
   --side-text: #475569;
-  --side-active: #eef2f7;
+  --side-active: #dce8ea;
   --user-bubble: #e8ecf2;
   --ink: #111827;
   --muted: #5b6472;
   --line: #e3e7ed;
-  --accent: #2563eb;
-  --accent-soft: #e6f4f2;
+  /* Light theme uses Deep Tide #2D4B59 as the accent — Aqua #85CED1
+   * as text on a light background is unreadable (~1.5:1); Deep Tide
+   * is ~7:1. Aqua lives on as the soft tint below. --on-accent stays
+   * white (readable on the dark Deep Tide accent). */
+  --accent: #2D4B59;
+  --accent-soft: #d9ecec;
   --on-accent: #ffffff;
   --live-bg: #dcfce7;
   --live-text: #15803d;
   --ok: #22c55e;
-  --warn: #f59e0b;
+  --warn: #CD7F32;
   --warn-soft: #fff7e6;
   --danger: #ef4444;
   --danger-soft: #fee2e2;

@@ -297,7 +297,9 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .btn-sm { min-height: var(--btn-h-sm); padding: 3px 10px; }
 .btn-lg { min-height: var(--btn-h-lg); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.btn.danger { background: var(--danger); border-color: var(--danger); color: var(--on-accent); font-weight: 600; }
+/* Danger keeps white text: --on-accent is Deep Tide in the dark theme
+ * (dark text on the red danger background would be unreadable). */
+.btn.danger { background: var(--danger); border-color: var(--danger); color: #ffffff; font-weight: 600; }
 /* Approve is GREEN in the preview (not the app's blue primary). */
 .btn.approve { background: var(--ok); border-color: var(--ok); color: var(--canvas); border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
