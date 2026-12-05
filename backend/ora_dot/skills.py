@@ -26,6 +26,7 @@ record of what the skill did, same as every other action.
 """
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -275,6 +276,36 @@ def allowed_tools(name: str, registry: dict[str, Skill] | None = None,
     return frozenset(skill.tools)
 
 
+# Router hardening (Dec 2026). Keywords match as WHOLE words (a hyphen or
+# underscore joins a word, so "aurem-loop-fix" is not "fix"; "hi" is not
+# inside "this"/"with"), with a plain English suffix allowed ("fixed",
+# "errors"). A zero-tool skill (casual-chat / human-talk) is only chosen
+# for a message that is plainly conversation: no file path, URL or
+# filename, and for casual-chat a short message. A real task that merely
+# says "hello" or "this" must reach a skill that has tools.
+_WORD = r"[\w-]"
+_SUFFIX = r"(?:s|es|ed|ing)?"
+_TASK_TOKEN_RE = re.compile(
+    r"(?:[A-Za-z]:\\|\\|/\w)"            # C:\ , \ , /word  (a path)
+    r"|://"                                 # a URL
+    r"|\b[\w-]+\.[A-Za-z][A-Za-z0-9]{1,5}\b",  # a filename or domain
+)
+_CASUAL_MAX_WORDS = 6
+
+
+def _keyword_hit(kw: str, text: str) -> bool:
+    kw = kw.lower().strip()
+    if not kw:
+        return False
+    tail = _SUFFIX if re.fullmatch(r"[a-z]+", kw) else ""
+    return re.search(
+        rf"(?<!{_WORD}){re.escape(kw)}{tail}(?!{_WORD})", text) is not None
+
+
+def _looks_like_task(text: str) -> bool:
+    return _TASK_TOKEN_RE.search(text) is not None
+
+
 def match_skill(
     message: str, skills: dict[str, Skill], explicit: str | None = None
 ) -> Skill:
@@ -283,7 +314,9 @@ def match_skill(
     An explicit skill name wins (unknown names fall back, never crash).
     Otherwise the skill whose keywords match the message most wins;
     ties go to the earlier skill in the starter-pack order. No match
-    at all falls back to general-assistant.
+    at all falls back to general-assistant. A zero-tool skill never
+    wins a message that carries a path, URL or filename (or, for
+    casual-chat, a long message): those go to general-assistant.
     """
     fallback = skills.get(FALLBACK_SKILL)
     if explicit:
@@ -294,11 +327,18 @@ def match_skill(
     best: Skill | None = None
     best_score = 0
     scores: dict[str, int] = {}
+    task_like = _looks_like_task(message or "")
+    n_words = len(text.split())
     for name in STARTER_SKILLS:
         skill = skills.get(name)
         if skill is None:
             continue
-        score = sum(1 for kw in skill.keywords if kw.lower() in text)
+        if not skill.tools:
+            if task_like:
+                continue
+            if name == "casual-chat" and n_words > _CASUAL_MAX_WORDS:
+                continue
+        score = sum(1 for kw in skill.keywords if _keyword_hit(kw, text))
         scores[name] = score
         if score > best_score:
             best, best_score = skill, score
