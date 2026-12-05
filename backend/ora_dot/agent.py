@@ -196,6 +196,41 @@ def skill_inventory_text(registry: dict[str, skills.Skill]) -> str:
     )
 
 
+
+_SETUP_SERVICES = (
+    # (tool prefix, service id, UI section, button label)
+    ("gmail_", "gmail", "connectors", "Connect Gmail"),
+    ("github_", "github", "vault", "Add GitHub token"),
+)
+_SETUP_ERRORS = ("not connected", "gmail_not_configured", "sign-in expired")
+
+
+def needs_setup_from_actions(actions) -> list[dict]:
+    """Which services a turn's own tool results say are not connected,
+    as structured entries the UI renders as a button. Decided ONLY from
+    the result of a gmail_*/github_* tool, never from page or model
+    text, so untrusted content cannot mint a card. One per service."""
+    found: list[dict] = []
+    seen: set[str] = set()
+    for a in actions or []:
+        if not isinstance(a, dict):
+            continue
+        res = a.get("result")
+        if not isinstance(res, dict) or res.get("ok") is not False:
+            continue
+        tool = str(a.get("tool") or "")
+        err = str(res.get("error") or "").lower()
+        for prefix, service, section, label in _SETUP_SERVICES:
+            if not tool.startswith(prefix) or service in seen:
+                continue
+            if res.get("not_connected") is True or any(
+                    m in err for m in _SETUP_ERRORS):
+                seen.add(service)
+                found.append({"service": service, "section": section,
+                              "label": label})
+    return found
+
+
 def capability_summary_text(skill: skills.Skill) -> str:
     """Plain-language summary of what THIS skill's tools can do.
     Only the tools in the skill's allowlist are claimed — a skill
@@ -1306,7 +1341,7 @@ async def run_chat_async(
     # in the reply must match a tool result from THIS turn, and an
     # "opened a page" claim is reframed to the hidden-worker truth.
     # Applies to scheduled runs too — never gated on actor.
-    reply, _claims = claim_guard.verify_reply(reply, actions)
+    reply, _claims = claim_guard.verify_reply_structured(reply, actions)
     claims_rewritten = sum(1 for c in _claims if c["outcome"] == "rewritten")
     claims_reframed = sum(1 for c in _claims if c["outcome"] == "reframed")
     # T3 Stage 1 (gap 1): for turns where a web_search succeeded,
@@ -1633,6 +1668,7 @@ async def run_chat_async(
     # same tool results (a files_written entry with no successful
     # write behind it is dropped, not reported).
     structured = claim_guard.verify_structured(structured, actions)
+    reply = claim_guard.sync_reply_to_structured(reply, structured)
     if persist:
         save_message(db, cid, "assistant", reply)
         audit.log_event(db, actor=actor, kind="skill", action=skill.name,
@@ -1650,6 +1686,7 @@ async def run_chat_async(
         )
     return {"reply": reply, "conversation_id": cid, "actions": actions,
             "skill": skill.name, "structured": structured, "status": "ok",
+            "needs_setup": needs_setup_from_actions(actions),
             "citations": checked["citations"],
             "citations_invalid": checked["invalid"],
             "web_sources": checked_web["web_sources"],

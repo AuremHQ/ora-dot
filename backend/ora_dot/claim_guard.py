@@ -122,7 +122,8 @@ _CLAIM_RE = re.compile(
     r"\b(?:i|i've|i have|ive)\b[^.!?\n]{0,80}?"
     r"\b(opened|open|logged in|signed in|created|wrote|downloaded|"
     r"saved|deleted|moved|scheduled|fixed|sent|clicked|filled|typed|"
-    r"read|fetched|checked|ran|executed)\b",
+    r"read|fetched|checked|ran|executed|listed|retrieved|"
+    r"counted)\b",
     re.IGNORECASE,
 )
 
@@ -146,6 +147,16 @@ _VERB_TOOLS = {
     "clicked": (("browser_click", "gui_click"), "selector"),
     "filled": (("browser_fill",), "selector"),
     "typed": (("browser_fill", "gui_type"), "selector"),
+    # Dec 2026: invented directory listings / "retrieved" results got
+    # through because these verbs were not claims at all. "searched" is
+    # deliberately NOT here: the app's own honest could-not-verify text
+    # starts "I searched the web but ...".
+    "listed": (("list_dir",), None),
+    "retrieved": (("read_file", "browser_read", "browser_open", "web_search",
+                   "search_documents", "search_notes", "list_dir",
+                   "gmail_search", "gmail_read"), None),
+    "counted": (("list_dir", "read_file", "search_documents",
+                 "search_notes", "gmail_search"), None),
     "read": (("read_file", "browser_read", "browser_open",
               "search_documents", "search_notes", "list_dir"), "path"),
     "fetched": (("browser_open", "read_file"), "url"),
@@ -324,6 +335,82 @@ def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
                                "outcome": "rewritten"})
         out_lines.append(" ".join(new_parts))
     return "\n".join(out_lines), claims
+
+
+_DATA_VERBS = {"listed", "retrieved", "counted"}
+
+
+def sync_reply_to_structured(reply, structured):
+    """After verify_structured dropped unbacked fields, write the
+    cleaned object back into the reply text, so history and the next
+    turn never carry the dropped claims. No-op without a JSON object."""
+    if not reply or not isinstance(reply, str) or not structured:
+        return reply
+    from . import skills as _skills
+    try:
+        raw = _skills._find_json_object(reply)
+        if not raw or not isinstance(json.loads(raw), dict):
+            return reply
+    except (ValueError, RecursionError):
+        return reply
+    return reply.replace(raw, json.dumps(structured, ensure_ascii=False,
+                                         indent=2), 1)
+
+
+def verify_reply_structured(reply, actions):
+    """verify_reply that understands the structured JSON reply.
+
+    Every skill asks the model for one JSON object. Running
+    verify_reply on that raw text splices the guard sentence into the
+    JSON syntax and breaks it, so structured verification (which drops
+    an unbacked ``actions_taken`` entry) never ran. Here the JSON is
+    parsed first, each STRING field is verified on its own, and the
+    object is written back as valid JSON. Anything that is not a JSON
+    object falls back to plain verify_reply. Returns (reply, claims).
+    """
+    if not isinstance(reply, str):
+        return reply, []
+    if not reply:
+        return verify_reply(reply, actions)
+    from . import skills as _skills
+    try:
+        raw = _skills._find_json_object(reply)
+        obj = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        obj = None
+    if not isinstance(obj, dict) or not obj:
+        return verify_reply(reply, actions)
+    claims: list[dict] = []
+
+    def _clean(val, depth=0):
+        if isinstance(val, str) and val:
+            new_val, c = verify_reply(val, actions)
+            if any(x["outcome"] == "rewritten" and x["verb"] in _DATA_VERBS
+                   for x in c):
+                # An invented listing/result: the sentences that carry
+                # the invented data go too, only the honest line stays.
+                new_val = "\n".join(
+                    _rewrite_unverified(x["sentence"], x["verb"])
+                    for x in c if x["outcome"] == "rewritten")
+            claims.extend(c)
+            return new_val
+        if depth >= 20:
+            return val
+        if isinstance(val, dict):
+            return {k: _clean(v, depth + 1) for k, v in val.items()}
+        if isinstance(val, list):
+            return [_clean(v, depth + 1) for v in val]
+        return val
+
+    obj = _clean(obj)
+    # Prose around the object is the model's own words: verify it too.
+    i = reply.index(raw)
+    head, _hc = verify_reply(reply[:i], actions)
+    tail, _tc = verify_reply(reply[i + len(raw):], actions)
+    claims.extend(_hc)
+    claims.extend(_tc)
+    return (head + json.dumps(obj, ensure_ascii=False, indent=2) + tail,
+            claims)
 
 
 def summarize_actions(actions) -> str:

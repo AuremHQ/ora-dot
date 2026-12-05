@@ -1,3 +1,12 @@
+/** A service a chat turn found not connected (taken from the turn's own
+ * Gmail or GitHub tool result). The UI renders one button that opens
+ * the pane where it is connected. */
+export type NeedsSetup = {
+  service: string;
+  section: string;
+  label: string;
+};
+
 // What actually ran in one turn (v2 item 15.7). Built ONLY from
 // executed tool results, never from the reply text: "ran" lists tools
 // that returned ok:true, "waiting_approval" tools that opened a card
@@ -48,6 +57,8 @@ export interface ChatMessage {
   // confirmed handoff started. Set by App from the run result.
   browser_agent_offer?: { task: string } | null;
   browser_agent_run_id?: number | null;
+  // Dec 2026: services this turn found not connected -> one button each.
+  needs_setup?: NeedsSetup[];
   // Lane A (10.1): measured reply timing, set by App from the run
   // result — e.g. "First token 0.8s · full reply 12.3s". Shown under
   // the reply, never inside the reply text.
@@ -217,6 +228,7 @@ export interface ChatRun {
     // cards render from these at once, without waiting for the poll.
     pending_approvals?: Approval[];
     browser_agent_offer?: { task: string } | null;
+    needs_setup?: NeedsSetup[];
     browser_agent_run_id?: number | null;
     browser_agent_task?: string | null;
     claims_rewritten?: number;

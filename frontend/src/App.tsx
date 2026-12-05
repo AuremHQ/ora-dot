@@ -58,6 +58,7 @@ import ToastCenter from "./components/ToastCenter";
 import VaultPane from "./components/VaultPane";
 import VoicePane from "./components/VoicePane";
 import { SECTIONS, type SectionId } from "./sections";
+import { NeedsSetupButtons } from "./components/NeedsSetupButtons";
 import { useCompactSidebar } from "./hooks/useCompactSidebar";
 
 /** ORA Dot — chat-first layout.
@@ -628,6 +629,7 @@ export default function App() {
                   citations_invalid: s.result!.citations_invalid ?? [],
                   missing_evidence: s.result!.missing_evidence ?? false,
                   browser_agent_offer: s.result!.browser_agent_offer ?? null,
+                  needs_setup: s.result!.needs_setup ?? [],
                   browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
                   received_at: new Date().toISOString(),
                   run_id: s.run_id,
@@ -2307,6 +2309,10 @@ export default function App() {
                           setOpenDocId(id);
                           setSection("documents");
                         }}
+                      />
+                      <NeedsSetupButtons
+                        items={m.needs_setup}
+                        onOpen={(s) => setSection(s as SectionId)}
                       />
                       {m.browser_agent_offer && (
                         <div className="actions">
