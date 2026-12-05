@@ -110,7 +110,7 @@ def test_malformed_json_falls_back_without_crashing():
 def test_edge_inputs_do_not_crash():
     for s in ("", None, "{}", "[]", "null", '{"answer": null}', '{"answer": 5}',
               '{"answer": "ünïcödé 🙂"}', "{" * 5000, '{"a":"' + "x" * 200000 + '"}'):
-        out, claims = claim_guard.verify_reply_structured(s, [])
+        _out, claims = claim_guard.verify_reply_structured(s, [])
         assert isinstance(claims, list)
 
 
@@ -157,6 +157,7 @@ def test_pipeline_fabricated_listing_is_rewritten(tmp_path):
 
 # --- review round: prose around JSON, nested strings, non-str input ------
 import json as _json
+
 from ora_dot import claim_guard as _cg
 
 
