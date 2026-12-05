@@ -1306,7 +1306,7 @@ async def run_chat_async(
     # in the reply must match a tool result from THIS turn, and an
     # "opened a page" claim is reframed to the hidden-worker truth.
     # Applies to scheduled runs too — never gated on actor.
-    reply, _claims = claim_guard.verify_reply(reply, actions)
+    reply, _claims = claim_guard.verify_reply_structured(reply, actions)
     claims_rewritten = sum(1 for c in _claims if c["outcome"] == "rewritten")
     claims_reframed = sum(1 for c in _claims if c["outcome"] == "reframed")
     # T3 Stage 1 (gap 1): for turns where a web_search succeeded,
@@ -1633,6 +1633,7 @@ async def run_chat_async(
     # same tool results (a files_written entry with no successful
     # write behind it is dropped, not reported).
     structured = claim_guard.verify_structured(structured, actions)
+    reply = claim_guard.sync_reply_to_structured(reply, structured)
     if persist:
         save_message(db, cid, "assistant", reply)
         audit.log_event(db, actor=actor, kind="skill", action=skill.name,
