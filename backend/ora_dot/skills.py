@@ -288,9 +288,12 @@ _SUFFIX = r"(?:s|es|ed|ing)?"
 _TASK_TOKEN_RE = re.compile(
     r"(?:[A-Za-z]:\\|\\|/\w)"            # C:\ , \ , /word  (a path)
     r"|://"                                 # a URL
-    r"|\b[\w-]+\.[A-Za-z][A-Za-z0-9]{1,5}\b",  # a filename or domain
+    r"|\b[\w-]{1,64}\.[A-Za-z][A-Za-z0-9]{1,5}\b",  # a filename or domain
 )
 _CASUAL_MAX_WORDS = 6
+# Routing only needs the head of a message; capping bounds the work an
+# attacker-sized paste can cost (the regexes are also bounded).
+_ROUTE_MAX_CHARS = 20000
 
 
 def _keyword_hit(kw: str, text: str) -> bool:
@@ -323,7 +326,8 @@ def match_skill(
         chosen = skills.get(explicit)
         if chosen is not None:
             return chosen
-    text = (message or "").lower()
+    message = (message or "")[:_ROUTE_MAX_CHARS]
+    text = message.lower()
     best: Skill | None = None
     best_score = 0
     scores: dict[str, int] = {}

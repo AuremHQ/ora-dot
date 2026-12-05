@@ -94,3 +94,21 @@ def test_explicit_skill_still_wins_over_router():
 def test_scheduler_style_explicit_general_unchanged():
     assert skills.match_skill("write hello.txt", REG,
                               explicit="general-assistant").name == "general-assistant"
+
+
+# --- T4: router must be linear-time on hostile input (ReDoS) -------------
+import time as _time
+
+
+def test_router_is_not_quadratic_on_hyphen_heavy_input():
+    reg = skills.load_skills()
+    txt = "a-" * 40000          # 80k chars, no dot: worst case for [\w-]+\.
+    t0 = _time.perf_counter()
+    skills.match_skill(txt, reg)
+    assert _time.perf_counter() - t0 < 1.0
+
+
+def test_router_long_message_still_routes_by_head():
+    reg = skills.load_skills()
+    msg = "please read C:\\work\\notes.txt " + "x " * 50000
+    assert skills.match_skill(msg, reg).tools
