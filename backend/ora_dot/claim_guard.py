@@ -122,7 +122,7 @@ _CLAIM_RE = re.compile(
     r"\b(?:i|i've|i have|ive)\b[^.!?\n]{0,80}?"
     r"\b(opened|open|logged in|signed in|created|wrote|downloaded|"
     r"saved|deleted|moved|scheduled|fixed|sent|clicked|filled|typed|"
-    r"read|fetched|checked|ran|executed|listed|retrieved|searched|"
+    r"read|fetched|checked|ran|executed|listed|retrieved|"
     r"counted)\b",
     re.IGNORECASE,
 )
@@ -148,13 +148,13 @@ _VERB_TOOLS = {
     "filled": (("browser_fill",), "selector"),
     "typed": (("browser_fill", "gui_type"), "selector"),
     # Dec 2026: invented directory listings / "retrieved" results got
-    # through because these verbs were not claims at all.
+    # through because these verbs were not claims at all. "searched" is
+    # deliberately NOT here: the app's own honest could-not-verify text
+    # starts "I searched the web but ...".
     "listed": (("list_dir",), None),
     "retrieved": (("read_file", "browser_read", "browser_open", "web_search",
                    "search_documents", "search_notes", "list_dir",
                    "gmail_search", "gmail_read"), None),
-    "searched": (("web_search", "search_documents", "search_notes",
-                  "gmail_search"), None),
     "counted": (("list_dir", "read_file", "search_documents",
                  "search_notes", "gmail_search"), None),
     "read": (("read_file", "browser_read", "browser_open",
@@ -337,7 +337,7 @@ def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
     return "\n".join(out_lines), claims
 
 
-_DATA_VERBS = {"listed", "retrieved", "searched", "counted"}
+_DATA_VERBS = {"listed", "retrieved", "counted"}
 
 
 def sync_reply_to_structured(reply, structured):

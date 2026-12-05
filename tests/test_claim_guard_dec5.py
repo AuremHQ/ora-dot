@@ -39,17 +39,16 @@ def test_listed_claim_backed_by_list_dir_is_kept():
     assert claims[0]["outcome"] == "kept"
 
 
-def test_retrieved_and_searched_claims_need_a_tool():
-    for s in ("I retrieved the page title.", "I searched my notes for it.",
-              "I counted the files for you."):
+def test_retrieved_and_counted_claims_need_a_tool():
+    for s in ("I retrieved the page title.", "I counted the files for you."):
         out, _ = claim_guard.verify_reply(s, [])
         assert "I did not do that" in out, s
 
 
-def test_searched_backed_by_search_tool_is_kept():
-    out, _ = claim_guard.verify_reply(
-        "I searched the web for it.", [_ok("web_search", query="q")])
-    assert "I did not do that" not in out
+def test_apps_own_could_not_verify_text_is_never_a_claim():
+    from ora_dot.citations import COULD_NOT_VERIFY_TEXT
+    out, claims = claim_guard.verify_reply(COULD_NOT_VERIFY_TEXT, [])
+    assert out == COULD_NOT_VERIFY_TEXT and claims == []
 
 
 def test_unrelated_tool_does_not_back_a_listed_claim():

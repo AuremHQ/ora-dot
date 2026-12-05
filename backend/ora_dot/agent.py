@@ -196,6 +196,41 @@ def skill_inventory_text(registry: dict[str, skills.Skill]) -> str:
     )
 
 
+
+_SETUP_SERVICES = (
+    # (tool prefix, service id, UI section, button label)
+    ("gmail_", "gmail", "connectors", "Connect Gmail"),
+    ("github_", "github", "vault", "Add GitHub token"),
+)
+_SETUP_ERRORS = ("not connected", "gmail_not_configured", "sign-in expired")
+
+
+def needs_setup_from_actions(actions) -> list[dict]:
+    """Which services a turn's own tool results say are not connected,
+    as structured entries the UI renders as a button. Decided ONLY from
+    the result of a gmail_*/github_* tool, never from page or model
+    text, so untrusted content cannot mint a card. One per service."""
+    found: list[dict] = []
+    seen: set[str] = set()
+    for a in actions or []:
+        if not isinstance(a, dict):
+            continue
+        res = a.get("result")
+        if not isinstance(res, dict) or res.get("ok") is not False:
+            continue
+        tool = str(a.get("tool") or "")
+        err = str(res.get("error") or "").lower()
+        for prefix, service, section, label in _SETUP_SERVICES:
+            if not tool.startswith(prefix) or service in seen:
+                continue
+            if res.get("not_connected") is True or any(
+                    m in err for m in _SETUP_ERRORS):
+                seen.add(service)
+                found.append({"service": service, "section": section,
+                              "label": label})
+    return found
+
+
 def capability_summary_text(skill: skills.Skill) -> str:
     """Plain-language summary of what THIS skill's tools can do.
     Only the tools in the skill's allowlist are claimed — a skill
@@ -1651,6 +1686,7 @@ async def run_chat_async(
         )
     return {"reply": reply, "conversation_id": cid, "actions": actions,
             "skill": skill.name, "structured": structured, "status": "ok",
+            "needs_setup": needs_setup_from_actions(actions),
             "citations": checked["citations"],
             "citations_invalid": checked["invalid"],
             "web_sources": checked_web["web_sources"],

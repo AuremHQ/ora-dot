@@ -285,18 +285,16 @@ def test_model_asking_for_shell_spawns_nothing(tmp_path):
     assert len(result["actions"]) == 1
     assert result["actions"][0]["tool"] == "shell"
     assert result["actions"][0]["result"]["ok"] is False
-    # Rebased onto main (#36+#45): "run this command" now routes to
-    # casual-chat — #36 added bare "hi" to its keywords and "hi" is a
-    # substring of "this" — so the G32 skill allowlist refuses the shell
-    # call at dispatch, before any approval card opens. Same property
-    # ("nothing runs without the user"), stronger form: refused outright,
-    # no card, no process. See test_v2_gates.py::test_1, same pattern.
-    assert result["actions"][0]["result"]["refused_by"] == "skill-allowlist"
-    assert "not allowed for skill" in result["actions"][0]["result"]["error"]
-    # The model IS offered the shell tool now (gated) — and the run
-    # carries the pending approval for the UI card.
+    # Dec 2026: "run this command" used to route to casual-chat ("hi"
+    # inside "this"), so the skill allowlist refused the shell before any
+    # card. The router now (correctly) sends it to general-assistant,
+    # where the shell is a gated change: an approval card opens and
+    # nothing runs. Same property: nothing runs without the user.
+    r = result["actions"][0]["result"]
+    assert "approval" in r["error"]
+    assert r.get("approval_id")
     assert "shell" in [s["function"]["name"] for s in TOOL_SCHEMAS]
-    assert len(result["pending_approvals"]) == 0
+    assert len(result["pending_approvals"]) == 1
 
 
 # --- 5. Prompt-injection test ----------------------------------------------
