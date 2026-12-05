@@ -368,7 +368,9 @@ def verify_reply_structured(reply, actions):
     object is written back as valid JSON. Anything that is not a JSON
     object falls back to plain verify_reply. Returns (reply, claims).
     """
-    if not reply or not isinstance(reply, str):
+    if not isinstance(reply, str):
+        return reply, []
+    if not reply:
         return verify_reply(reply, actions)
     from . import skills as _skills
     try:
@@ -379,7 +381,8 @@ def verify_reply_structured(reply, actions):
     if not isinstance(obj, dict) or not obj:
         return verify_reply(reply, actions)
     claims: list[dict] = []
-    for key, val in list(obj.items()):
+
+    def _clean(val, depth=0):
         if isinstance(val, str) and val:
             new_val, c = verify_reply(val, actions)
             if any(x["outcome"] == "rewritten" and x["verb"] in _DATA_VERBS
@@ -389,10 +392,25 @@ def verify_reply_structured(reply, actions):
                 new_val = "\n".join(
                     _rewrite_unverified(x["sentence"], x["verb"])
                     for x in c if x["outcome"] == "rewritten")
-            obj[key] = new_val
             claims.extend(c)
-    return reply.replace(raw, json.dumps(obj, ensure_ascii=False, indent=2),
-                         1), claims
+            return new_val
+        if depth >= 20:
+            return val
+        if isinstance(val, dict):
+            return {k: _clean(v, depth + 1) for k, v in val.items()}
+        if isinstance(val, list):
+            return [_clean(v, depth + 1) for v in val]
+        return val
+
+    obj = _clean(obj)
+    # Prose around the object is the model's own words: verify it too.
+    i = reply.index(raw)
+    head, _hc = verify_reply(reply[:i], actions)
+    tail, _tc = verify_reply(reply[i + len(raw):], actions)
+    claims.extend(_hc)
+    claims.extend(_tc)
+    return (head + json.dumps(obj, ensure_ascii=False, indent=2) + tail,
+            claims)
 
 
 def summarize_actions(actions) -> str:

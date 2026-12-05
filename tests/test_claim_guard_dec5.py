@@ -153,3 +153,46 @@ def test_pipeline_fabricated_listing_is_rewritten(tmp_path):
     res = _run(tmp_path, reply, message="list files in my folder")
     assert "test_data.csv" not in json.dumps(res["structured"])
     assert "I did not do that" in res["structured"]["answer"]
+
+
+# --- review round: prose around JSON, nested strings, non-str input ------
+import json as _json
+from ora_dot import claim_guard as _cg
+
+
+def _no_actions_out(reply):
+    out, _ = _cg.verify_reply_structured(reply, [])
+    return out
+
+
+def test_prose_before_json_is_still_verified():
+    out = _no_actions_out('I deleted file x. {"answer":"fine"}')
+    assert "I deleted file x" not in out
+
+
+def test_prose_after_json_is_still_verified():
+    out = _no_actions_out('{"answer":"fine"}\nI sent the email to bob.')
+    assert "I sent the email to bob" not in out
+
+
+def test_nested_dict_string_is_verified():
+    out = _no_actions_out(_json.dumps(
+        {"reply": "ok", "detail": {"note": "I deleted the file x"}}))
+    assert "I deleted the file x" not in out
+    _json.loads(out)  # still valid JSON
+
+
+def test_string_inside_list_is_verified():
+    out = _no_actions_out(_json.dumps({"items": ["I sent the email"]}))
+    assert "I sent the email" not in out
+    _json.loads(out)
+
+
+def test_non_str_input_does_not_raise():
+    assert _cg.verify_reply_structured(5, []) == (5, [])
+    assert _cg.verify_reply_structured(None, []) == (None, [])
+
+
+def test_honest_json_unchanged_semantically():
+    obj = {"answer": "Here is a plan.", "n": 3, "ok": True, "x": None}
+    assert _json.loads(_no_actions_out(_json.dumps(obj))) == obj
