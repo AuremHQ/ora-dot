@@ -18,9 +18,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import audit, gates, gmail, local_api, mcp_client, mcp_servers, tools  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import gates, gmail, local_api, mcp_client, mcp_servers, tools
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 FAKE_MCP_SERVER = '''
 import sys, json
@@ -321,7 +321,7 @@ def _gmail_service(tmp_path, transport):
 def test_gmail_search_and_read_fake(tmp_path):
     transport = FakeGmailTransport()
     try:
-        s, db, service = _gmail_service(tmp_path, transport)
+        _, _, service = _gmail_service(tmp_path, transport)
         found = service.search("invoice")
         assert found["ok"], found
         assert [m["subject"] for m in found["messages"]] == [
@@ -338,7 +338,7 @@ def test_gmail_search_and_read_fake(tmp_path):
 def test_gmail_send_is_gated_in_chat(tmp_path):
     transport = FakeGmailTransport()
     try:
-        s, db, service = _gmail_service(tmp_path, transport)
+        s, db, _ = _gmail_service(tmp_path, transport)
         gate = gates.Gate.chat(run_id="r1", conversation_id="c1")
         # A send proposed in chat does NOT run — it opens an approval.
         sent = tools.run_tool(db, s, "gmail_send", {
@@ -371,7 +371,7 @@ def test_gmail_send_is_gated_in_chat(tmp_path):
 def test_gmail_draft_is_gated_in_chat(tmp_path):
     transport = FakeGmailTransport()
     try:
-        s, db, service = _gmail_service(tmp_path, transport)
+        s, db, _ = _gmail_service(tmp_path, transport)
         gate = gates.Gate.chat(run_id="r1", conversation_id="c1")
         drafted = tools.run_tool(db, s, "gmail_draft", {
             "to": "bob@example.com", "subject": "Draft", "body": "x"},

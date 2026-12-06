@@ -42,11 +42,13 @@ resume playback, and ``on_confirmed`` = enter listening mode.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import struct
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Protocol
+from typing import Protocol
 
 __all__ = [
     "BargeInController",
@@ -103,7 +105,7 @@ def constant_frame(rms: float, sample_rate: int = SAMPLE_RATE,
     """
     n = sample_rate * frame_ms // 1000
     amp = max(-1.0, min(1.0, rms))
-    value = int(round(amp * 32767))
+    value = round(amp * 32767)
     return struct.pack(f"<{n}h", *([value] * n))
 
 
@@ -217,9 +219,16 @@ class BargeInController:
     def _call(self, cb: Callable[[], None] | None) -> None:
         if cb is None:
             return
-        try:
+        # A raising hook is counted, not fatal — the audio loop
+        # must keep running even if a hook is broken. The hook is
+        # an arbitrary caller-supplied callback, so its failure
+        # modes are unbounded by construction; the flag records
+        # whether it ran clean so the failure is still counted.
+        succeeded = False
+        with contextlib.suppress(Exception):
             cb()
-        except Exception:
+            succeeded = True
+        if not succeeded:
             self.callback_errors += 1
 
     def start_speaking(self) -> None:
@@ -268,9 +277,13 @@ class BargeInController:
         self._confirm_buffer.clear()
         hit = False
         if detector is not None:
-            try:
+            # A broken detector never kills the turn: fall back
+            # to no confirmation, and count the failure.
+            succeeded = False
+            with contextlib.suppress(ValueError, RuntimeError, OSError):
                 hit = bool(detector.detect(audio, self.gate.sample_rate))
-            except Exception:
+                succeeded = True
+            if not succeeded:
                 self.callback_errors += 1
                 hit = False
         if hit:
@@ -370,7 +383,7 @@ def measure_barge_in_latency(
             sample_rate=gate.sample_rate, frame_ms=gate.frame_ms)
         stopped = [False]
 
-        def _on_stop() -> None:
+        def _on_stop(stopped=stopped) -> None:
             stopped[0] = True
 
         ctl = BargeInController(gate=probe_gate, on_stop=_on_stop)

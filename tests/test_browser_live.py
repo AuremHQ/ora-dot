@@ -19,6 +19,7 @@ no relay is needed — the worker connects directly with strict TLS.
 """
 
 import base64
+import contextlib
 import os
 import socket
 import sys
@@ -36,9 +37,9 @@ pytestmark = pytest.mark.skipif(
     reason="set ORA_DOT_BROWSER_SMOKE=1 to run against a real browser",
 )
 
-from ora_dot import audit, browser  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import audit, browser
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 PAGE_HTML = """<html><head><title>Test Page</title></head><body>
 <h1>Test Page</h1><p>hello from the local test page</p>
@@ -153,7 +154,7 @@ class _Shim:
         while not self._stop.is_set():
             try:
                 client, _ = self.sock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 return
@@ -169,52 +170,52 @@ class _Shim:
 
     def _handle(self, client):
         try:
-            client.settimeout(20)
-            buf = b""
-            while b"\r\n\r\n" not in buf and len(buf) < 65536:
-                chunk = client.recv(4096)
-                if not chunk:
+            # A dead relayed socket is fine.
+            with contextlib.suppress(OSError, RuntimeError):
+                client.settimeout(20)
+                buf = b""
+                while b"\r\n\r\n" not in buf and len(buf) < 65536:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        client.close()
+                        return
+                    buf += chunk
+                head, _, rest = buf.partition(b"\r\n\r\n")
+                parts = head.split(b"\r\n")[0].decode("latin1").split(" ")
+                if len(parts) < 2 or parts[0] != "CONNECT":
+                    client.sendall(b"HTTP/1.1 501 Not Implemented\r\n\r\n")
                     client.close()
                     return
-                buf += chunk
-            head, _, rest = buf.partition(b"\r\n\r\n")
-            parts = head.split(b"\r\n")[0].decode("latin1").split(" ")
-            if len(parts) < 2 or parts[0] != "CONNECT":
-                client.sendall(b"HTTP/1.1 501 Not Implemented\r\n\r\n")
-                client.close()
-                return
-            hostport = parts[1]
-            up = socket.create_connection(self.egress, timeout=20)
-            auth = (f"Proxy-Authorization: Basic {self.auth}\r\n"
-                    if self.auth else "")
-            up.sendall(
-                f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n{auth}"
-                "Proxy-Connection: Keep-Alive\r\n\r\n".encode())
-            resp = b""
-            while b"\r\n\r\n" not in resp:
-                chunk = up.recv(4096)
-                if not chunk:
-                    break
-                resp += chunk
-            if b"200" not in resp.split(b"\r\n")[0]:
-                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
-                client.close()
+                hostport = parts[1]
+                up = socket.create_connection(self.egress, timeout=20)
+                auth = (f"Proxy-Authorization: Basic {self.auth}\r\n"
+                        if self.auth else "")
+                up.sendall(
+                    f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n{auth}"
+                    "Proxy-Connection: Keep-Alive\r\n\r\n".encode())
+                resp = b""
+                while b"\r\n\r\n" not in resp:
+                    chunk = up.recv(4096)
+                    if not chunk:
+                        break
+                    resp += chunk
+                if b"200" not in resp.split(b"\r\n")[0]:
+                    client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    client.close()
+                    up.close()
+                    return
+                client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                if rest:
+                    up.sendall(rest)
+                t1 = threading.Thread(target=_splice, args=(client, up),
+                                      daemon=True)
+                t2 = threading.Thread(target=_splice, args=(up, client),
+                                      daemon=True)
+                t1.start()
+                t2.start()
+                t1.join()
+                t2.join()
                 up.close()
-                return
-            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            if rest:
-                up.sendall(rest)
-            t1 = threading.Thread(target=_splice, args=(client, up),
-                                  daemon=True)
-            t2 = threading.Thread(target=_splice, args=(up, client),
-                                  daemon=True)
-            t1.start()
-            t2.start()
-            t1.join()
-            t2.join()
-            up.close()
-        except Exception:  # noqa: BLE001 — a dead relayed socket is fine
-            pass
         finally:
             try:
                 client.close()

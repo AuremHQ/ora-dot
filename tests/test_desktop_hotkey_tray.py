@@ -20,7 +20,6 @@ menus appearing in Explorer, the .exe installing.
 
 import json
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -30,8 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "desktop"))
 
-from ora_dot import desktop  # noqa: E402
-
+from ora_dot import desktop
 
 # --- hotkey parsing -------------------------------------------------------
 

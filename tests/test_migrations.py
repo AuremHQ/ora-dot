@@ -358,7 +358,7 @@ def test_v13_database_gets_v14_migration_on_open(tmp_path):
     Database(path)
 
     assert _applied_versions(path) == {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
-    tables, columns, indexes = _schema_snapshot(path)
+    tables, columns, _ = _schema_snapshot(path)
     assert "messages_fts" in tables
     conv_cols = {c[0] for c in columns["conversations"]}
     assert {"pinned", "archived", "trashed", "parent_id"} <= conv_cols
@@ -754,16 +754,39 @@ def test_create_app_registers_all_routers():
     # guard against the #16 incident (a router silently dropped
     # from the include_router list in main.py).
     from ora_dot.api import (
-        approvals_router, audit_router, autopilot_router, backup_router,
-        browser_agent_router, browser_router, chat_router,
-        citations_router, connectors_router, data_router,
-        documents_router, downloads_router, extension_router,
-        health_router, hello_router, local_router, mcp_router,
-        media_router, memory_router, notes_router, notifications_router,
-        pairing_router, plugins_router, profile_router,
-        projects_router, prompts_router, recall_router,
-        scheduler_router, setup_router,
-        skills_router, tasks_router, tools_router, vault_router,
+        approvals_router,
+        audit_router,
+        autopilot_router,
+        backup_router,
+        browser_agent_router,
+        browser_router,
+        chat_router,
+        citations_router,
+        connectors_router,
+        data_router,
+        documents_router,
+        downloads_router,
+        extension_router,
+        health_router,
+        hello_router,
+        local_router,
+        mcp_router,
+        media_router,
+        memory_router,
+        notes_router,
+        notifications_router,
+        pairing_router,
+        plugins_router,
+        profile_router,
+        projects_router,
+        prompts_router,
+        recall_router,
+        scheduler_router,
+        setup_router,
+        skills_router,
+        tasks_router,
+        tools_router,
+        vault_router,
         voice_router,
     )
     from ora_dot.api.drop_inbox import drop_inbox_router

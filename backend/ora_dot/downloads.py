@@ -20,9 +20,11 @@ The `.part` file is the resume state on disk; the `model_downloads`
 table is the resume state the UI reads. Both are local only.
 """
 
+import contextlib
 import hashlib
 import os
 import re
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -131,7 +133,7 @@ def download_file_resumable(url: str, dest: Path,
                 total = int(r.headers.get("content-length") or 0)
                 supports_range = (
                     "bytes" in (r.headers.get("accept-ranges") or ""))
-    except Exception:
+    except (httpx.HTTPError, ValueError):
         # A HEAD that fails (some servers refuse it) is not fatal —
         # the GET below still works, just without a known total.
         total, supports_range = 0, False
@@ -302,14 +304,12 @@ def file_download_endpoint(body: FileDownloadRequest, request: Request):
                     bytes_total=result["bytes"])
     # Lane H (spec 6): a finished file download is a long job — one
     # toast, OS-eligible when Dot is backgrounded.
-    try:
+    with contextlib.suppress(sqlite3.Error):
         from .notifications import notify
 
         notify(db, "download", f"{filename} downloaded",
                f"Saved to the models folder ({result['bytes']} bytes).",
                os_eligible=True, long_task=True,
                job_key=f"file:{filename}", job_state="done")
-    except Exception:
-        pass
     result["download"] = get_download(db, filename)
     return result

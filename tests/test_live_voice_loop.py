@@ -19,10 +19,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import live_voice  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
-from ora_dot.live_voice import (  # noqa: E402
+from ora_dot import live_voice
+from ora_dot.config import Settings
+from ora_dot.database import Database
+from ora_dot.live_voice import (
     LatencyTracker,
     LiveVoiceSession,
     TurnLatency,
@@ -36,7 +36,8 @@ from ora_dot.live_voice import (  # noqa: E402
     speakable_text,
     voice_system_addendum,
 )
-from ora_dot.voice import constant_frame  # noqa: E402
+from ora_dot.voice import constant_frame
+from starlette.websockets import WebSocketDisconnect
 
 LOUD = constant_frame(0.3)
 SILENCE = constant_frame(0.0)
@@ -108,7 +109,7 @@ async def _drain(session, timeout_s=5.0):
         try:
             event = await asyncio.wait_for(
                 session.events.get(), timeout=0.5)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             break
         events.append(event)
         if event.get("type") == "turn_latency":
@@ -601,7 +602,7 @@ def test_ws_conversation_id_carries_into_thread(tmp_path, fake_engines):
 
 
 def test_ws_barge_in_stops_speech(tmp_path, fake_engines):
-    stt, tts = fake_engines
+    _, tts = fake_engines
     tts.chunks = 50
     tts.delay_s = 0.02
     client = _client(tmp_path)
@@ -649,7 +650,7 @@ def test_ws_without_engine_is_honest_refusal(tmp_path):
             assert hello["type"] == "hello"
             assert hello["engine_available"] is False
             assert "No local speech engine" in hello["error"]
-            with pytest.raises(Exception):
+            with pytest.raises(AssertionError):
                 _recv(ws, timeout_s=5.0)
     finally:
         # Leave the module-global engines unavailable (the default),
@@ -660,8 +661,7 @@ def test_ws_without_engine_is_honest_refusal(tmp_path):
 
 def test_ws_without_token_is_refused(tmp_path):
     client = _client(tmp_path)
-    with pytest.raises(Exception):
-        with client.websocket_connect(
-                "/api/voice/live",
-                headers={"host": "127.0.0.1:8898"}):
-            pass
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(
+            "/api/voice/live",
+            headers={"host": "127.0.0.1:8898"}):
+        pass

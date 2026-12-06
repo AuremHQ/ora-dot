@@ -22,10 +22,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import autopilot, backup, downloads, notifications, scheduler, vault  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
-from ora_dot.profile import get_preference  # noqa: E402
+from ora_dot import autopilot, backup, downloads, notifications, scheduler, vault
+from ora_dot.config import Settings
+from ora_dot.database import Database
+from ora_dot.profile import get_preference
 
 LOCAL = {"host": "127.0.0.1:8898"}
 
@@ -38,7 +38,6 @@ def _setup(tmp_path):
 
 def _client(tmp_path):
     from fastapi.testclient import TestClient
-
     from ora_dot import skills
     from ora_dot.main import create_app
 
@@ -506,7 +505,6 @@ def test_restore_refuses_tampered_backup_and_keeps_live_data(tmp_path):
     _seed_data(db, settings, tmp_path)
     blob, _ = backup.build_backup(db, tmp_path)
     zf = zipfile.ZipFile(io.BytesIO(blob))
-    manifest = json.loads(zf.read("manifest.json"))
     # Tamper: change one byte of a listed file, keep the manifest —
     # same length, so the size check passes and the checksum must
     # catch it.
@@ -790,7 +788,7 @@ def _pull_events(final=5000, steps=(1000, 2500, 4000)):
 
 
 def test_pull_pause_aborts_and_records_progress(tmp_path):
-    db, _ = _setup(tmp_path)
+    _, _ = _setup(tmp_path)
     calls = {"n": 0}
 
     def control():
@@ -884,7 +882,7 @@ def test_run_pull_persists_progress_and_resume_completes(tmp_path,
     # list_notifications is newest first; read oldest first.
     assert [n["job_state"] for n in sorted(keyed, key=lambda n: n["id"])] == [
         "working", "done", "working", "done"]
-    done_row = sorted(keyed, key=lambda n: n["id"])[-1]
+    done_row = max(keyed, key=lambda n: n["id"])
     assert done_row["os_eligible"] is True
     assert done_row["long_task"] is True
 

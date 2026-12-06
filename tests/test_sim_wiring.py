@@ -11,7 +11,6 @@ Every test uses a TEMP SIM.md (sim_path= / ORA_DOT_SIM_PATH),
 never the repo's real SIM.md. No real Ollama is needed.
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -19,9 +18,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import agent, audit, autopilot, sim  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import agent, audit, autopilot, sim
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 MODEL_A = "qwen3:8b"
 DIGEST_A = "sha256:aaaa"

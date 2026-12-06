@@ -27,6 +27,7 @@ row, the settings themselves, paired devices, and the audit log
 touches the desktop token.
 """
 
+import contextlib
 from pathlib import Path
 
 from . import pairing
@@ -113,10 +114,9 @@ def erase_all_user_data(db: Database, data_dir: Path) -> dict[str, int]:
         "SELECT path FROM documents WHERE managed = 1"
     )
     for row in managed:
-        try:
+        # A stuck file must not fail the erase.
+        with contextlib.suppress(OSError, IndexError, TypeError):
             Path(row["path"]).unlink(missing_ok=True)
-        except Exception:  # noqa: BLE001 — a stuck file must not fail the erase
-            pass
     for table in _ERASE_TABLES:
         row = db.query_one(f"SELECT COUNT(*) AS n FROM {table}")
         deleted[table] = row["n"] if row is not None else 0

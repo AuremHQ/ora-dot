@@ -19,11 +19,13 @@ Nothing here touches access.py, tools.py, documents.py, agent.py, or
 the frontend. No cloud calls: everything is localhost + local files.
 """
 
+import contextlib
 import json
 import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -76,14 +78,13 @@ CATALOG = {c["name"]: c for c in CANDIDATES}
 
 def _total_ram_bytes() -> int | None:
     """Total system RAM in bytes, or None when it cannot be measured."""
-    try:
+    with contextlib.suppress(ImportError, AttributeError, OSError,
+                             ValueError):
         import psutil  # type: ignore
 
         return int(psutil.virtual_memory().total)
-    except Exception:
-        pass
     if os.name == "nt":
-        try:
+        with contextlib.suppress(ImportError, AttributeError, OSError):
             import ctypes
 
             class _Mem(ctypes.Structure):
@@ -103,15 +104,11 @@ def _total_ram_bytes() -> int | None:
             mem.dwLength = ctypes.sizeof(_Mem)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):
                 return int(mem.ullTotalPhys)
-        except Exception:
-            pass
-    try:
+    with contextlib.suppress(OSError, ValueError):
         text = Path("/proc/meminfo").read_text(encoding="utf-8")
         m = re.search(r"MemTotal:\s+(\d+)\s+kB", text)
         if m:
             return int(m.group(1)) * 1024
-    except Exception:
-        pass
     return None
 
 
@@ -130,10 +127,10 @@ def _gpu_info() -> dict | None:
         out = subprocess.run(
             [exe, "--query-gpu=name,memory.total",
              "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except Exception:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0 or not out.stdout.strip():
         return None
@@ -214,14 +211,12 @@ def detect_ollama(base_url: str, get=None) -> dict:
     version = str(r.json().get("version", ""))
     result["version"] = version or None
     result["real"] = "fake" not in version.lower()
-    try:
+    with contextlib.suppress(httpx.HTTPError, ValueError, AttributeError):
         r = get(f"{base_url.rstrip('/')}/api/tags")
         if r.status_code == 200:
             result["models"] = [
                 m.get("name", "") for m in r.json().get("models", [])
             ]
-    except Exception:
-        pass
     return result
 
 
@@ -239,7 +234,7 @@ def model_context_length(base_url: str, model: str) -> int | None:
             if key in info:
                 return int(info[key])
         return None
-    except Exception:
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
         return None
 
 
@@ -430,19 +425,19 @@ def pull_model(base_url: str, name: str, on_progress=None,
     import time
 
     _problem = "autopilot/pull"
-    _proposal = "pull@%s" % name
+    _proposal = f"pull@{name}"
     if not sim.retry_allowed(_problem, _proposal, model=name,
                              model_digest="", new_reason=sim_new_reason,
                              path=sim_path):
         raise PullError(
-            "sim_blocked_reverted_proposal: pull of %s was reverted "
-            "before; retry needs a new reason" % name)
+            f"sim_blocked_reverted_proposal: pull of {name} was reverted "
+            "before; retry needs a new reason")
     _rationale = "model download requested"
     if sim.has_new_reason(sim_new_reason):
-        _rationale += ". New reason: %s" % str(sim_new_reason).strip()
+        _rationale += f". New reason: {str(sim_new_reason).strip()}"
     _entry = sim.begin_attempt(
-        _problem, "pull %s from Ollama" % name, _rationale,
-        "pull succeeds within %d attempt(s)" % max_attempts,
+        _problem, f"pull {name} from Ollama", _rationale,
+        f"pull succeeds within {max_attempts} attempt(s)",
         model=name, model_digest="", bench="autopilot",
         proposal_id=_proposal, path=sim_path)
 
@@ -503,8 +498,8 @@ def pull_model(base_url: str, name: str, on_progress=None,
                 raise PullError(
                     f"pull ended without success (last status: {status!r})")
             _seconds = round(time.monotonic() - started, 1)
-            _record("pulled in %ss, %d attempt(s), %d/%d bytes"
-                    % (_seconds, attempt, completed, total), "kept")
+            _record(f"pulled in {_seconds}s, {attempt} attempt(s), {completed}/{total} bytes",
+                    "kept")
             return {
                 "ok": True,
                 "model": name,
@@ -516,16 +511,13 @@ def pull_model(base_url: str, name: str, on_progress=None,
                 "sim_entry_id": _entry["id"] if _entry is not None else None,
             }
         except (PullPaused, PullCancelled) as e:
-            _record("pull %s at %d bytes"
-                    % ("paused" if isinstance(e, PullPaused)
-                       else "cancelled", e.completed),
+            _record(f"pull {'paused' if isinstance(e, PullPaused) else 'cancelled'} at {e.completed} bytes",
                     "provisional")
             raise
         except (PullError, httpx.TransportError, httpx.TimeoutException) as e:
             last_error = e
             if attempt == max_attempts:
-                _record("pull failed after %d attempts: %s"
-                        % (max_attempts, e), "reverted")
+                _record(f"pull failed after {max_attempts} attempts: {e}", "reverted")
                 raise PullError(
                     f"pull of {name} failed after {max_attempts} attempts: {e}"
                 ) from e
@@ -701,20 +693,20 @@ def _run_pull(db: Database, settings: Settings, model: str,
     # SIM: the audit mirror of the entry pull_model writes — the
     # SIM.md entry is the memory, this event is the visible log.
     def _sim_entry_id():
-        try:
+        # SIM read never raises; only a stored entry without "id"
+        # can still fail, and then there is no id to report.
+        with contextlib.suppress(KeyError):
             found = sim.find_by_proposal_id(
-                sim.read_entries(sim_path), "pull@%s" % model)
+                sim.read_entries(sim_path), f"pull@{model}")
             return found["id"] if found else ""
-        except Exception:  # noqa: BLE001 - audit lookup is best-effort
-            return ""
+        return ""
 
     def _sim_audit(status, detail):
-        try:
+        # Audit must never break a pull.
+        with contextlib.suppress(sqlite3.Error):
             audit.log_event(db, actor="user", kind="sim",
                             action="pull", target=model,
                             detail=detail, status=status)
-        except Exception:  # noqa: BLE001 - audit must never break a pull
-            pass
 
     record_download(db, model, "ollama", "downloading",
                     bytes_completed=floor,
@@ -723,12 +715,10 @@ def _run_pull(db: Database, settings: Settings, model: str,
     # ("Downloading…" → "Downloaded") via the shared job_key — never
     # a second toast for the same job. The start toast is 'working':
     # it has no auto-dismiss timer until the job finishes.
-    try:
+    with contextlib.suppress(sqlite3.Error):
         notify(db, "download", f"Downloading {model}…",
                "The model is downloading — this takes a while.",
                job_key=f"download:{model}", job_state="working")
-    except Exception:
-        pass
     _PULL_RUNNING.add(model)
     try:
         result = pull_model(settings.ollama_url, model,
@@ -744,15 +734,12 @@ def _run_pull(db: Database, settings: Settings, model: str,
                         detail=f"paused at {max(e.completed, floor)} bytes",
                         status="paused")
         _sim_audit("paused",
-                   "SIM %s: pull paused at %d bytes"
-                   % (_sim_entry_id(), max(e.completed, floor)))
-        try:
+                   f"SIM {_sim_entry_id()}: pull paused at {max(e.completed, floor)} bytes")
+        with contextlib.suppress(sqlite3.Error):
             notify(db, "download", f"Download paused: {model}",
                    f"Paused at {max(e.completed, floor)} of {e.total} bytes — "
                    "resume it from Profile.",
                    job_key=f"download:{model}", job_state="done")
-        except Exception:
-            pass
         return {"ok": False, "paused": True, "model": model,
                 "bytes_completed": max(e.completed, floor),
                 "bytes_total": e.total}
@@ -765,15 +752,12 @@ def _run_pull(db: Database, settings: Settings, model: str,
                         detail=f"cancelled at {max(e.completed, floor)} bytes",
                         status="cancelled")
         _sim_audit("cancelled",
-                   "SIM %s: pull cancelled at %d bytes"
-                   % (_sim_entry_id(), max(e.completed, floor)))
-        try:
+                   f"SIM {_sim_entry_id()}: pull cancelled at {max(e.completed, floor)} bytes")
+        with contextlib.suppress(sqlite3.Error):
             notify(db, "download", f"Download cancelled: {model}",
                    "Finished layers stay in Ollama — a later download "
                    "starts from them.",
                    job_key=f"download:{model}", job_state="done")
-        except Exception:
-            pass
         return {"ok": False, "cancelled": True, "model": model,
                 "bytes_completed": max(e.completed, floor),
                 "bytes_total": e.total}
@@ -793,15 +777,11 @@ def _run_pull(db: Database, settings: Settings, model: str,
                                "bytes",
                         status="failed")
         _sim_audit("failed",
-                   "SIM %s: pull failed at %d bytes"
-                   % (_sim_entry_id(),
-                      max(progress["completed"], floor)))
-        try:
+                   f"SIM {_sim_entry_id()}: pull failed at {max(progress['completed'], floor)} bytes")
+        with contextlib.suppress(ImportError, sqlite3.Error):
             from .notifications import retract_notification
 
             retract_notification(db, f"download:{model}")
-        except Exception:
-            pass
         raise
     finally:
         _PULL_RUNNING.discard(model)
@@ -815,17 +795,13 @@ def _run_pull(db: Database, settings: Settings, model: str,
                     detail=f"pulled in {result['seconds']}s, "
                            f"{result['attempts']} attempt(s)", status="ok")
     _sim_audit("ok",
-               "SIM %s: pulled in %ss, %d attempt(s)"
-               % (result.get("sim_entry_id") or _sim_entry_id(),
-                  result["seconds"], result["attempts"]))
-    try:
+               f"SIM {result.get('sim_entry_id') or _sim_entry_id()}: pulled in {result['seconds']}s, {result['attempts']} attempt(s)")
+    with contextlib.suppress(sqlite3.Error):
         notify(db, "download", f"{model} downloaded",
                f"The model finished downloading in {result['seconds']}s "
                "and is ready to use.",
                os_eligible=True, long_task=True,
                job_key=f"download:{model}", job_state="done")
-    except Exception:
-        pass
     result["progress"] = progress
     return result
 

@@ -31,12 +31,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import browser, browser_agent, documents, gates, gui, screenshots
-from ora_dot import watched_folders
-from ora_dot.browser_worker import (
-    is_credential_field,
-    is_purchase_target,
-    safe_filename,
+from datetime import UTC
+
+from ora_dot import (
+    browser,
+    browser_agent,
+    documents,
+    gates,
+    gui,
+    screenshots,
+    watched_folders,
 )
 from ora_dot.config import Settings
 from ora_dot.database import Database
@@ -316,13 +320,13 @@ def test_undo_restores_exact_bytes(tmp_path):
 def test_undo_still_works_hours_later(tmp_path):
     """The window is durable: an approval executed 23 hours ago can
     still be undone; one past 24 hours is refused."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     db, settings = _setup(tmp_path)
     target = tmp_path / "late.txt"
     target.write_text("before", encoding="utf-8")
     approval_id = _approve_write(db, settings, target, "after")
-    far_future = (datetime.now(timezone.utc)
+    far_future = (datetime.now(UTC)
                   + timedelta(hours=23)).isoformat()
     db.execute("UPDATE approvals SET undo_until = ? WHERE id = ?",
                (far_future, approval_id))
@@ -330,7 +334,7 @@ def test_undo_still_works_hours_later(tmp_path):
     assert target.read_text() == "before"
 
     approval_id2 = _approve_write(db, settings, target, "after2")
-    past = (datetime.now(timezone.utc)
+    past = (datetime.now(UTC)
             - timedelta(seconds=1)).isoformat()
     db.execute("UPDATE approvals SET undo_until = ? WHERE id = ?",
                (past, approval_id2))
@@ -439,7 +443,7 @@ def test_drive_run_stops_needs_user_on_captcha(tmp_path, monkeypatch):
 
 
 def test_take_control_stops_run_and_leaves_browser_open(tmp_path):
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     run = browser_agent.create_run(db, "do a thing")
     out = browser_agent.take_control(db, run["id"])
     assert out["status"] == "stopped"
@@ -523,7 +527,6 @@ def test_schema_v20_has_watched_folders(tmp_path):
 
 def _authed_client(tmp_path):
     from fastapi.testclient import TestClient
-
     from ora_dot import skills
     from ora_dot.main import create_app
 

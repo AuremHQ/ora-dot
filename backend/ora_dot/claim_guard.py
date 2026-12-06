@@ -104,9 +104,7 @@ def wants_browser_offer(message: str, prev_assistant: str,
     mentioned_browser = (
         "opened" in prev or "browser" in prev or "http" in prev
     )
-    if mentioned_browser and any(w in text for w in _PAGE_COMPLAINT_WORDS):
-        return True
-    return False
+    return bool(mentioned_browser and any(w in text for w in _PAGE_COMPLAINT_WORDS))
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +262,7 @@ def _reframe_open(sentence, action):
     url_m = _URL_RE.search(sentence or "")
     url = url_m.group(0) if url_m else str(
         (action.get("args") or {}).get("url", ""))
-    title = str(((action.get("result") or {}).get("title") or "")).strip()
+    title = str((action.get("result") or {}).get("title") or "").strip()
     if url:
         out = (f"I fetched {url} in a hidden browser worker — you can't "
                f"see it in this chat.")
@@ -486,9 +484,9 @@ def verify_structured(structured, actions):
             read_ok = field == "files_read"
             cleaned[field] = [e for e in cleaned[field]
                               if _file_claim_ok(e, actions, read_ok=read_ok)]
-    if "file" in cleaned and isinstance(cleaned["file"], str):
-        if cleaned["file"] and not _file_claim_ok(cleaned["file"], actions):
-            cleaned["file"] = ""
+    if ("file" in cleaned and isinstance(cleaned["file"], str)
+            and cleaned["file"] and not _file_claim_ok(cleaned["file"], actions)):
+        cleaned["file"] = ""
     if "moves" in cleaned:
         # There is no move tool in the tree: a move list can never
         # verify, so it is never reported as done.
@@ -506,17 +504,18 @@ def verify_structured(structured, actions):
                     kept.append(e)
                     break
         cleaned["downloads"] = kept
-    if "confirmation" in cleaned and isinstance(cleaned["confirmation"], str):
-        if cleaned["confirmation"] and cleaned["confirmation"] not in dump:
-            # Kept under "model said", not dropped outright: the
-            # browser-agent Done card (build_summary) shows it there.
-            cleaned["model_said"] = {"confirmation": cleaned["confirmation"]}
-            cleaned["confirmation"] = ""
+    if ("confirmation" in cleaned
+            and isinstance(cleaned["confirmation"], str)
+            and cleaned["confirmation"] and cleaned["confirmation"] not in dump):
+        # Kept under "model said", not dropped outright: the
+        # browser-agent Done card (build_summary) shows it there.
+        cleaned["model_said"] = {"confirmation": cleaned["confirmation"]}
+        cleaned["confirmation"] = ""
     for field in ("test_results", "verification"):
-        if field in cleaned and isinstance(cleaned[field], list):
-            if "shell" not in ok_tools:
-                cleaned[field] = [e for e in cleaned[field]
-                                  if str(e or "") in dump]
+        if (field in cleaned and isinstance(cleaned[field], list)
+                and "shell" not in ok_tools):
+            cleaned[field] = [e for e in cleaned[field]
+                              if str(e or "") in dump]
     if "actions_taken" in cleaned and isinstance(cleaned["actions_taken"], list):
         kept = []
         for e in cleaned["actions_taken"]:
@@ -537,9 +536,9 @@ def verify_structured(structured, actions):
             if hit:
                 kept.append(e)
         cleaned["actions_taken"] = kept
-    if "schedule" in cleaned and isinstance(cleaned["schedule"], list):
-        if "schedule_task" not in ok_tools:
-            cleaned["schedule"] = []
+    if ("schedule" in cleaned and isinstance(cleaned["schedule"], list)
+            and "schedule_task" not in ok_tools):
+        cleaned["schedule"] = []
     return cleaned
 
 

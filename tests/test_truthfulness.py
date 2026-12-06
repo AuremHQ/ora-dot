@@ -17,6 +17,7 @@ context memory, and fast replies (streaming + caps).
 """
 
 import asyncio
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -324,7 +325,7 @@ def test_bare_yes_without_an_offer_starts_nothing(tmp_path):
 # --- (6) build_summary: observed confirmation is kept ---------------------
 
 def test_build_summary_keeps_observed_confirmation(tmp_path):
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     run = browser_agent.create_run(db, "do the demo", driver="browser-use")
     browser_agent._append_steps(db, run["id"], [
         {"tool": "browser_open", "args": {"url": "https://example.com"},
@@ -584,9 +585,11 @@ def test_current_events_question_gets_searched_answer(tmp_path, monkeypatch):
             url = ""
             for m in reversed(messages):
                 if m.get("role") == "tool":
-                    try:
+                    _missing = object()
+                    data = _missing
+                    with contextlib.suppress(ValueError):
                         data = json.loads(m.get("content", "") or "{}")
-                    except Exception:
+                    if data is _missing:
                         continue
                     if data.get("results"):
                         url = data["results"][0].get("url", "")

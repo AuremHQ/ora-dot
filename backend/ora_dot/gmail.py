@@ -93,15 +93,15 @@ def is_configured(settings: Settings) -> bool:
 
 def setup_steps(settings: Settings) -> list[str]:
     return [
-        "Create a Google Cloud project at console.cloud.google.com, "
-        "enable the Gmail API.",
-        "Create OAuth credentials (Desktop app) and copy the client ID "
-        "and client secret.",
-        "Put them in this PC's environment or local.env as "
+        ("Create a Google Cloud project at console.cloud.google.com, "
+        "enable the Gmail API."),
+        ("Create OAuth credentials (Desktop app) and copy the client ID "
+        "and client secret."),
+        ("Put them in this PC's environment or local.env as "
         "ORA_DOT_GOOGLE_CLIENT_ID and ORA_DOT_GOOGLE_CLIENT_SECRET, "
-        "then restart Dot.",
-        "Come back here and press Connect — Google's own sign-in page "
-        "opens; Dot never sees your Google password.",
+        "then restart Dot."),
+        ("Come back here and press Connect — Google's own sign-in page "
+        "opens; Dot never sees your Google password."),
     ]
 
 
@@ -190,7 +190,7 @@ def _fetch_account(access_token: str) -> str | None:
             "Authorization": f"Bearer {access_token}"}, timeout=30)
         if resp.status_code == 200:
             return resp.json().get("emailAddress")
-    except httpx.HTTPError:  # noqa: BLE001 — account is best effort
+    except httpx.HTTPError:
         pass
     return None
 
@@ -356,7 +356,7 @@ class GmailService:
                 "refresh_token": tokens["refresh_token"],
                 "grant_type": "refresh_token",
             }, timeout=30)
-        except httpx.HTTPError:  # noqa: BLE001 — refresh failure is data
+        except httpx.HTTPError:
             return None
         if resp.status_code >= 400:
             return None

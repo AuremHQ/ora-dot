@@ -24,7 +24,7 @@ from ora_dot.database import Database
 from ora_dot.gates import Gate
 from ora_dot.models import OllamaAdapter, OllamaError
 from ora_dot.runs import Run, summarize_actions
-from ora_dot.tools import TOOL_SCHEMAS, _HANDLERS, run_tool
+from ora_dot.tools import _HANDLERS, TOOL_SCHEMAS, run_tool
 
 
 def _setup(tmp_path):
@@ -271,7 +271,7 @@ def test_no_tool_can_set_permissions(tmp_path):
 
 
 def test_permission_mode_validation(tmp_path):
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     assert permissions.set_tool_mode(db, "shell", "maybe")["ok"] is False
     assert permissions.set_site_mode(
         db, "example.com", "shell", "deny")["ok"] is False
@@ -340,7 +340,7 @@ def _adapter_with_digest(tmp_path, digest):
 
 
 def test_tampered_model_refuses_to_load(tmp_path, monkeypatch):
-    db, settings, adapter = _adapter_with_digest(tmp_path, "sha256:good")
+    _, settings, adapter = _adapter_with_digest(tmp_path, "sha256:good")
     pinned = model_integrity.pin_model(settings, adapter, "qwen3:8b")
     assert pinned["ok"] is True
     assert pinned["digest"] == "sha256:good"
@@ -367,7 +367,7 @@ def test_tampered_model_refuses_to_load(tmp_path, monkeypatch):
 
 
 def test_matching_pin_loads_and_unpinned_model_loads(tmp_path, monkeypatch):
-    db, settings, adapter = _adapter_with_digest(tmp_path, "sha256:good")
+    _, settings, adapter = _adapter_with_digest(tmp_path, "sha256:good")
     pinned = model_integrity.pin_model(settings, adapter, "qwen3:8b")
     assert pinned["ok"] is True
     monkeypatch.setattr(
@@ -388,7 +388,7 @@ def test_matching_pin_loads_and_unpinned_model_loads(tmp_path, monkeypatch):
 
 
 def test_tool_call_mode_records_native_calls(tmp_path, monkeypatch):
-    db, settings, adapter = _adapter_with_digest(tmp_path, "sha256:good")
+    _, _, adapter = _adapter_with_digest(tmp_path, "sha256:good")
     monkeypatch.setattr(
         "httpx.post",
         lambda *a, **k: _FakeResponse(

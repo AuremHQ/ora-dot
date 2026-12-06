@@ -10,6 +10,7 @@ shell-refusal path is covered in test_p0_security.py. Dot v2 put the
 shell back behind the approval gate — see test_v2_gates.py.)
 """
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -101,9 +102,11 @@ class RefusingThenSearchingAdapter:
         url = ""
         for m in reversed(messages):
             if m.get("role") == "tool":
-                try:
+                _missing = object()
+                data = _missing
+                with contextlib.suppress(ValueError):
                     data = json.loads(m.get("content", "") or "{}")
-                except Exception:
+                if data is _missing:
                     continue
                 results = data.get("results") or []
                 if results:

@@ -22,6 +22,7 @@ other tool failure.
 Protocol version negotiated: ``2024-11-05``.
 """
 
+import contextlib
 import json
 import queue
 import subprocess
@@ -86,10 +87,10 @@ class _BaseClient:
             "capabilities": {},
             "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
         }, timeout)
-        try:
+        # Best effort only: the notification goes out if the
+        # server's stdin is still open.
+        with contextlib.suppress(OSError, ValueError):
             self._notify("notifications/initialized")
-        except Exception:  # noqa: BLE001 — best effort only
-            pass
         return result
 
     def _notify(self, method: str) -> None:
@@ -144,7 +145,7 @@ class StdioMCPClient(_BaseClient):
                 # background process, not something the user asked
                 # to see.
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except Exception as e:  # noqa: BLE001 — spawn failure is data
+        except Exception as e:
             raise MCPError(f"could not start MCP server {command[0]}: {e}") from e
         self._next_id = 1
         self._pending: dict[int, queue.Queue] = {}
@@ -155,20 +156,20 @@ class StdioMCPClient(_BaseClient):
 
     def _read_loop(self) -> None:
         try:
-            for line in self._proc.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                msg_id = msg.get("id")
-                if isinstance(msg_id, int) and msg_id in self._pending:
-                    self._pending[msg_id].put(msg)
-                # Notifications / responses to unknown ids are ignored.
-        except Exception:  # noqa: BLE001 — stdout closed on exit
-            pass
+            # stdout closed on exit.
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                for line in self._proc.stdout:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    msg_id = msg.get("id")
+                    if isinstance(msg_id, int) and msg_id in self._pending:
+                        self._pending[msg_id].put(msg)
+                    # Notifications / responses to unknown ids are ignored.
         finally:
             # Server exited: unblock every waiter with an error.
             for q in list(self._pending.values()):
@@ -189,7 +190,7 @@ class StdioMCPClient(_BaseClient):
         try:
             self._proc.stdin.write(json.dumps(payload) + "\n")
             self._proc.stdin.flush()
-        except Exception as e:  # noqa: BLE001 — broken pipe is data
+        except Exception as e:
             self._pending.pop(msg_id, None)
             raise MCPError(f"could not write to MCP server: {e}") from e
         try:
@@ -208,12 +209,11 @@ class StdioMCPClient(_BaseClient):
         return msg["result"]
 
     def _notify(self, method: str) -> None:
-        try:
+        # Best effort only: a dead server's stdin is gone.
+        with contextlib.suppress(OSError, ValueError):
             self._proc.stdin.write(
                 json.dumps({"jsonrpc": "2.0", "method": method}) + "\n")
             self._proc.stdin.flush()
-        except Exception:  # noqa: BLE001 — best effort only
-            pass
 
     def close(self) -> None:
         if self._closed:
@@ -222,11 +222,10 @@ class StdioMCPClient(_BaseClient):
         try:
             self._proc.terminate()
             self._proc.wait(timeout=5)
-        except Exception:  # noqa: BLE001 — already gone, or stubborn
-            try:
+        except (OSError, subprocess.TimeoutExpired):
+            # Already gone, or stubborn — fall back to kill.
+            with contextlib.suppress(OSError):
                 self._proc.kill()
-            except Exception:  # noqa: BLE001 — nothing left to kill
-                pass
 
 
 class HttpMCPClient(_BaseClient):
@@ -303,12 +302,11 @@ class HttpMCPClient(_BaseClient):
                 self._url,
                 json={"jsonrpc": "2.0", "method": method},
                 headers=headers, timeout=DEFAULT_TIMEOUT)
-        except httpx.HTTPError:  # noqa: BLE001 — best effort only
+        except httpx.HTTPError:
             pass
 
     def close(self) -> None:
         if self._owns_client:
-            try:
+            # Close is best effort.
+            with contextlib.suppress(httpx.HTTPError, OSError):
                 self._client.close()
-            except Exception:  # noqa: BLE001 — close is best effort
-                pass

@@ -113,7 +113,7 @@ class OllamaAdapter:
                 return False
             version = str(r.json().get("version", ""))
             return "fake" not in version.lower()
-        except Exception:
+        except (httpx.HTTPError, ValueError, AttributeError):
             return False
 
     def list_models(self) -> list[dict]:
@@ -132,7 +132,7 @@ class OllamaAdapter:
                 return []
             models = r.json().get("models", [])
             return models if isinstance(models, list) else []
-        except Exception:  # noqa: BLE001 — Ollama down is a normal state
+        except (httpx.HTTPError, ValueError, AttributeError):
             return []
 
     def has_model(self, name: str | None = None) -> bool:
@@ -142,7 +142,7 @@ class OllamaAdapter:
         try:
             return any(m.get("name", "") == name
                        for m in self.list_models())
-        except Exception:
+        except (httpx.HTTPError, ValueError, AttributeError):
             return False
 
     def model_capabilities(self, name: str | None = None) -> list[str] | None:
@@ -197,7 +197,7 @@ class OllamaAdapter:
             raise OllamaError(f"cannot reach Ollama at {self.base_url}: {e}") from e
         except httpx.TimeoutException as e:
             raise OllamaError(f"Ollama chat timed out after {self.timeout}s") from e
-        except Exception as e:  # noqa: BLE001 — any transport failure is an Ollama error
+        except Exception as e:
             raise OllamaError(f"Ollama request failed: {e}") from e
         if r.status_code != 200:
             raise OllamaError(f"Ollama chat failed: HTTP {r.status_code}: {r.text[:300]}")
@@ -239,32 +239,31 @@ class OllamaAdapter:
         tool_calls: list[dict] = []
         try:
             async with httpx.AsyncClient(trust_env=False,
-                                         timeout=self.timeout) as client:
-                async with client.stream(
-                        "POST", f"{self.base_url}/api/chat",
-                        json=payload) as r:
-                    if r.status_code != 200:
-                        body = await r.aread()
-                        raise OllamaError(
-                            f"Ollama chat failed: HTTP {r.status_code}: "
-                            f"{body[:300]!r}")
-                    async for line in r.aiter_lines():
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            chunk = json.loads(line)
-                        except ValueError:
-                            continue
-                        msg = chunk.get("message") or {}
-                        content += str(msg.get("content") or "")
-                        if msg.get("tool_calls"):
-                            tool_calls = list(msg["tool_calls"])
-                        yield {"role": "assistant", "content": content,
-                               "tool_calls": tool_calls,
-                               "done": bool(chunk.get("done"))}
-                        if chunk.get("done"):
-                            return
+                                         timeout=self.timeout) as client, client.stream(
+                    "POST", f"{self.base_url}/api/chat",
+                    json=payload) as r:
+                if r.status_code != 200:
+                    body = await r.aread()
+                    raise OllamaError(
+                        f"Ollama chat failed: HTTP {r.status_code}: "
+                        f"{body[:300]!r}")
+                async for line in r.aiter_lines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except ValueError:
+                        continue
+                    msg = chunk.get("message") or {}
+                    content += str(msg.get("content") or "")
+                    if msg.get("tool_calls"):
+                        tool_calls = list(msg["tool_calls"])
+                    yield {"role": "assistant", "content": content,
+                           "tool_calls": tool_calls,
+                           "done": bool(chunk.get("done"))}
+                    if chunk.get("done"):
+                        return
         except asyncio.CancelledError:
             raise
         except httpx.ConnectError as e:
@@ -273,7 +272,7 @@ class OllamaAdapter:
             raise OllamaError(f"Ollama chat timed out after {self.timeout}s") from e
         except OllamaError:
             raise
-        except Exception as e:  # noqa: BLE001 — any transport failure is an Ollama error
+        except Exception as e:
             raise OllamaError(f"Ollama request failed: {e}") from e
 
     async def achat(self, messages: list[dict], tools: list[dict] | None = None,
@@ -311,7 +310,7 @@ class OllamaAdapter:
             raise OllamaError(f"cannot reach Ollama at {self.base_url}: {e}") from e
         except httpx.TimeoutException as e:
             raise OllamaError(f"Ollama chat timed out after {self.timeout}s") from e
-        except Exception as e:  # noqa: BLE001 — any transport failure is an Ollama error
+        except Exception as e:
             raise OllamaError(f"Ollama request failed: {e}") from e
         if r.status_code != 200:
             raise OllamaError(f"Ollama chat failed: HTTP {r.status_code}: {r.text[:300]}")

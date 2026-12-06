@@ -29,14 +29,14 @@ opening it (used by the PC test plan and the VM test suite).
 import os
 import sys
 import time
-import urllib.request
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 # Layout: <install>/desktop/ask_dot.py, backend at <install>/backend.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot.desktop import (  # noqa: E402
+from ora_dot.desktop import (
     MAX_ASK_CHARS,
     ask_text_for_path,
     build_ask_url,
@@ -93,7 +93,7 @@ def start_launcher() -> bool:
     if not launcher.is_file():
         return False
     try:
-        os.startfile(str(launcher))  # noqa: S606 — local launcher, fixed path
+        os.startfile(str(launcher))
         return True
     except OSError:
         return False
@@ -101,7 +101,7 @@ def start_launcher() -> bool:
 
 def open_url(url: str) -> None:
     if os.name == "nt":
-        os.startfile(url)  # noqa: S606 — loopback Dot URL, built above
+        os.startfile(url)
     else:
         import webbrowser
         webbrowser.open(url)

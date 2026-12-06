@@ -31,11 +31,12 @@ Defaults (Teji to confirm or change):
 - Good draft: the 5-check score in score_draft() (design section 2).
 """
 
+import contextlib
 import hashlib
 import json
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .audit import now_iso
@@ -157,10 +158,13 @@ def scan_folder(db: Database, settings: Settings) -> dict:
             continue
         if path.suffix.lower() not in SUPPORTED_SUFFIXES:
             continue
-        try:
+        # An unreadable file is skipped, never fatal.
+        stat = None
+        digest = None
+        with contextlib.suppress(OSError):
             stat = path.stat()
             digest = _sha256(path)
-        except Exception:  # noqa: BLE001 — unreadable file: skip, never fail
+        if stat is None or digest is None:
             continue
         existing = db.query_one(
             "SELECT id FROM drop_inbox_items WHERE filename = ? AND sha256 = ?",
@@ -468,7 +472,7 @@ def approve_draft(db: Database, item_id: int, destination: str | None = None) ->
 
 def _reversal_close(approved_at: str) -> str:
     dt = datetime.fromisoformat(approved_at) + timedelta(seconds=REVERSAL_SECONDS)
-    return dt.astimezone(timezone.utc).isoformat()
+    return dt.astimezone(UTC).isoformat()
 
 
 def request_export(db: Database, settings: Settings, item_id: int,
@@ -528,7 +532,7 @@ def commit_export(db: Database, export_id: str) -> dict:
         return _err(f"no such pending export: {export_id}")
     if pending["status"] != "pending":
         return _err(f"export {export_id} is already {pending['status']}")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if now < datetime.fromisoformat(pending["commit_after"]):
         return {"ok": False, "error": "reversal window is still open — "
                 f"export commits after {pending['commit_after']}",

@@ -63,9 +63,11 @@ is the desktop. That is the design: the token file lives next to
 the database, readable only by this computer's user.
 """
 
+import contextlib
 import hmac
 import os
 import secrets
+import sqlite3
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -311,16 +313,14 @@ def _data_dir(request: Request) -> Path | None:
 def _log_denied(request: Request, reason: str) -> None:
     """A failed auth attempt leaves a trace in the audit log — never
     the token or code that was tried."""
-    try:
-        db = getattr(request.app.state, "db", None)
-        if db is None:
-            return
+    # The auth decision must never depend on the audit log.
+    db = getattr(request.app.state, "db", None)
+    if db is None:
+        return
+    with contextlib.suppress(sqlite3.Error):
         audit.log_event(db, actor="auth", kind="auth", action="denied",
                         target=request.url.path, detail=reason,
                         status="denied")
-    except Exception:
-        # The auth decision must never depend on the audit log.
-        pass
 
 
 class DeviceAuthMiddleware(BaseHTTPMiddleware):

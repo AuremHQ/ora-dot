@@ -61,7 +61,7 @@ def _setup_owner(client):
 # --- owner ---------------------------------------------------------------
 
 def test_owner_setup_once_and_validation(tmp_path):
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     assert pairing.get_owner(db) is None
 
     assert pairing.setup_owner(db, "", "qwen3:8b")["ok"] is False

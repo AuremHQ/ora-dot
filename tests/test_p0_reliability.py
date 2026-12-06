@@ -23,7 +23,6 @@ from ora_dot import agent, browser, citations, gates, skills, tools
 from ora_dot.config import Settings
 from ora_dot.database import Database
 
-
 # --- helpers ---------------------------------------------------------------
 
 class _PlainAdapter:

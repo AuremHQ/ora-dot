@@ -10,8 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import browser_use_driver as driver_mod  # noqa: E402
-from ora_dot.browser_use_driver import (  # noqa: E402
+from ora_dot.browser_use_driver import (
     BrowserUseDriver,
     BrowserUseError,
     cell_click_at,
@@ -25,7 +24,7 @@ from ora_dot.browser_use_driver import (  # noqa: E402
     cell_type_text,
     is_secret_placeholder,
 )
-from ora_dot.config import Settings  # noqa: E402
+from ora_dot.config import Settings
 
 DEMO_URL = "http://127.0.0.1:8898/demo/invoices"
 

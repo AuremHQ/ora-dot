@@ -184,7 +184,6 @@ if BACKEND == "windows":
         GetDIBits returns rows bottom-up, so they are reversed before
         encoding.
         """
-        import ctypes.wintypes as wt
 
         gdi32 = ctypes.windll.gdi32
         user32 = _user32

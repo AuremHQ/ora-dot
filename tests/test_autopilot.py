@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import autopilot  # noqa: E402
+from ora_dot import autopilot
 
 GB = 1024 ** 3
 
@@ -214,7 +214,7 @@ class FakeOllama:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def log_message(self, *args):  # noqa: D102 - quiet
+            def log_message(self, *args):
                 pass
 
             def _send(self, body: bytes):
@@ -224,7 +224,7 @@ class FakeOllama:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 if self.path == "/api/version":
                     body = json.dumps({"version": "9.9.9-test"}).encode()
                 elif self.path == "/api/tags":
@@ -233,16 +233,16 @@ class FakeOllama:
                     body = b"{}"
                 self._send(body)
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(length)
                 if self.path == "/api/pull":
                     name = json.loads(raw or b"{}").get("name", "")
                     outer.pulls.append(name)
                     lines = (
-                        '{"status":"pulling","total":100,"completed":50}\n'
-                        '{"status":"success","total":100,"completed":100}\n'
-                    ).encode()
+                        b'{"status":"pulling","total":100,"completed":50}\n'
+                        b'{"status":"success","total":100,"completed":100}\n'
+                    )
                     self._send(lines)
                 elif self.path == "/api/show":
                     self._send(json.dumps(
@@ -283,7 +283,6 @@ class FakeOllama:
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-
     from ora_dot.config import settings
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     with FakeOllama() as fake:

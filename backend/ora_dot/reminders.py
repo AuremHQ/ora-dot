@@ -81,9 +81,8 @@ def _find_time(text: str) -> tuple[tuple[int, int] | None, re.Match | None]:
     # no am/pm was given, so an explicit "9pm" always wins.
     if not m.group("ampm"):
         before = text[:m.start()].lower()
-        if re.search(r"\b(shaam|sham|evening|raat)\b", before):
-            if hour < 12:
-                hour += 12
+        if re.search(r"\b(shaam|sham|evening|raat)\b", before) and hour < 12:
+            hour += 12
     return (hour, minute), m
 
 
@@ -146,9 +145,7 @@ def _next_weekday(now: datetime, weekday: int, hour: int, minute: int,
     days_ahead = (weekday - now.weekday()) % 7
     candidate = now.replace(hour=hour, minute=minute, second=0,
                             microsecond=0) + timedelta(days=days_ahead)
-    if strictly_after_today and days_ahead == 0:
-        candidate += timedelta(days=7)
-    elif candidate <= now:
+    if strictly_after_today and days_ahead == 0 or candidate <= now:
         candidate += timedelta(days=7)
     return candidate
 

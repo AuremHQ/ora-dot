@@ -20,11 +20,13 @@ House rules that shape this module:
   history of the conversation the user opens.
 """
 
+import contextlib
 import html
 import json
 import re
+import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .database import Database, row_to_dict
 
@@ -47,7 +49,7 @@ FTS_TABLE = "messages_fts"
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _epoch_to_iso(value) -> str:
@@ -55,7 +57,7 @@ def _epoch_to_iso(value) -> str:
     unparseable becomes now — a bad timestamp must never block an
     import."""
     try:
-        return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
+        return datetime.fromtimestamp(float(value), tz=UTC).isoformat()
     except (TypeError, ValueError, OverflowError, OSError):
         return _now_iso()
 
@@ -63,7 +65,7 @@ def _epoch_to_iso(value) -> str:
 def _iso_or_now(value) -> str:
     if isinstance(value, str) and value:
         try:
-            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            datetime.fromisoformat(value)
             return value
         except ValueError:
             return _now_iso()
@@ -176,13 +178,11 @@ def set_flags(db: Database, conversation_id: str, pinned=None,
         # search for the new title finds it and the old title stops
         # matching. Best-effort — a database without the FTS table
         # (no FTS5 in its SQLite) simply skips this.
-        try:
+        with contextlib.suppress(sqlite3.Error):
             db.execute(
                 f"UPDATE {FTS_TABLE} SET title = ? "
                 "WHERE conversation_id = ?",
                 (title[:80], conversation_id))
-        except Exception:
-            pass
     return {"ok": True, "conversation": get_conversation(db, conversation_id)}
 
 
@@ -310,7 +310,7 @@ def _has_mark(snippet: str, terms: list[str]) -> bool:
     term, so look for [term] with the term inside the brackets."""
     for term in terms:
         if re.search(r"\[[^\]]*" + re.escape(term) + r"[^\]]*\]",
-                     snippet, re.I):
+                     snippet, re.IGNORECASE):
             return True
     return False
 
@@ -531,8 +531,8 @@ def _parse_claude_conversation(conv: dict) -> dict | None:
 def _strip_html(html_text: str) -> str:
     """Gemini responses arrive as HTML — strip tags, unescape
     entities, collapse blank lines. No HTML is ever stored."""
-    text = re.sub(r"<br\s*/?>", "\n", html_text or "", flags=re.I)
-    text = re.sub(r"</(p|div|li|h[1-6]|tr)>", "\n", text, flags=re.I)
+    text = re.sub(r"<br\s*/?>", "\n", html_text or "", flags=re.IGNORECASE)
+    text = re.sub(r"</(p|div|li|h[1-6]|tr)>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"<[^>]+>", "", text)
     text = html.unescape(text)
     lines = [line.strip() for line in text.splitlines()]
@@ -555,7 +555,7 @@ def _parse_gemini(data: list) -> list[dict]:
         title = item.get("title") or ""
         time = item.get("time") or ""
         try:
-            when = datetime.fromisoformat(str(time).replace("Z", "+00:00"))
+            when = datetime.fromisoformat(str(time))
         except (ValueError, TypeError):
             continue
         records.append((when, title, item))

@@ -64,6 +64,7 @@ import tempfile
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
@@ -73,7 +74,8 @@ from fastapi.responses import JSONResponse, Response
 
 from . import access, audit
 from .audit import now_iso
-from .database import SCHEMA_VERSION, Database, _lock as _DB_LOCK
+from .database import SCHEMA_VERSION, Database
+from .database import _lock as _DB_LOCK
 
 BACKUP_FORMAT = 1
 BACKUP_MAGIC = b"DOTBACKUP1\n"
@@ -399,7 +401,7 @@ async def create_backup_endpoint(request: Request):
         )
     try:
         body = await request.json()
-    except Exception:
+    except ValueError:
         body = {}
     passphrase = (body or {}).get("passphrase") or None
     if passphrase is not None and not isinstance(passphrase, str):
@@ -431,7 +433,7 @@ async def create_backup_endpoint(request: Request):
 
 @backup_router.post("/api/backup/restore")
 async def restore_backup_endpoint(
-        request: Request, file: UploadFile = File(...),
+        request: Request, file: Annotated[UploadFile, File(...)],
         passphrase: str = Form(""),
         confirm: bool = Form(False),
         confirm_again: bool = Form(False)):

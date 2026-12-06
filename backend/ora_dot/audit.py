@@ -12,8 +12,7 @@ import contextvars
 import re
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 from .database import Database
 
@@ -61,7 +60,7 @@ def redact(text: str) -> str:
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def log_event(

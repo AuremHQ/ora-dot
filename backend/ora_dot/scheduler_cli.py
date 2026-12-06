@@ -45,10 +45,10 @@ def main(argv=None) -> int:
     if args.data_dir:
         os.environ["ORA_DOT_DATA_DIR"] = args.data_dir
 
+    from . import scheduler
     from .config import Settings
     from .database import Database
     from .models import OllamaAdapter
-    from . import scheduler
 
     settings = Settings.from_env()
     db = Database(settings.db_path)

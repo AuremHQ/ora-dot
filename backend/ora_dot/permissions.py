@@ -162,14 +162,13 @@ def check(db: Database, tool: str, site: str | None = None,
             "refused_by": "permission",
             "refused_rule": f"tool:{tool}=deny",
         }
-    if site and tool in BROWSER_TOOLS:
-        if get_site_mode(db, site, tool) == "deny":
-            return {
-                "ok": False,
-                "error": f"refused — the user set '{tool}' on '{site}' "
-                         "to deny. Change it in Permissions to allow it "
-                         "again.",
-                "refused_by": "permission",
-                "refused_rule": f"site:{site}:{tool}=deny",
-            }
+    if site and tool in BROWSER_TOOLS and get_site_mode(db, site, tool) == "deny":
+        return {
+            "ok": False,
+            "error": f"refused — the user set '{tool}' on '{site}' "
+                     "to deny. Change it in Permissions to allow it "
+                     "again.",
+            "refused_by": "permission",
+            "refused_rule": f"site:{site}:{tool}=deny",
+        }
     return None

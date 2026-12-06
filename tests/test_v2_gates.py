@@ -11,22 +11,17 @@ Plus the positive cases: a shell call with approval runs, a read the
 user asked for reaches outside the workspace, the token file is never
 touchable, and Undo restores an approved write."""
 
-import json
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from fastapi.testclient import TestClient
 
 from ora_dot import agent, gates, gui, scheduler, tools
 from ora_dot.config import Settings
 from ora_dot.database import Database
-from ora_dot.main import create_app
 
 from tests.test_p0_security import _authed_headers
 
@@ -389,7 +384,7 @@ def test_undo_after_24h_window_refuses(tmp_path):
     assert out["ok"] is True
     assert target.read_text() == "after"
     # Move the window into the past, as if 25 hours had passed.
-    past = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    past = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
     db.execute("UPDATE approvals SET undo_until = ? WHERE id = ?",
                (past, r["approval_id"]))
     undone = gates.undo(db, settings, r["approval_id"], actor="user")

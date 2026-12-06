@@ -102,7 +102,7 @@ def notify_webhooks(db: Database, event: str, payload: dict) -> list[dict]:
                 "event": event, "payload": payload}, timeout=5)
             status = "ok" if resp.status_code < 400 else (
                 f"http-{resp.status_code}")
-        except httpx.HTTPError as e:  # noqa: BLE001 — delivery failure is data
+        except httpx.HTTPError as e:
             status = f"error: {str(e)[:100]}"
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
         db.execute(

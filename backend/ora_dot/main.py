@@ -5,9 +5,11 @@ React frontend from frontend/dist when it exists; otherwise a small
 placeholder page that says the frontend is not built yet.
 """
 
+import contextlib
+import sqlite3
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-import threading
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
@@ -16,24 +18,51 @@ from fastapi.staticfiles import StaticFiles
 from . import browser, pairing, scheduler, tokenizer
 from .access import DeviceAuthMiddleware
 from .api import (
-    approvals_router, audit_router, autopilot_router, backup_router,
-    browser_agent_router, browser_router,
-    chat_router, citations_router, connectors_router, data_router, documents_router,
-    downloads_router, extension_router,
-    health_router, hello_router, integrity_router, local_router, mcp_router, media_router,
-    memory_router, notes_router, notifications_router, pairing_router, permissions_router,
-    plugins_router, profile_router, projects_router, prompts_router,
-    recall_router, scheduler_router, setup_router, settings_router,
+    approvals_router,
+    audit_router,
+    autopilot_router,
+    backup_router,
+    browser_agent_router,
+    browser_router,
+    chat_router,
+    citations_router,
+    connectors_router,
+    data_router,
+    documents_router,
+    downloads_router,
+    extension_router,
+    health_router,
+    hello_router,
+    integrity_router,
+    local_router,
+    mcp_router,
+    media_router,
+    memory_router,
+    notes_router,
+    notifications_router,
+    pairing_router,
+    permissions_router,
+    plugins_router,
+    profile_router,
+    projects_router,
+    prompts_router,
+    recall_router,
+    scheduler_router,
+    settings_router,
+    setup_router,
     skills_router,
-    tasks_router, tools_router, vault_router, voice_router,
+    tasks_router,
+    tools_router,
+    vault_router,
+    voice_router,
 )
 from .api.desktop import desktop_router
-from .demo_invoices import router as demo_invoices_router
 from .api.drop_inbox import drop_inbox_router
 from .api.files import files_router
 from .api.watched_folders import watched_router
 from .config import settings
 from .database import Database
+from .demo_invoices import router as demo_invoices_router
 from .models import OllamaAdapter
 from .runs import RunRegistry
 from .skills import load_skills
@@ -76,12 +105,13 @@ def create_app() -> FastAPI:
             # stop the app starting, and on non-Windows it is a
             # no-op. The user can also sync on demand from the
             # Scheduled Tasks pane.
-            try:
+            # Best-effort only — a failure here must never
+            # stop the app starting, and on non-Windows it is a
+            # no-op.
+            with contextlib.suppress(ImportError, OSError, sqlite3.Error):
                 from . import windows_scheduler
                 if windows_scheduler.is_windows():
                     windows_scheduler.sync_windows_tasks(db)
-            except Exception:
-                pass
         # Lane A (G25): warm the real Qwen tokenizer in the
         # background so the first turn does not pay the ~0.5 s
         # parse of the 11 MB tokenizer.json. Never blocks startup

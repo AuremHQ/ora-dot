@@ -17,11 +17,9 @@ running it on a Windows PC is documented in installer/BUILD.md.
 
 import hashlib
 import importlib.util
-import json
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -199,6 +197,7 @@ def test_nsi_compiles_to_real_exe():
         capture_output=True,
         text=True,
         timeout=300,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert exe.is_file()

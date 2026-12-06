@@ -17,8 +17,9 @@ the API routes log kind="document" (actor "user"), the tool path is
 covered by the tool call's own audit row in tools.run_tool.
 """
 
-from pathlib import Path
+import contextlib
 import re
+from pathlib import Path
 
 from .audit import now_iso
 from .config import Settings
@@ -324,9 +325,12 @@ def search_documents(db: Database, query: str) -> list[dict]:
     if len(scored) < _SEARCH_LIMIT:
         all_rows = db.query("SELECT id, title, path FROM documents ORDER BY id DESC")
         for r in all_rows:
-            try:
+            # An unreadable file is skipped, never fatal.
+            text = None
+            with contextlib.suppress(OSError, UnicodeDecodeError,
+                                    TypeError):
                 text = Path(r["path"]).read_text(encoding="utf-8")
-            except Exception:  # noqa: BLE001 — unreadable file: skip it
+            if text is None:
                 continue
             lowered = text.lower()
             hits = [w for w in lowered_words if w in lowered]
@@ -367,9 +371,8 @@ def delete_document(db: Database, settings: Settings, doc_id: int) -> dict:
     doc = row_to_dict(row)
     db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
     if doc["managed"]:
-        try:
+        # A stuck file must not fail the delete.
+        with contextlib.suppress(OSError, TypeError):
             Path(doc["path"]).unlink(missing_ok=True)
-        except Exception:  # noqa: BLE001 — a stuck file must not fail the delete
-            pass
     return {"ok": True, "document": doc}
 
