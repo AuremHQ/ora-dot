@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import sim  # noqa: E402
+from ora_dot import sim
 
 GROUP = "chat/refusal"
 MODEL_A = "qwen3:8b"
@@ -349,7 +349,6 @@ def test_model_digest_for_returns_empty_when_ollama_down(monkeypatch):
 
 
 def test_model_digest_for_reads_tags(monkeypatch):
-    import io
 
     class _Resp:
         def __enter__(self):

@@ -50,8 +50,8 @@ def list_connectors(settings: Settings, db: Database) -> list[dict]:
         "connected": False,
         "account": None,
         "status": "planned",
-        "setup_steps": ["Planned follow-up (item 8.2) — not built yet. "
-                        "It will reuse Gmail's Google sign-in."],
+        "setup_steps": [("Planned follow-up (item 8.2) — not built yet. "
+                        "It will reuse Gmail's Google sign-in.")],
     })
     out.append({
         "name": "outlook-imap",

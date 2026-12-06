@@ -9,13 +9,11 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import audit, browser, browser_agent, gates  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import audit, browser, browser_agent, gates
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 DEMO_URL = "http://127.0.0.1:8898/demo/invoices"
 SECRET = "s3cret-pw-123"
@@ -144,7 +142,7 @@ def test_schema_version_8_has_browser_agent_runs(tmp_path):
     # P0 behaviour change (was version 6): the schema is v8 — v7 is
     # taken three ways by PRs #17/#18/#22, and v8 adds the approvals
     # outcome columns (result_ok / result_json / credential_authorized).
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations")["version"] == 8
     cols = [r["name"] for r in db.query(
@@ -156,7 +154,7 @@ def test_schema_version_8_has_browser_agent_runs(tmp_path):
 
 
 def test_create_get_list_runs(tmp_path):
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     row = browser_agent.create_run(db, "do the demo", driver="browser-use")
     assert row["status"] == "running"
     assert row["driver"] == "browser-use"
@@ -166,7 +164,7 @@ def test_create_get_list_runs(tmp_path):
 
 
 def test_extract_domains(tmp_path):
-    db, settings = _setup(tmp_path)
+    _, settings = _setup(tmp_path)
     domains = browser_agent.extract_domains(
         f"Open {DEMO_URL} and https://example.com/invoices", settings)
     assert "127.0.0.1" in domains
@@ -326,7 +324,7 @@ def test_read_only_task_needs_no_approval(tmp_path, monkeypatch):
 
 
 def test_stop_is_idempotent_and_missing_run_is_none(tmp_path):
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     run = browser_agent.create_run(db, "do the demo", driver="browser-use")
     first = browser_agent.stop_run(db, run["id"])
     assert first["status"] == "stopped"
@@ -354,7 +352,7 @@ def test_turns_exhausted_fails_plainly(tmp_path, monkeypatch):
 def test_build_summary_counts_from_records(tmp_path):
     """The Done card is built from the run's own records: steps,
     approvals, downloads — nothing invented."""
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     run = browser_agent.create_run(db, "do the demo", driver="browser-use")
     browser_agent._append_steps(db, run["id"], [
         {"tool": "browser_open", "args": {"url": DEMO_URL},
@@ -394,7 +392,7 @@ def test_schema_version_20_has_vault_logins_notifications_drafts_and_watched_fol
     # the notification/download tables in _migrate_v18, the
     # drafts table in _migrate_v19, the watched-folders table
     # in _migrate_v20, not _SCHEMA.
-    db, settings = _setup(tmp_path)
+    db, _ = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
     )["version"] == 20

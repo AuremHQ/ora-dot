@@ -14,9 +14,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import gates, tools  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import gates, tools
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 FFMPEG = "ffmpeg"
 
@@ -32,8 +32,8 @@ def _settings(tmp_path: Path) -> Settings:
 
 def _client(tmp_path: Path):
     from fastapi.testclient import TestClient
-    from ora_dot.main import create_app
     from ora_dot import skills
+    from ora_dot.main import create_app
 
     app = create_app()
     app.state.db = Database(tmp_path / "test.sqlite3")

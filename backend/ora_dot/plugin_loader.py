@@ -105,6 +105,7 @@ def scan_skill(source: Path | str, report_path: Path | str,
             [str(scanner), "scan", str(source), "--no-llm",
              "--format", "json", "--output", str(report_path)],
             capture_output=True, text=True, timeout=_SCAN_TIMEOUT,
+            check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return ScanResult(blocked=True,
@@ -130,9 +131,8 @@ def scan_skill(source: Path | str, report_path: Path | str,
     blocking = [i for i in issues
                 if str(i.get("severity", "")).lower() in BLOCKING_SEVERITIES]
     if blocking:
-        worst = sorted({str(i.get("severity", "")).lower()
-                        for i in blocking},
-                       key=lambda s: 0 if s == "critical" else 1)[0]
+        worst = min({str(i.get("severity", "")).lower()
+                        for i in blocking}, key=lambda s: 0 if s == "critical" else 1)
         return ScanResult(
             blocked=True,
             score=risk.get("score"),

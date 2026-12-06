@@ -12,6 +12,7 @@ import struct
 import sys
 import wave
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
@@ -52,7 +53,7 @@ def _authed_client(tmp_path):
 class FakeStt:
     """Pretends to be faster-whisper: deterministic, local-only."""
 
-    describe = {"engine": "fake-stt", "installed": True,
+    describe: ClassVar[dict] = {"engine": "fake-stt", "installed": True,
                 "local_only": True}
 
     def transcribe(self, pcm, language):
@@ -63,7 +64,7 @@ class FakeStt:
 class FakeTts:
     """Pretends to be Piper: returns a 0.1 s silent WAV."""
 
-    describe = {"engine": "fake-tts", "installed": True,
+    describe: ClassVar[dict] = {"engine": "fake-tts", "installed": True,
                 "local_only": True}
 
     def synthesize(self, text, voice_id):

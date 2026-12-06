@@ -26,11 +26,14 @@ write_file. A direct API call (the user doing it themselves) runs
 without a card.
 """
 
+import contextlib
 import json
 import os
 import re
 import time
 from pathlib import Path
+
+import httpx
 
 from . import mcp_client
 from .config import Settings
@@ -133,10 +136,7 @@ def _validate_server_entry(entry: dict) -> str | None:
             return "env_names must be a list of environment variable names"
     elif transport == "http":
         url = str(entry.get("url") or "")
-        if not (url.startswith("https://")
-                or url.startswith("http://127.0.0.1")
-                or url.startswith("http://localhost")
-                or url.startswith("http://[::1]")):
+        if not (url.startswith(("https://", "http://127.0.0.1", "http://localhost", "http://[::1]"))):
             return ("an HTTP MCP server must be https, or http on "
                     "loopback (127.0.0.1 / localhost) — plain http to "
                     "another host would leak the conversation")
@@ -319,24 +319,29 @@ def tool_schemas(settings: Settings) -> list[dict]:
             continue
         client = None
         try:
-            client = _open_client(entry)
-            client.initialize()
-            for tool in client.list_tools():
-                schema = tool.get("inputSchema") or {"type": "object"}
-                if not isinstance(schema, dict):
-                    schema = {"type": "object"}
-                schemas.append({
-                    "type": "function",
-                    "function": {
-                        "name": dot_tool_name(entry["name"], tool["name"]),
-                        "description": (
-                            f"[MCP server '{entry['name']}'] "
-                            f"{tool.get('description') or tool['name']}"),
-                        "parameters": schema,
-                    },
-                })
-        except Exception:  # noqa: BLE001 — a dead server hides its tools
-            continue
+            # A dead server hides its tools: any failure to reach
+            # it, or any malformed tool reply, yields no schemas
+            # for that server, never a crash.
+            with contextlib.suppress(
+                    OSError, TimeoutError, ValueError, KeyError,
+                    TypeError, AttributeError, httpx.HTTPError,
+                    mcp_client.MCPError):
+                client = _open_client(entry)
+                client.initialize()
+                for tool in client.list_tools():
+                    schema = tool.get("inputSchema") or {"type": "object"}
+                    if not isinstance(schema, dict):
+                        schema = {"type": "object"}
+                    schemas.append({
+                        "type": "function",
+                        "function": {
+                            "name": dot_tool_name(entry["name"], tool["name"]),
+                            "description": (
+                                f"[MCP server '{entry['name']}'] "
+                                f"{tool.get('description') or tool['name']}"),
+                            "parameters": schema,
+                        },
+                    })
         finally:
             if client is not None:
                 client.close()

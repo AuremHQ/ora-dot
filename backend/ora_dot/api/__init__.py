@@ -3,8 +3,10 @@
 
 import asyncio
 import base64
+import contextlib
 import json
 import re
+import sqlite3
 import sys
 import time
 from urllib.parse import urlparse
@@ -13,19 +15,64 @@ from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
-from .. import access, agent, app_settings, audit, browser, browser_agent, chat_history, citations, connectors, context, documents, dpapi, gates, gmail, gui, hello, live_voice, local_api, local_voice, mcp_servers, media, memory, model_integrity, notes, pairing, permissions, plugin_loader, profile, projects, prompts, recall, reminders, scheduler, screenshots, skills, tokenizer, tools, vault, voice_settings, windows_scheduler, wipe
-from ..live_voice import (
-    EngineUnavailable, LiveVoiceHub, LiveVoiceSession, get_engines,
+from .. import (
+    access,
+    agent,
+    app_settings,
+    audit,
+    browser,
+    browser_agent,
+    chat_history,
+    citations,
+    connectors,
+    context,
+    documents,
+    dpapi,
+    gates,
+    gmail,
+    gui,
+    hello,
+    live_voice,
+    local_api,
+    local_voice,
+    mcp_servers,
+    media,
+    memory,
+    model_integrity,
+    notes,
+    pairing,
+    permissions,
+    plugin_loader,
+    profile,
+    projects,
+    prompts,
+    recall,
+    reminders,
+    scheduler,
+    screenshots,
+    skills,
+    tokenizer,
+    tools,
+    vault,
+    voice_settings,
+    windows_scheduler,
+    wipe,
 )
-from ..voice import BargeInController, NullDetector, measure_barge_in_latency
-from ..autopilot import autopilot_router
-from ..backup import backup_router
+from ..autopilot import autopilot_router as autopilot_router
+from ..backup import backup_router as backup_router
 from ..config import Settings
 from ..database import Database
-from ..downloads import downloads_router
+from ..downloads import downloads_router as downloads_router
+from ..live_voice import (
+    EngineUnavailable,
+    LiveVoiceHub,
+    LiveVoiceSession,
+    get_engines,
+)
 from ..models import OllamaAdapter
-from ..notifications import notifications_router
+from ..notifications import notifications_router as notifications_router
 from ..runs import RunRegistry
+from ..voice import BargeInController, NullDetector, measure_barge_in_latency
 
 
 def _db(request: Request) -> Database:
@@ -273,12 +320,11 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
             # forget on the loop: a failure here never affects the
             # run that just finished.
             if getattr(run, "dropped_history", None) and run.conversation_id:
-                try:
+                # Background refresh; never fatal to the run.
+                with contextlib.suppress(RuntimeError):
                     asyncio.create_task(context.refresh_summary_if_needed(
                         db, settings, adapter, run.conversation_id,
                         list(run.dropped_history)))
-                except Exception:  # noqa: BLE001 — background, never fatal
-                    pass
     except asyncio.CancelledError:
         # Task cancelled (Stop). If the run already completed, the
         # mark refuses and the completed state stands. Lane A (1.15):
@@ -2077,8 +2123,6 @@ async def set_browser_agent_secret(run_id: int,
     refusal never breaks the run; the response reports
     saved_to_secrets, and the vault audit event carries platform +
     id only, never the value."""
-    from ..browser_use_driver import is_secret_placeholder
-
     db = _db(request)
     row = browser_agent.get_run(db, run_id)
     if row is None:
@@ -2591,9 +2635,9 @@ def _ws_authorized(websocket: WebSocket, settings, data_dir) -> bool:
     query parameter. The token value is never logged. The test client
     (host "testserver") counts as the desktop, like the HTTP routes.
     """
-    if not access._host_allowed(websocket, settings):  # noqa: SLF001
+    if not access._host_allowed(websocket, settings):
         return False
-    host, _port = access._split_host(  # noqa: SLF001
+    host, _port = access._split_host(
         websocket.headers.get("host", ""))
     if host == access.TEST_HOST:
         # The test client counts as the desktop, like the HTTP
@@ -2778,7 +2822,7 @@ async def live_voice_socket(websocket: WebSocket):
                 "state": session.state})
             return None
         if purpose == "turn":
-            session._last_stt_ms = (time.monotonic() - t0) * 1000.0  # noqa: SLF001
+            session._last_stt_ms = (time.monotonic() - t0) * 1000.0
         return (text or "").strip()
 
     async def _turn_from_audio(audio: bytes, utterance_end_ms: float):
@@ -2818,7 +2862,7 @@ async def live_voice_socket(websocket: WebSocket):
             # The confirmed interrupt IS the next turn: run it on
             # the transcript, not by re-transcribing. Its STT time
             # is the confirm transcription just done.
-            session._last_stt_ms = (time.monotonic() - t0) * 1000.0  # noqa: SLF001
+            session._last_stt_ms = (time.monotonic() - t0) * 1000.0
             if not session.start_turn(text, _run_chat_fn,
                                       time.monotonic() * 1000.0):
                 await session.events.put({
@@ -3548,7 +3592,8 @@ async def _execute_local_run(app, run) -> None:
     never a secret — reply text only, to a loopback URL)."""
     await _execute_run(app, run)
     result = (run.public().get("result") or {})
-    try:
+    # A dead webhook never fails chat.
+    with contextlib.suppress(sqlite3.Error):
         await asyncio.to_thread(
             local_api.notify_webhooks, app.state.db, "chat_done", {
                 "run_id": run.id,
@@ -3556,8 +3601,6 @@ async def _execute_local_run(app, run) -> None:
                 "status": run.status,
                 "reply": result.get("reply"),
             })
-    except Exception:  # noqa: BLE001 — a dead webhook never fails chat
-        pass
 
 
 @local_router.get("/api/local/status")
@@ -4181,17 +4224,16 @@ def wipe_data(body: WipeRequest, request: Request):
              "error": "deleting everything needs two confirmations:"
                       " confirm and confirm_again"},
             status_code=400)
-    if hello.hello_required(db, hello.PREF_HELLO_APPROVALS):
-        if not hello.verification_store(request.app.state).consume(
-                body.hello_token, "wipe"):
-            audit.log_event(db, actor="user", kind="data",
-                            action="wipe_denied", target="",
-                            detail="hello_required", status="denied")
-            return JSONResponse(
-                {"ok": False,
-                 "error": "Windows Hello check needed — run the Hello "
-                          "prompt first, then delete everything."},
-                status_code=403)
+    if hello.hello_required(db, hello.PREF_HELLO_APPROVALS) and not hello.verification_store(request.app.state).consume(
+            body.hello_token, "wipe"):
+        audit.log_event(db, actor="user", kind="data",
+                        action="wipe_denied", target="",
+                        detail="hello_required", status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "Windows Hello check needed — run the Hello "
+                      "prompt first, then delete everything."},
+            status_code=403)
     # Logged BEFORE the wipe — the row itself is wiped, by design.
     # The returned summary is the durable record.
     audit.log_event(db, actor="user", kind="data", action="wipe",

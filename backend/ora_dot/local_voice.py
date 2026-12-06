@@ -88,6 +88,7 @@ that far. Nothing ever reports success it did not perform.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import shutil
@@ -180,7 +181,7 @@ class VoiceError(Exception):
     retryable: bool = False
     partial_transcript: str = ""
 
-    def __str__(self) -> str:  # noqa: D105
+    def __str__(self) -> str:
         return self.reason
 
     def as_dict(self) -> dict:
@@ -464,7 +465,7 @@ class WhisperCppEngine:
             try:
                 # No visible console for the whisper binary.
                 r = subprocess.run(cmd, capture_output=True, text=True,
-                                   timeout=120,
+                                   timeout=120, check=False,
                                    creationflags=getattr(
                                        subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired as exc:
@@ -535,6 +536,7 @@ class PiperEngine:
                 # No visible console for the Piper binary.
                 r = subprocess.run(cmd, input=text.encode("utf-8"),
                                    capture_output=True, timeout=120,
+                                   check=False,
                                    creationflags=getattr(
                                        subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired as exc:
@@ -581,12 +583,10 @@ class KokoroEngine:
 def _best_device() -> str:
     """'cuda' when ctranslate2 can see a GPU, else 'cpu'. Never
     raises — detection failure means CPU, reported honestly."""
-    try:
+    with contextlib.suppress(ImportError, OSError, RuntimeError):
         import ctranslate2
         if ctranslate2.get_cuda_device_count() > 0:
             return "cuda"
-    except Exception:
-        pass
     return "cpu"
 
 
@@ -944,12 +944,11 @@ class PushToTalkSession:
 
     def _is_speech_frame(self, mic_frame: bytes) -> bool:
         if self.vad is not None:
-            try:
+            # A broken VAD must never kill the turn: fall back
+            # to the energy threshold for this frame.
+            with contextlib.suppress(ValueError, RuntimeError, OSError):
                 return bool(self.vad.is_speech(mic_frame))
-            except Exception:
-                # A broken VAD must never kill the turn: fall back
-                # to the energy threshold for this frame.
-                return pcm16_rms(mic_frame) >= self.min_rms
+            return pcm16_rms(mic_frame) >= self.min_rms
         return pcm16_rms(mic_frame) >= self.min_rms
 
     def feed(self, mic_frame: bytes) -> str | None:

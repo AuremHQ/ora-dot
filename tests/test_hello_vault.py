@@ -35,7 +35,7 @@ from cryptography.fernet import Fernet
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import audit, dpapi, gates, hello, profile, recall, vault, wipe
+from ora_dot import audit, dpapi, gates, hello, vault
 from ora_dot.config import Settings
 from ora_dot.database import Database
 

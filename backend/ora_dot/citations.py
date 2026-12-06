@@ -108,10 +108,7 @@ def is_missing_evidence(reply: str, skill_name: str, allowed_ids,
         return False
     if MISSING_EVIDENCE_TEXT in (reply or ""):
         return True
-    if skill_name in DOCUMENT_SKILLS and not allowed_ids \
-            and not extract_cited_ids(reply):
-        return True
-    return False
+    return bool(skill_name in DOCUMENT_SKILLS and not allowed_ids and not extract_cited_ids(reply))
 
 
 # ---------------------------------------------------------------------------

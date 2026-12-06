@@ -68,7 +68,6 @@
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
 
-import json
 import sqlite3
 import threading
 from pathlib import Path

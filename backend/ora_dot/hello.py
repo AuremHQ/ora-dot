@@ -41,7 +41,7 @@ import secrets
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # How long a successful Hello check authorises one action.
 TOKEN_TTL_SECONDS = 120
@@ -165,7 +165,8 @@ class WindowsHelloVerifier(HelloVerifier):
             return VerifyResult(False, "unavailable", self.available_reason())
         try:
             import asyncio
-            import winrt.windows.security.credentials.ui as ui
+
+            from winrt.windows.security.credentials import ui
         except Exception as e:  # noqa: BLE001
             return VerifyResult(False, "unavailable",
                                 "Windows Hello is not available on this PC — "
@@ -262,9 +263,7 @@ class VerificationStore:
             entry = self._tokens.pop(token, None)
         if entry is None or entry.scope != scope:
             return False
-        if time.monotonic() > entry.expires_at:
-            return False
-        return True
+        return not time.monotonic() > entry.expires_at
 
     def purge_expired(self) -> None:
         now = time.monotonic()

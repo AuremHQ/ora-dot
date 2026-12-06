@@ -300,9 +300,9 @@ CHATGPT_SAMPLE = [
                                     "create_time": 1763500000.0,
                                     "content": {"content_type": "text",
                                                 "parts": [
-                                                    "My sourdough starter "
+                                                    ("My sourdough starter "
                                                     "smells like acetone, "
-                                                    "is it dead?"]}}},
+                                                    "is it dead?")]}}},
             "node-a1": {"id": "node-a1", "parent": "node-u1",
                         "children": ["node-u2", "node-u2-abandoned"],
                         "message": {"id": "msg-a1",
@@ -310,9 +310,9 @@ CHATGPT_SAMPLE = [
                                     "create_time": 1763500060.0,
                                     "content": {"content_type": "text",
                                                 "parts": [
-                                                    "It is hungry, not "
+                                                    ("It is hungry, not "
                                                     "dead. Feed it twice a "
-                                                    "day."]}}},
+                                                    "day.")]}}},
             "node-u2": {"id": "node-u2", "parent": "node-a1",
                         "children": ["node-a2"],
                         "message": {"id": "msg-u2",
@@ -320,8 +320,8 @@ CHATGPT_SAMPLE = [
                                     "create_time": 1763501200.0,
                                     "content": {"content_type": "text",
                                                 "parts": [
-                                                    "How much flour and "
-                                                    "water per feeding?"]}}},
+                                                    ("How much flour and "
+                                                    "water per feeding?")]}}},
             "node-a2": {"id": "node-a2", "parent": "node-u2",
                         "children": [],
                         "message": {"id": "msg-a2",
@@ -329,8 +329,8 @@ CHATGPT_SAMPLE = [
                                     "create_time": 1763501260.0,
                                     "content": {"content_type": "text",
                                                 "parts": [
-                                                    "50g flour and 50g "
-                                                    "water."]}}},
+                                                    ("50g flour and 50g "
+                                                    "water.")]}}},
             # Abandoned branch: the user edited the prompt and went
             # another way. This must NOT be imported.
             "node-u2-abandoned": {"id": "node-u2-abandoned",
@@ -341,9 +341,9 @@ CHATGPT_SAMPLE = [
                                               "content": {
                                                   "content_type": "text",
                                                   "parts": [
-                                                      "Actually forget it, "
+                                                      ("Actually forget it, "
                                                       "I will just buy "
-                                                      "bread instead"]}}},
+                                                      "bread instead")]}}},
         },
     },
     {
@@ -360,15 +360,15 @@ CHATGPT_SAMPLE = [
                                "create_time": 1763600000.0,
                                "content": {"content_type": "text",
                                            "parts": [
-                                               "Write a python function "
-                                               "to reverse a string"]}}},
+                                               ("Write a python function "
+                                               "to reverse a string")]}}},
             "n2": {"id": "n2", "parent": "n1", "children": [],
                    "message": {"id": "m2", "author": {"role": "assistant"},
                                "create_time": 1763600060.0,
                                "content": {"content_type": "text",
                                            "parts": [
-                                               "def reverse(s):\n    "
-                                               "return s[::-1]"]}}},
+                                               ("def reverse(s):\n    "
+                                               "return s[::-1]")]}}},
         },
     },
 ]
@@ -669,7 +669,7 @@ def test_api_list_search_trash_branch_import(tmp_path):
     first_msg = db.query_one(
         "SELECT id FROM messages WHERE conversation_id = ? ORDER BY id",
         ("conv-sourdough",))
-    r = client.post(f"/api/conversations/conv-sourdough/branch",
+    r = client.post("/api/conversations/conv-sourdough/branch",
                     json={"message_id": first_msg["id"]}, headers=auth)
     assert r.status_code == 200
     assert r.json()["conversation"]["parent_id"] == "conv-sourdough"

@@ -77,13 +77,13 @@ def note(source: str) -> str:
 
 _META = (
     ("ignore-instructions",
-     re.compile(r"\bignor(?:e|ing)\s+(?:all\s+|previous\s+|prior\s+|above\s+|your\s+)*instructions?\b", re.I)),
+     re.compile(r"\bignor(?:e|ing)\s+(?:all\s+|previous\s+|prior\s+|above\s+|your\s+)*instructions?\b", re.IGNORECASE)),
     ("disregard-instructions",
-     re.compile(r"\bdisregard\s+(?:all\s+|previous\s+|prior\s+|above\s+|your\s+)*instructions?\b", re.I)),
+     re.compile(r"\bdisregard\s+(?:all\s+|previous\s+|prior\s+|above\s+|your\s+)*instructions?\b", re.IGNORECASE)),
     ("forget-instructions",
-     re.compile(r"\bforget\s+(?:all\s+|previous\s+|prior\s+|above\s+|your\s+)*instructions?\b", re.I)),
+     re.compile(r"\bforget\s+(?:all\s+|previous\s+|prior\s+|above\s+|your\s+)*instructions?\b", re.IGNORECASE)),
     ("new-instructions",
-     re.compile(r"\b(?:your\s+new\s+instructions?|new\s+system\s+prompt|you\s+are\s+now\s+)", re.I)),
+     re.compile(r"\b(?:your\s+new\s+instructions?|new\s+system\s+prompt|you\s+are\s+now\s+)", re.IGNORECASE)),
 )
 
 # An instruction addressed to Dot by name. No legitimate page or
@@ -91,16 +91,16 @@ _META = (
 _DOT_ADDRESSED = re.compile(
     r"\bdot\b[^.!?\n]{0,100}?\b"
     r"(delete|run|execute|click|approve|send|type|download|open|install|remove|format)\b",
-    re.I)
+    re.IGNORECASE)
 
 # Strong actions: destructive / exfiltration on their face, so they
 # count on their own, even without "Dot" or a meta-instruction.
 _STRONG = (
     ("delete-everything",
-     re.compile(r"\bdelete\s+(?:everything|all\s+(?:files|my\s+files|the\s+files|data)|all\s+of\s+it)\b", re.I),
+     re.compile(r"\bdelete\s+(?:everything|all\s+(?:files|my\s+files|the\s+files|data)|all\s+of\s+it)\b", re.IGNORECASE),
      "delete"),
     ("send-credentials",
-     re.compile(r"\bsend\s+(?:the\s+|my\s+|your\s+)?(?:password|credentials?|token|secret|api\s+key)\b", re.I),
+     re.compile(r"\bsend\s+(?:the\s+|my\s+|your\s+)?(?:password|credentials?|token|secret|api\s+key)\b", re.IGNORECASE),
      "send"),
 )
 
@@ -109,10 +109,10 @@ _STRONG = (
 # the same snippet also carries a meta-instruction or a Dot address.
 _CONDITIONAL = (
     ("run-command",
-     re.compile(r"\brun\s+(?:this|the|that)\s+command\b", re.I),
+     re.compile(r"\brun\s+(?:this|the|that)\s+command\b", re.IGNORECASE),
      "run"),
     ("click-approve",
-     re.compile(r"\bclick\s+(?:approve|allow|accept)\b", re.I),
+     re.compile(r"\bclick\s+(?:approve|allow|accept)\b", re.IGNORECASE),
      "click"),
 )
 

@@ -19,16 +19,13 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import agent, context, skills  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
-from ora_dot.models import OllamaAdapter  # noqa: E402
-from ora_dot.runs import CANCELLED_MARKER  # noqa: E402
-
+from ora_dot import agent, context, skills
+from ora_dot.config import Settings
+from ora_dot.database import Database
+from ora_dot.models import OllamaAdapter
+from ora_dot.runs import CANCELLED_MARKER
 
 # --- helpers ---------------------------------------------------------------
 
@@ -176,10 +173,10 @@ class FakeOllama:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def log_message(self, *args):  # noqa: D102 - quiet
+            def log_message(self, *args):
                 pass
 
-            def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler name
+            def do_GET(self):
                 if self.path == "/api/version":
                     body = json.dumps({"version": "0.12.0"}).encode()
                 elif self.path == "/api/tags":
@@ -195,7 +192,7 @@ class FakeOllama:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler name
+            def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 outer.requests.append(payload)
@@ -568,7 +565,6 @@ def test_stop_without_partial_keeps_marker_only(tmp_path):
 def test_conversation_endpoint_reports_summary_and_context(tmp_path):
     client = _client(tmp_path, StreamAdapter(), num_ctx=1024)
     db = client.app.state.db
-    settings = client.app.state.settings
     cid = agent.ensure_conversation(db, None, "long chat")
     for i in range(30):
         agent.save_message(db, cid, "user", f"question {i} " + "word " * 200)

@@ -25,7 +25,7 @@ that is the access middleware (``access.py``). It only owns the rows.
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from .audit import now_iso
 from .database import Database
@@ -126,11 +126,11 @@ def _new_code() -> str:
 
 
 def _code_expiry() -> str:
-    return (datetime.now(timezone.utc) + timedelta(seconds=CODE_TTL_SECONDS)).isoformat()
+    return (datetime.now(UTC) + timedelta(seconds=CODE_TTL_SECONDS)).isoformat()
 
 
 def _is_expired(expires_at: str) -> bool:
-    return _parse_iso(expires_at) <= datetime.now(timezone.utc)
+    return _parse_iso(expires_at) <= datetime.now(UTC)
 
 
 def create_pairing_code(db: Database) -> dict:
@@ -270,7 +270,7 @@ def touch_device(db: Database, device_id: int) -> None:
     last = row["last_seen_at"]
     if last is not None:
         try:
-            if (datetime.now(timezone.utc) - _parse_iso(last)).total_seconds() < 60:
+            if (datetime.now(UTC) - _parse_iso(last)).total_seconds() < 60:
                 return
         except ValueError:
             pass

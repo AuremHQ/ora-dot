@@ -8,13 +8,12 @@ frames) — no mic, no model, no network. The live-mic acceptance
 demo with Teji at the mic stays owed.
 """
 
-import struct
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot.voice import (  # noqa: E402
+from ora_dot.voice import (
     BargeInController,
     EnergyGate,
     NullDetector,

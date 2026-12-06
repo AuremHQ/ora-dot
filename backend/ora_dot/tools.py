@@ -72,14 +72,28 @@ Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
   rules always win; deletes always need two confirmations.
 """
 
+import contextlib
 import re
 import subprocess
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
-from . import (audit, browser, documents, gates, github, gmail, gui,
-               mcp_servers, media, memory, notes, permissions, scheduler,
-               untrusted)
+from . import (
+    audit,
+    browser,
+    documents,
+    gates,
+    github,
+    gmail,
+    gui,
+    mcp_servers,
+    media,
+    memory,
+    notes,
+    permissions,
+    scheduler,
+    untrusted,
+)
 from .config import Settings
 from .database import Database
 
@@ -661,7 +675,7 @@ def _read_file(db: Database, settings: Settings, args: dict) -> dict:
         return {"ok": False, "error": "this file is never readable through tools"}
     try:
         content = path.read_text(encoding="utf-8")
-    except Exception as e:
+    except (OSError, ValueError) as e:
         return {"ok": False, "error": f"cannot read {path}: {e}"}
     result: dict = {"ok": True, "path": str(path), "content": _cap(content)}
     # P2: passage IDs, only when this file is a document in the store.
@@ -688,7 +702,7 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(str(args.get("content", "")), encoding="utf-8")
         return {"ok": True, "path": str(path), "bytes": len(str(args.get("content", "")))}
-    except Exception as e:
+    except (OSError, ValueError) as e:
         return {"ok": False, "error": f"cannot write {path}: {e}"}
 
 
@@ -699,7 +713,7 @@ def _list_dir(db: Database, settings: Settings, args: dict) -> dict:
     try:
         names = sorted(p.name + ("/" if p.is_dir() else "") for p in path.iterdir())
         return {"ok": True, "path": str(path), "entries": names}
-    except Exception as e:
+    except OSError as e:
         return {"ok": False, "error": f"cannot list {path}: {e}"}
 
 
@@ -1099,7 +1113,7 @@ def _shell(db: Database, settings: Settings, args: dict) -> dict:
         # on Linux the getattr falls back to 0 (ignored there).
         proc = subprocess.run(
             command, shell=True, capture_output=True, text=True,
-            timeout=settings.tool_timeout_seconds,
+            timeout=settings.tool_timeout_seconds, check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return {"ok": False,
@@ -1696,18 +1710,16 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                         # selector alone, never the model's words.
                         dom = None
                         if name in ("browser_click", "browser_fill"):
-                            try:
+                            # describe_element never raises itself;
+                            # only the deferred import can fail.
+                            with contextlib.suppress(ImportError):
                                 from . import browser as _browser
                                 dom = _browser.describe_element(
                                     settings, str((args or {}).get("selector", "")))
-                            except Exception:
-                                dom = None
                         elif name == "browser_download":
-                            try:
+                            with contextlib.suppress(ImportError):
                                 from . import browser as _browser
                                 dom = _browser.current_page(settings)
-                            except Exception:
-                                dom = None
                         what, why, files, kind = gates.describe_tool_call(
                             name, args or {}, dom=dom)
                         approval = gates.create_approval(

@@ -15,7 +15,6 @@ a fake Ollama HTTP server — never a real Ollama.
 import asyncio
 import json
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -24,19 +23,25 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ora_dot import agent, context, skills, tokenizer, trace  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
-from ora_dot.models import OllamaAdapter, OllamaError  # noqa: E402
-from ora_dot.runs import CANCELLED_MARKER  # noqa: E402
+from ora_dot import agent, context, tokenizer, trace
+from ora_dot.config import Settings
+from ora_dot.database import Database
+from ora_dot.models import OllamaAdapter, OllamaError
+from ora_dot.runs import CANCELLED_MARKER
 
 try:  # tests/ is a package (has __init__.py) under pytest
-    from tests.test_streaming_context import (  # noqa: E402
-        FakeOllama, _client, _wait_for, StreamAdapter,
+    from tests.test_streaming_context import (
+        FakeOllama,
+        StreamAdapter,
+        _client,
+        _wait_for,
     )
 except ImportError:  # direct file run
-    from test_streaming_context import (  # noqa: E402
-        FakeOllama, _client, _wait_for, StreamAdapter,
+    from test_streaming_context import (
+        FakeOllama,
+        StreamAdapter,
+        _client,
+        _wait_for,
     )
 
 

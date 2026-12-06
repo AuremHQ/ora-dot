@@ -247,16 +247,16 @@ def build_toast_xml(title: str, body: str, launch: str | None = None) -> str:
     )
 
 
-_TOAST_PS1 = """\
+_TOAST_PS1 = f"""\
 param([string]$XmlPath)
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadFromFile($XmlPath)
 $toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("{aumid}")
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("{TOAST_AUMID}")
 $notifier.Show($toast)
-""".format(aumid=TOAST_AUMID)
+"""
 
 
 def send_windows_toast(title: str, body: str, launch: str | None = None,

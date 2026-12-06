@@ -21,7 +21,7 @@ token-gated ``/api/browser/screenshots/{name}`` route, which refuses
 any name that is not a plain file inside the screenshots folder.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import audit, browser, gui
@@ -41,7 +41,7 @@ def save_png(settings: Settings, png_bytes: bytes, prefix: str) -> dict:
     """Save PNG bytes. Returns {ok, filename, path, bytes}."""
     if not png_bytes:
         return {"ok": False, "error": "empty screenshot"}
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     name = f"{prefix}-{stamp}.png"
     target = screenshots_dir(settings) / name
     counter = 1

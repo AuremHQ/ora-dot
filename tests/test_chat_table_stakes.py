@@ -17,9 +17,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import agent, audit, profile  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import agent, audit, profile
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 
 class SilentAdapter:

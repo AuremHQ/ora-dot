@@ -32,6 +32,7 @@ the environment at start-up and are never logged anywhere.
 """
 
 import base64
+import contextlib
 import ipaddress
 import json
 import os
@@ -158,11 +159,10 @@ class BrowserWorker:
         return self.proc is not None and self.proc.poll() is None
 
     def _reader_loop(self) -> None:
-        try:
+        # The process died; reads stop.
+        with contextlib.suppress(OSError, ValueError):
             for line in self.proc.stdout:
                 self._replies.put(line)
-        except Exception:  # noqa: BLE001 — the process died; reads stop
-            pass
 
     def start(self, headed: bool | None = None) -> None:
         """Start the worker (no-op when it is already running with
@@ -179,23 +179,28 @@ class BrowserWorker:
             env = dict(os.environ)
             env["PYTHONPATH"] = backend_dir + os.pathsep + env.get("PYTHONPATH", "")
             self.settings.data_dir.mkdir(parents=True, exist_ok=True)
-            self._log_file = open(
-                self.settings.data_dir / "browser-worker.log", "ab")
-            self.proc = subprocess.Popen(
-                [sys.executable, "-m", "ora_dot.browser_worker"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=self._log_file,
-                env=env,
-                cwd=str(self.settings.workdir),
-                text=True,
-                bufsize=1,
-                # No visible console: the worker is a long-lived
-                # background process — without this its console
-                # window would sit on the user's desktop the whole
-                # time Dot runs.
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            # Opened with a context manager: Popen duplicates the
+            # handle into the child, so the parent copy may close
+            # as soon as the worker is spawned — the child keeps
+            # writing to the log through its own duplicate.
+            with open(
+                self.settings.data_dir / "browser-worker.log", "ab"
+            ) as log_file:
+                self.proc = subprocess.Popen(
+                    [sys.executable, "-m", "ora_dot.browser_worker"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=log_file,
+                    env=env,
+                    cwd=str(self.settings.workdir),
+                    text=True,
+                    bufsize=1,
+                    # No visible console: the worker is a long-lived
+                    # background process — without this its console
+                    # window would sit on the user's desktop the whole
+                    # time Dot runs.
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             self._replies = queue.Queue()
             self._reader = threading.Thread(
                 target=self._reader_loop, daemon=True)
@@ -264,27 +269,24 @@ class BrowserWorker:
             try:
                 proc.terminate()
                 proc.wait(timeout=5)
-            except Exception:  # noqa: BLE001 — fall back to kill
-                try:
+            except (OSError, subprocess.TimeoutExpired):
+                # Fall back to kill.
+                with contextlib.suppress(OSError):
                     proc.kill()
-                except Exception:  # noqa: BLE001 — already gone
-                    pass
         if self._log_file is not None:
-            try:
+            # Closing a log never matters.
+            with contextlib.suppress(OSError, ValueError):
                 self._log_file.close()
-            except Exception:  # noqa: BLE001 — closing a log never matters
-                pass
             self._log_file = None
 
     def stop(self) -> None:
         """Stop the worker process (no-op when it is not running)."""
         with self._lock:
             if self.running:
-                try:
+                # Just kill it below on any send failure.
+                with contextlib.suppress(BrowserError, OSError, ValueError):
                     self._send_locked({"cmd": "close"},
                                       timeout=10)
-                except Exception:  # noqa: BLE001 — just kill it below
-                    pass
             self._kill_locked()
 
     # -- one method per worker command -----------------------------------

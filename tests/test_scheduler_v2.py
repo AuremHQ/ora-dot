@@ -16,7 +16,7 @@ its name.
 import asyncio
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,12 +24,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from fastapi.testclient import TestClient
 
-from ora_dot import agent, gates, reminders, scheduler, tools, windows_scheduler
+from ora_dot import gates, reminders, scheduler, tools, windows_scheduler
 from ora_dot.config import Settings
 from ora_dot.database import Database
-from ora_dot.main import create_app
 from ora_dot.scheduler_cli import main as cli_main
 
 from tests.test_p0_security import _authed_headers
@@ -491,9 +489,9 @@ def test_windows_sync_registers_missing_and_removes_stale(
     registered (XML carries WakeToRun + the right --task id), stale
     ones get unregistered, and the sweeper is registered too."""
     db, _ = _setup(tmp_path)
-    task = scheduler.create_task(
+    scheduler.create_task(
         db, name="daily job", instruction="do it",
-        schedule_kind="daily", schedule_value="09:00")["task"]
+        schedule_kind="daily", schedule_value="09:00")
     calls = []
 
     def fake_powershell(script, timeout=60):

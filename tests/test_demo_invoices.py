@@ -8,9 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from fastapi import Request  # noqa: E402
-
-from ora_dot import demo_invoices  # noqa: E402
+from fastapi import Request
+from ora_dot import demo_invoices
 
 
 def _request(cookies=None):

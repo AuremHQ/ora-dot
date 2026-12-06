@@ -103,8 +103,8 @@ def _call_protect(data: bytes) -> bytes:
         ctypes.POINTER(_DATA_BLOB), wintypes.LPCWSTR,
         ctypes.POINTER(_DATA_BLOB), wintypes.LPVOID, wintypes.LPVOID,
         wintypes.DWORD, ctypes.POINTER(_DATA_BLOB)]
-    in_blob, in_buf = _make_blob(data)
-    entropy_blob, entropy_buf = _make_blob(ENTROPY)
+    in_blob, _in_buf = _make_blob(data)
+    entropy_blob, _entropy_buf = _make_blob(ENTROPY)
     out_blob = _DATA_BLOB()
     ok = crypt32.CryptProtectData(
         ctypes.byref(in_blob), None, ctypes.byref(entropy_blob),
@@ -129,8 +129,8 @@ def _call_unprotect(blob: bytes) -> bytes:
         ctypes.POINTER(_DATA_BLOB), ctypes.POINTER(wintypes.LPWSTR),
         ctypes.POINTER(_DATA_BLOB), wintypes.LPVOID, wintypes.LPVOID,
         wintypes.DWORD, ctypes.POINTER(_DATA_BLOB)]
-    in_blob, in_buf = _make_blob(blob)
-    entropy_blob, entropy_buf = _make_blob(ENTROPY)
+    in_blob, _in_buf = _make_blob(blob)
+    entropy_blob, _entropy_buf = _make_blob(ENTROPY)
     out_blob = _DATA_BLOB()
     ok = crypt32.CryptUnprotectData(
         ctypes.byref(in_blob), None, ctypes.byref(entropy_blob),

@@ -18,10 +18,27 @@ nothing is called an "undo".
 """
 
 import asyncio
+import contextlib
 import json
+import sqlite3
 import uuid
 
-from . import audit, citations, claim_guard, context, documents, gates, memory, notes, profile, sim, skills, tokenizer, tools, trace
+from . import (
+    audit,
+    citations,
+    claim_guard,
+    context,
+    documents,
+    gates,
+    memory,
+    notes,
+    profile,
+    sim,
+    skills,
+    tokenizer,
+    tools,
+    trace,
+)
 from .config import Settings
 from .database import Database
 from .house_rules import HOUSE_RULES
@@ -377,10 +394,10 @@ def _tool_call_sig(name: str, args: dict | None) -> str:
     SIM tool-retry gate can tell a retry of a failed call from a
     fresh call. Never raises; args are never logged raw."""
     try:
-        return "%s|%s" % (name, json.dumps(args or {}, sort_keys=True,
+        return "{}|{}".format(name, json.dumps(args or {}, sort_keys=True,
                                            default=str))
     except Exception:  # noqa: BLE001 - an unserialisable arg still keys
-        return "%s|?" % name
+        return f"{name}|?"
 
 
 def _new_conversation_id() -> str:
@@ -758,11 +775,12 @@ async def run_chat_async(
     # A dead server hides its tools (empty list) — it never breaks
     # the turn. MCP tools are named mcp__<server>__<tool> and run
     # through tools.run_tool, gated like any other change.
-    try:
+    # A dead server hides its tools (empty list) — it never breaks
+    # the turn. tool_schemas swallows per-server failures itself; only
+    # a failed import or a malformed registry can still escape.
+    with contextlib.suppress(ImportError, AttributeError):
         from . import mcp_servers
         skill_tools = skill_tools + mcp_servers.tool_schemas(settings)
-    except Exception:  # noqa: BLE001 — no MCP tools is a safe fallback
-        pass
     # The previous assistant message, before this turn's user message
     # (which is already saved in history). It drives the repeat check
     # and the Browser Agent handoff confirmation below.
@@ -844,7 +862,7 @@ async def run_chat_async(
     # Stored-but-never-used before this fix: the owner's name and
     # language preference (Profile pane). One line, fail-soft when
     # the owner is not set up yet.
-    try:
+    with contextlib.suppress(sqlite3.Error, AttributeError, TypeError):
         prof = profile.get_profile(db)
         owner = (prof or {}).get("owner") or {}
         bits = []
@@ -856,8 +874,6 @@ async def run_chat_async(
                         "in Roman letters.")
         if bits:
             context_parts.append(" ".join(bits))
-    except Exception:  # noqa: BLE001 — no profile, no context, no failure
-        pass
     if rag_mode:
         docs = documents.list_documents(db)[:30]
         if docs:
@@ -1090,13 +1106,12 @@ async def run_chat_async(
 
     def _sim_audit(action, target, detail, status="ok"):
         if persist:
-            try:
+            # Audit must never break a turn.
+            with contextlib.suppress(sqlite3.Error):
                 audit.log_event(db, actor=actor, kind="sim",
                                 action=action, target=target,
                                 detail=detail, status=status,
                                 duration_ms=timer.ms())
-            except Exception:  # noqa: BLE001 - audit must never break a turn
-                pass
 
     def _sim_record(entry, observed, status):
         if entry is None:
@@ -1104,7 +1119,7 @@ async def run_chat_async(
         if sim.record_outcome(entry["id"], observed, status,
                               path=sim_path):
             _sim_audit("record", entry["id"],
-                       "%s: %s" % (entry["proposal_id"], observed),
+                       "{}: {}".format(entry["proposal_id"], observed),
                        status=("ok" if status != "reverted"
                                else "failed"))
 
@@ -1116,7 +1131,7 @@ async def run_chat_async(
         if entry is not None:
             sim_entry_ids.append(entry["id"])
             _sim_audit("attempt", entry["id"],
-                       "%s: %s" % (proposal, change))
+                       f"{proposal}: {change}")
         return entry
 
     def _sim_blocked(problem, proposal):
@@ -1134,7 +1149,7 @@ async def run_chat_async(
         sim_blocked.append(proposal)
         _sim_audit("retry-blocked", proposal,
                    "reverted approach not retried without a new "
-                   "reason: %s" % problem, status="blocked")
+                   f"reason: {problem}", status="blocked")
         return True
 
     def _sim_before_tool_retry(name, args):
@@ -1149,12 +1164,12 @@ async def run_chat_async(
         proposal = sim.proposal_id("tool-retry", key)
         if _sim_blocked(problem, proposal):
             return False, None
-        rationale = "retry of %s after it failed this turn" % name
+        rationale = f"retry of {name} after it failed this turn"
         if sim.has_new_reason(sim_new_reason):
-            rationale += ". New reason: %s" % str(sim_new_reason).strip()
+            rationale += f". New reason: {str(sim_new_reason).strip()}"
         entry = _sim_begin(problem,
-                           "retry %s with the same arguments" % name,
-                           rationale, "retry of %s succeeds" % name,
+                           f"retry {name} with the same arguments",
+                           rationale, f"retry of {name} succeeds",
                            proposal)
         return True, entry
 
@@ -1166,9 +1181,8 @@ async def run_chat_async(
         if entry is not None:
             _sim_record(
                 entry,
-                "retry of %s %s: %s" % (
-                    name, "succeeded" if not failed else "failed",
-                    "tool returned ok" if not failed else err[:200]),
+                f"retry of {name} {'succeeded' if not failed else 'failed'}: "
+                    f"{'tool returned ok' if not failed else err[:200]}",
                 "kept" if not failed else "reverted")
 
     try:
@@ -1206,8 +1220,8 @@ async def run_chat_async(
                          "content": json.dumps(
                              {"ok": False,
                               "error": "sim_blocked_reverted_proposal: "
-                                       "retry of %s was reverted before; "
-                                       "try a different approach" % name},
+                                       f"retry of {name} was reverted before; "
+                                       "try a different approach"},
                              default=str)}
                     )
                     continue
@@ -1248,9 +1262,8 @@ async def run_chat_async(
                         for r in result.get("results") or []:
                             if isinstance(r, dict) and r.get("url"):
                                 allowed_urls.add(r["url"])
-                    elif name == "browser_open":
-                        if result.get("url"):
-                            allowed_urls.add(result["url"])
+                    elif name == "browser_open" and result.get("url"):
+                        allowed_urls.add(result["url"])
                 if run is not None:
                     run.actions_count = len(actions)
                 content = json.dumps(result, default=str)
@@ -1397,8 +1410,7 @@ async def run_chat_async(
                 "reply refused a question the web could answer; "
                 "no successful web_search ran this turn")
             if sim.has_new_reason(sim_new_reason):
-                _refusal_rationale += (". New reason: %s"
-                                       % str(sim_new_reason).strip())
+                _refusal_rationale += (f". New reason: {str(sim_new_reason).strip()}")
             _refusal_entry = _sim_begin(
                 "chat/refusal", "web_search rescue then re-ask from "
                 "the results", _refusal_rationale,
@@ -1447,10 +1459,8 @@ async def run_chat_async(
                         1 for f in _retry_facts
                         if f["outcome"] == "rewritten")
                     _sim_record(_refusal_entry,
-                                "retry answered from %d web result(s), "
-                                "reply %d chars"
-                                % (len((search_result or {}).get("results")
-                                       or []), len(reply)),
+                                f"retry answered from {len((search_result or {}).get('results') or [])} web result(s), "
+                                f"reply {len(reply)} chars",
                                 "kept")
                 elif retry_reply:
                     _sim_record(_refusal_entry,
@@ -1500,8 +1510,7 @@ async def run_chat_async(
         retry_reply = ""
         _repeat_rationale = "reply repeated the previous answer"
         if sim.has_new_reason(sim_new_reason):
-            _repeat_rationale += (". New reason: %s"
-                                  % str(sim_new_reason).strip())
+            _repeat_rationale += (f". New reason: {str(sim_new_reason).strip()}")
         _repeat_entry = _sim_begin(
             "chat/repeat",
             "re-prompt with a different instruction and re-run "
@@ -1535,9 +1544,9 @@ async def run_chat_async(
                              "content": json.dumps(
                                  {"ok": False,
                                   "error": "sim_blocked_reverted_proposal: "
-                                           "retry of %s was reverted "
+                                           f"retry of {rname} was reverted "
                                            "before; try a different "
-                                           "approach" % rname},
+                                           "approach"},
                                  default=str)}
                         )
                         continue
@@ -1644,7 +1653,7 @@ async def run_chat_async(
             if _repeat_entry is not None:
                 _sim_record(_repeat_entry,
                             "retry reply differed from the previous "
-                            "answer, %d chars" % len(reply), "kept")
+                            f"answer, {len(reply)} chars", "kept")
     # P2: verify every cited passage ID against what this run actually
     # retrieved. Verified citations are saved to the database so the UI
     # can open the excerpt after a restart; invalid IDs are reported
@@ -1660,9 +1669,8 @@ async def run_chat_async(
     rag_mode = rag_mode or bool(allowed_passages)
     missing_evidence = citations.is_missing_evidence(
         reply, skill.name, allowed_passages, rag_mode=rag_mode)
-    if run is not None and checked["citations"]:
-        if persist:
-            citations.save_citations(db, run.id, cid, checked["citations"])
+    if run is not None and checked["citations"] and persist:
+        citations.save_citations(db, run.id, cid, checked["citations"])
     structured = skills.parse_structured(reply, skill)
     # Structured fields name actions too — verify them against the
     # same tool results (a files_written entry with no successful

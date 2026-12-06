@@ -53,9 +53,11 @@ too, the held set in tools.py is the one line to change.
 """
 
 import asyncio
+import contextlib
 import json
-import re
-from datetime import datetime, time as dtime, timedelta, timezone
+import sqlite3
+from datetime import datetime, timedelta
+from datetime import time as dtime
 
 from . import agent, audit
 from .database import Database
@@ -435,9 +437,7 @@ def is_due(row, now: datetime | None = None) -> bool:
         due_today = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
         if now < due_today:
             return False
-        if last is not None and last.date() >= now.date():
-            return False
-        return True
+        return not (last is not None and last.date() >= now.date())
     if kind == "weekly":
         parsed = _parse_weekly(row["schedule_value"])
         if parsed is None:
@@ -448,9 +448,7 @@ def is_due(row, now: datetime | None = None) -> bool:
         due_today = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
         if now < due_today:
             return False
-        if last is not None and last.date() >= now.date():
-            return False
-        return True
+        return not (last is not None and last.date() >= now.date())
     if kind == "cron":
         if not _cron_matches(row["schedule_value"], now):
             return False
@@ -645,7 +643,7 @@ async def run_task(db: Database, settings, adapter, task: dict,
             content=result.get("reply") or "", actions=done, held=held)
         result["draft_id"] = draft["id"]
         result["held_actions"] = held
-        try:
+        with contextlib.suppress(sqlite3.Error):
             from .notifications import notify
 
             notify(db, "task",
@@ -653,8 +651,6 @@ async def run_task(db: Database, settings, adapter, task: dict,
                    f"Status: {status}. {detail}",
                    os_eligible=True, long_task=True,
                    job_key=f"task:{task_id}")
-        except Exception:
-            pass
     return result
 
 
@@ -677,7 +673,7 @@ async def scheduler_loop(app, poll_seconds: int = 60) -> None:
                                 app.state.adapter, app.state.skills)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except (sqlite3.Error, IndexError, AttributeError):
             # A failed sweep must never kill the loop — the next
             # minute tries again, and the failure is in the audit log
             # via run_task. Nothing here may raise.

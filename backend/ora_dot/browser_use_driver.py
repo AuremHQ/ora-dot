@@ -37,6 +37,7 @@ own event loop. Every call is serialised with one lock.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -263,10 +264,12 @@ class BrowserUseDriver:
         from browser_use.repl.session import Repl
 
         if self._repl is not None:
-            try:
+            # Shutdown must not crash: close() kills the worker
+            # process tree (OSError) and waits on its exit
+            # (TimeoutError); anything else it raises is a
+            # RuntimeError from its own teardown.
+            with contextlib.suppress(OSError, RuntimeError, TimeoutError):
                 await self._repl.close()
-            except Exception:  # noqa: BLE001 — shutdown must not crash
-                pass
         repl = Repl(
             self.settings.browser_use_workspace,
             self._env,
@@ -352,25 +355,29 @@ class BrowserUseDriver:
         with self._lock:
             if not self._started:
                 return
-            try:
+            # Stop must not raise: _run can time out
+            # (TimeoutError) or find its loop closed (RuntimeError),
+            # and _stop_async's own shutdown suppresses the rest.
+            with contextlib.suppress(OSError, RuntimeError, TimeoutError):
                 self._run(self._stop_async(), timeout=30.0)
-            except Exception:  # noqa: BLE001 — stop must not raise
-                pass
             self._browser = None
             self._repl = None
             self._started = False
 
     async def _stop_async(self) -> None:
         if self._repl is not None:
-            try:
+            # Shutdown must not crash (see _restart_repl_async).
+            with contextlib.suppress(OSError, RuntimeError, TimeoutError):
                 await self._repl.close()
-            except Exception:  # noqa: BLE001 — shutdown must not crash
-                pass
         if self._browser is not None:
-            try:
+            # Browser.stop() closes the Playwright browser, which
+            # raises playwright's Error when the browser is already
+            # gone; imported lazily like Browser itself.
+            from playwright.async_api import Error as _PlaywrightError
+
+            with contextlib.suppress(
+                    OSError, RuntimeError, TimeoutError, _PlaywrightError):
                 await self._browser.stop()
-            except Exception:  # noqa: BLE001 — shutdown must not crash
-                pass
 
     # -- URL rules ---------------------------------------------------------
 

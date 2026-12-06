@@ -26,6 +26,8 @@ the tables are emptied (the row itself is wiped, by design); the
 returned summary is the durable record, and the UI shows it.
 """
 
+import contextlib
+import sqlite3
 from pathlib import Path
 
 from .database import Database
@@ -66,14 +68,15 @@ def wipe_all(db: Database, data_dir: Path) -> dict:
     data_dir = Path(data_dir)
     counts: dict[str, int] = {}
     for table in _WIPE_TABLES:
-        try:
+        # A table from a newer migration on an old database, or
+        # vice versa — the wipe must not stop halfway because
+        # one table is missing. Only delete a table that exists.
+        row = None
+        with contextlib.suppress(sqlite3.Error):
             row = db.query_one(f"SELECT COUNT(*) AS n FROM {table}")
-        except Exception:
-            # A table from a newer migration on an old database, or
-            # vice versa — the wipe must not stop halfway because
-            # one table is missing. Only delete a table that exists.
+        if row is None:
             continue
-        n = int(row["n"]) if row is not None else 0
+        n = int(row["n"])
         if n:
             counts[table] = n
         db.execute(f"DELETE FROM {table}")

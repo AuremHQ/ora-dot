@@ -28,6 +28,8 @@ import json
 import os
 from pathlib import Path
 
+import httpx
+
 from .config import Settings
 
 REGISTRY_FILENAME = "model-integrity.json"
@@ -68,7 +70,7 @@ def _digest_of(adapter, name: str) -> str | None:
     Ollama does not list it / reports no digest."""
     try:
         models = adapter.list_models()
-    except Exception:
+    except (httpx.HTTPError, ValueError):
         return None
     for m in models or []:
         if not isinstance(m, dict):

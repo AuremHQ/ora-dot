@@ -44,17 +44,15 @@ import json
 import os
 import re
 import sys
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import ClassVar
 
 # Layout: <install>/desktop/dot_companion.py, backend at <install>/backend.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot.desktop import (  # noqa: E402
-    DEFAULT_HOTKEY,
-    DEFAULT_PTT_HOTKEY,
+from ora_dot.desktop import (
     format_hotkey,
     load_state,
     parse_hotkey,
@@ -180,7 +178,7 @@ def open_dot(base_url: str, query: str = "") -> None:
     the browser focuses the existing Dot tab for the same URL)."""
     url = base_url.rstrip("/") + "/" + query
     if os.name == "nt":
-        os.startfile(url)  # noqa: S606 — loopback Dot URL, built above
+        os.startfile(url)
     else:
         import webbrowser
         webbrowser.open(url)
@@ -230,7 +228,7 @@ class Companion:
         user32 = self.user32
 
         class WNDCLASS(ctypes.Structure):
-            _fields_ = [
+            _fields_: ClassVar[list] = [
                 ("style", wintypes.UINT),
                 ("lpfnWndProc", self.WNDPROC),
                 ("cbClsExtra", ctypes.c_int),
@@ -265,7 +263,7 @@ class Companion:
         ctypes, wintypes = self._ctypes, self._wintypes
 
         class NOTIFYICONDATA(ctypes.Structure):
-            _fields_ = [
+            _fields_: ClassVar[list] = [
                 ("cbSize", wintypes.DWORD),
                 ("hWnd", wintypes.HWND),
                 ("uID", wintypes.UINT),
@@ -315,7 +313,7 @@ class Companion:
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, CMD_QUIT, "Quit tray")
         point = self._wintypes.POINT()
-        user32.GetCursorPos(ctypes.byref(point))
+        user32.GetCursorPos(self._ctypes.byref(point))
         user32.SetForegroundWindow(self.hwnd)
         cmd = user32.TrackPopupMenu(
             menu, 0x100 | 0x200, point.x, point.y, 0, self.hwnd, None)

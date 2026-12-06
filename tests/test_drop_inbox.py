@@ -10,6 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
+from datetime import UTC
+
 from ora_dot import audit, drop_inbox
 from ora_dot.config import Settings
 from ora_dot.database import Database
@@ -284,7 +286,7 @@ def _approved(db, settings, folder):
 
 def test_approve_opens_reversal_window(tmp_path):
     db, settings, folder = _setup(tmp_path)
-    item_id, ap = _approved(db, settings, folder)
+    _, ap = _approved(db, settings, folder)
     assert ap["status"] == "approved"
     assert "reversal_closes_at" in ap
     # Approval without a draft is an error.
@@ -310,8 +312,8 @@ def test_export_commits_only_after_reversal_window(tmp_path):
     assert not (settings.data_dir / "exports" / "reply.md").exists()
     # After the window (moved forward in the in-memory record): commits
     # and the bytes on disk match the approved draft exactly.
-    from datetime import datetime, timedelta, timezone
-    past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    from datetime import datetime, timedelta
+    past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
     drop_inbox._PENDING_EXPORTS[staged["export_id"]]["commit_after"] = past
     done = drop_inbox.commit_export(db, staged["export_id"])
     assert done["ok"] is True and done["status"] == "exported"
@@ -382,7 +384,7 @@ def _client(tmp_path, folder):
 
 
 def test_api_status_items_and_badge(tmp_path):
-    db, settings, folder = _setup(tmp_path)
+    _, _, folder = _setup(tmp_path)
     client = _client(tmp_path, folder)
     _write(folder, "note.txt", "the quote is 45000.")
     s = client.get("/api/drop-inbox/status")
@@ -398,7 +400,7 @@ def test_api_status_items_and_badge(tmp_path):
 
 
 def test_api_full_flow_draft_approve_export(tmp_path):
-    db, settings, folder = _setup(tmp_path)
+    db, _, folder = _setup(tmp_path)
     client = _client(tmp_path, folder)
     _write(folder, "note.txt", "the quote is 45000.")
     item_id = client.post("/api/drop-inbox/scan").json()["items"][0]["id"]
@@ -424,7 +426,7 @@ def test_api_full_flow_draft_approve_export(tmp_path):
 
 
 def test_api_configure_is_desktop_only(tmp_path):
-    db, settings, folder = _setup(tmp_path)
+    _, _, folder = _setup(tmp_path)
     client = _client(tmp_path, folder)
     # TestClient sends Host: testserver, which counts as local; a
     # non-local host without a paired token never reaches the route —

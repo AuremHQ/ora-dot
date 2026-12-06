@@ -23,9 +23,11 @@ dropped the moment the run reaches a terminal status. A step that
 filled a credential records the selector only, never the value.
 """
 
+import contextlib
 import json
 import re
-from datetime import datetime, timezone
+import sqlite3
+from datetime import UTC, datetime
 
 from . import audit, gates
 from .agent import run_chat_async
@@ -47,7 +49,7 @@ _URL_HOST_RE = re.compile(r"https?://([^/:\s]+)")
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _public(row) -> dict:
@@ -128,10 +130,9 @@ def _finish(db: Database, run_id: int, status: str, detail: str = "",
             "WHERE id = ?", (run_id,))
         pending_id = row["pending_approval_id"] if row else None
         if pending_id:
-            try:
+            # The stop still stands even if the reject fails.
+            with contextlib.suppress(sqlite3.Error):
                 gates.reject(db, pending_id)
-            except Exception:  # noqa: BLE001 — the stop still stands
-                pass
     fields: dict = {"status": status, "detail": detail,
                     "finished_at": _now_iso(),
                     "pending_approval_id": None}
@@ -255,7 +256,7 @@ def build_summary(db: Database, run_id: int, structured: dict | None,
                  and s.get("filename")]
     try:
         started = datetime.fromisoformat(started_at)
-        seconds = max(0, round((datetime.now(timezone.utc) - started).total_seconds()))
+        seconds = max(0, round((datetime.now(UTC) - started).total_seconds()))
     except ValueError:
         seconds = 0
     summary = {

@@ -32,6 +32,7 @@ them without launching a browser.
 """
 
 import base64
+import contextlib
 import json
 import re
 import sys
@@ -142,6 +143,7 @@ def _reply(obj: dict) -> None:
 
 def main() -> int:
     try:
+        from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import sync_playwright
     except ImportError as e:
         print(f"browser worker: playwright is not installed: {e}", file=sys.stderr)
@@ -257,11 +259,10 @@ def main() -> int:
                                          "through the browser"})
                         continue
                     loc.click(timeout=10000)
-                    try:
+                    # The page may not navigate; that is fine.
+                    with contextlib.suppress(PlaywrightError):
                         page.wait_for_load_state(
                             "domcontentloaded", timeout=5000)
-                    except Exception:  # noqa: BLE001 — page may not navigate
-                        pass
                     _reply({"ok": True, "url": page.url,
                             "title": page.title(),
                             "element": {"tag": str(tag),
@@ -340,16 +341,13 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001 — a bad command is data
                 _reply({"ok": False, "error": str(e)[:500]})
     finally:
-        try:
-            if context is not None:
+        # Shutdown must not crash.
+        if context is not None:
+            with contextlib.suppress(PlaywrightError):
                 context.close()
-        except Exception:  # noqa: BLE001 — shutdown must not crash
-            pass
-        try:
-            if pw is not None:
+        if pw is not None:
+            with contextlib.suppress(PlaywrightError):
                 pw.stop()
-        except Exception:  # noqa: BLE001 — shutdown must not crash
-            pass
     return 0
 
 

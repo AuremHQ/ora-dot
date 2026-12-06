@@ -35,12 +35,12 @@ def _default_data_dir() -> Path:
 
 @dataclass
 class Settings:
-    data_dir: Path = _default_data_dir()
+    data_dir: Path = field(default_factory=_default_data_dir)
     ollama_url: str = "http://localhost:11434"
     model: str = "qwen3:8b"
     host: str = "127.0.0.1"
     port: int = 8898
-    workdir: Path = Path.home()
+    workdir: Path = field(default_factory=Path.home)
     max_tool_rounds: int = 5
     chat_timeout_seconds: float = 300.0
     tool_timeout_seconds: int = 60

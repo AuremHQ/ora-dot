@@ -278,7 +278,6 @@ def test_web_search_ddgs_backend_raising_falls_through_to_next(
         tmp_path, monkeypatch):
     """T4.1: one backend raising does not stop the search — the next
     backend is tried, and its results come back."""
-    import ora_dot.tools as tools_mod
 
     _fake_ddgs_module(monkeypatch, {
         "duckduckgo": ("raise", "DNS failure"),
@@ -440,7 +439,7 @@ def test_browser_fallback_available_needs_worker_or_playwright(
 
     import ora_dot.tools as tools_mod
 
-    db, settings = _setup(tmp_path)
+    _, settings = _setup(tmp_path)
     # This VM: no worker running, no playwright package.
     monkeypatch.delitem(sys.modules, "playwright", raising=False)
     assert tools_mod._browser_fallback_available(settings) is False
@@ -463,7 +462,6 @@ def test_failed_search_tells_model_which_backends_were_tried(
     """T4.3: a failed web_search reaches the model with the plain
     list of backends tried and their errors plus the fallback
     outcome — never a bare error dict to paraphrase."""
-    import ora_dot.tools as tools_mod
     from ora_dot import agent
 
     _stub_all_backends_failed(monkeypatch)
@@ -607,7 +605,6 @@ def test_discarded_repeat_retry_reply_not_counted_as_facts_mismatched(
     fact ('5' repos, search listed 4) — but the rewritten reply is
     itself a repeat of the previous answer, so it is discarded for
     REPEAT_FAILURE and its rewrite must NOT count."""
-    import ora_dot.tools as tools_mod
     from ora_dot import agent, claim_guard
     from ora_dot.citations import COULD_NOT_VERIFY_TEXT
 
@@ -652,7 +649,6 @@ def test_discarded_repeat_retry_reply_not_counted_as_claims_rewritten(
     browser_open in this run's actions, so verify_reply rewrites it
     — but the rewritten reply repeats the previous answer, so it is
     discarded for REPEAT_FAILURE and its rewrite must NOT count."""
-    import ora_dot.tools as tools_mod
     from ora_dot import agent, claim_guard
 
     _stub_ddgs(monkeypatch, results=_FOUR_REPOS)

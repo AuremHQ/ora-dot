@@ -47,9 +47,11 @@ How it works:
 """
 
 import base64
+import contextlib
 import json
+import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import audit, diffs
@@ -175,11 +177,11 @@ class Gate:
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _iso(dt: datetime | None) -> str | None:
-    return dt.astimezone(timezone.utc).isoformat() if dt else None
+    return dt.astimezone(UTC).isoformat() if dt else None
 
 
 def get_autonomy_mode(db: Database) -> str:
@@ -573,14 +575,12 @@ def create_approval(db: Database, *, tool: str, args: dict, what: str,
     # Lane H (spec 6): an approval that waits is the one OS
     # notification — a blocker, OS-eligible, deep-linked to its
     # thread. It is cleared the moment the approval is decided.
-    try:
+    with contextlib.suppress(sqlite3.Error):
         from .notifications import notify
 
         notify(db, "approval", "Dot is waiting for your approval", what,
                thread_id=conversation_id,
                job_key=f"approval:{row['id']}")
-    except Exception:
-        pass
     return _public(row, settings)
 
 
@@ -735,8 +735,8 @@ def describe_tool_call(tool: str, args: dict,
             return (what,
                     "You asked Dot to click this on the open page.",
                     [], "change")
-        return (f"Click '{args.get('selector', '')}' in the browser "
-                "(element not observed — selector unverified)",
+        return ((f"Click '{args.get('selector', '')}' in the browser "
+                "(element not observed — selector unverified)"),
                 "You asked Dot to click this on the open page.",
                 [], "change")
     if tool == "browser_fill":
@@ -751,8 +751,8 @@ def describe_tool_call(tool: str, args: dict,
             return (what,
                     "You asked Dot to fill this field on the open page.",
                     [], "change")
-        return (f"Type into '{args.get('selector', '')}' in the browser "
-                "(element not observed — selector unverified)",
+        return ((f"Type into '{args.get('selector', '')}' in the browser "
+                "(element not observed — selector unverified)"),
                 "You asked Dot to fill this field on the open page.",
                 [], "change")
     if tool == "browser_download":
@@ -792,25 +792,25 @@ def describe_tool_call(tool: str, args: dict,
                 "You asked Dot to press these keys.",
                 [], "change")
     if tool == "media_banner":
-        return (f"Create a {args.get('preset', 'youtube')} banner "
-                f"'{args.get('title', '')}'",
+        return ((f"Create a {args.get('preset', 'youtube')} banner "
+                f"'{args.get('title', '')}'"),
                 "You asked Dot to make this banner on this PC.",
                 [], "change")
     if tool == "media_image_resize":
-        return (f"Resize image {args.get('path', '')} to "
-                f"{args.get('width')}x{args.get('height')}",
+        return ((f"Resize image {args.get('path', '')} to "
+                f"{args.get('width')}x{args.get('height')}"),
                 "You asked Dot to resize this photo on this PC.",
                 [_file_entry(str(args.get('path', '')))], "change")
     if tool == "media_video_trim":
-        return (f"Trim video {args.get('path', '')} — keep "
+        return ((f"Trim video {args.get('path', '')} — keep "
                 f"{args.get('duration_seconds')}s from "
-                f"{args.get('start_seconds')}s",
+                f"{args.get('start_seconds')}s"),
                 "You asked Dot to trim this video on this PC.",
                 [_file_entry(str(args.get('path', '')))], "change")
     if tool == "media_audio_trim":
-        return (f"Trim audio {args.get('path', '')} — keep "
+        return ((f"Trim audio {args.get('path', '')} — keep "
                 f"{args.get('duration_seconds')}s from "
-                f"{args.get('start_seconds')}s",
+                f"{args.get('start_seconds')}s"),
                 "You asked Dot to trim this audio on this PC.",
                 [_file_entry(str(args.get('path', '')))], "change")
     if tool in ("gmail_draft", "gmail_send"):
@@ -843,11 +843,11 @@ def describe_tool_call(tool: str, args: dict,
         # call — never a vague "run an MCP tool".
         server = tool.split("__")[1] if tool.count("__") >= 2 else "?"
         name = tool.split("__", 2)[-1]
-        return (f"Run MCP tool '{name}' on server '{server}' "
-                f"with {json.dumps(args or {}, default=str)[:300]}",
-                "You asked Dot to run this MCP tool. Dot cannot tell "
+        return ((f"Run MCP tool '{name}' on server '{server}' "
+                f"with {json.dumps(args or {}, default=str)[:300]}"),
+                ("You asked Dot to run this MCP tool. Dot cannot tell "
                 "from the outside whether it only reads or also "
-                "changes something, so it asks first.",
+                "changes something, so it asks first."),
                 [], "change")
     return (f"Run {tool}", "You asked Dot to do this.", [], "change")
 
@@ -946,12 +946,10 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     # (The delete first-confirmation path returns before this point,
     # so the notification correctly survives until the second
     # confirmation.)
-    try:
+    with contextlib.suppress(sqlite3.Error):
         from .notifications import mark_job_read
 
         mark_job_read(db, f"approval:{approval_id}")
-    except Exception:
-        pass
     # "Don't ask this kind again": only on a SUCCESSFUL execution of
     # a grantable tool. A failed write earns no standing grant.
     grant_created = False
@@ -993,12 +991,10 @@ def reject(db: Database, approval_id: int, actor: str = "user",
     # (The delete first-confirmation path returns before this point,
     # so the notification correctly survives until the second
     # confirmation.)
-    try:
+    with contextlib.suppress(sqlite3.Error):
         from .notifications import mark_job_read
 
         mark_job_read(db, f"approval:{approval_id}")
-    except Exception:
-        pass
     approval = get_approval(db, approval_id, settings)
     if approval is not None and clean_reason:
         approval["deny_reason"] = clean_reason
@@ -1127,7 +1123,8 @@ def _snapshot_before(db, settings, tool: str, args: dict) -> dict | None:
                             "title": note["title"], "body": note["body"],
                             "tags": note["tags"]}
             return None
-    except Exception:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError,
+            AttributeError, sqlite3.Error):
         return None
     return None
 

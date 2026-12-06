@@ -56,30 +56,33 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import math
 import re
+import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Callable, Iterator, Protocol
+from typing import Protocol
 
 from .audit import now_iso
 from .database import Database
 from .voice import (
+    SAMPLE_RATE,
     BargeInController,
     KeywordDetector,
-    SAMPLE_RATE,
     pcm16_rms,
 )
 
 __all__ = [
+    "SPIKE_REFERENCE",
     "EngineUnavailable",
     "LatencyTracker",
     "LiveVoiceHub",
     "LiveVoiceSession",
     "SpeechToText",
-    "SPIKE_REFERENCE",
     "TextToSpeech",
     "TurnLatency",
     "UnavailableSTT",
@@ -619,7 +622,7 @@ class LiveVoiceSession:
 
     def confirm_audio(self) -> bytes:
         """The mic audio buffered while confirming (for STT)."""
-        return bytes(self.controller._confirm_buffer)  # noqa: SLF001
+        return bytes(self.controller._confirm_buffer)
 
     def confirm(self, transcript: str | None = None,
                 detector: KeywordDetector | None = None) -> dict:
@@ -811,7 +814,7 @@ class LiveVoiceSession:
                          "sample_rate": SAMPLE_RATE})
         except EngineUnavailable:
             raise
-        except Exception as e:  # noqa: BLE001 — a TTS failure must
+        except Exception as e:
             # surface as an honest error event, never as silence.
             if loop is not None:
                 loop.call_soon_threadsafe(
@@ -840,11 +843,9 @@ class LiveVoiceSession:
         self.turns.append(turn)
         self.tracker.record(turn)
         if self._db is not None:
-            try:
+            # A failed latency write must never break the conversation.
+            with contextlib.suppress(sqlite3.Error):
                 record_turn_latency(self._db, turn)
-            except Exception:  # noqa: BLE001 — a failed latency
-                # write must never break the conversation.
-                pass
         self.events.put_nowait({"type": "state", "state": self.state})
         self.events.put_nowait({"type": "turn_latency",
                                 "latency": turn.as_dict()})
@@ -859,22 +860,20 @@ class LiveVoiceSession:
         if self._turn_task is not None and not self._turn_task.done():
             self._turn_task.cancel()
         if self._on_stop_run is not None:
-            try:
+            # A bad hook never breaks the audio loop. The hook is an
+            # arbitrary caller-supplied callback, so its failure
+            # modes are unbounded by construction.
+            with contextlib.suppress(Exception):
                 self._on_stop_run()
-            except Exception:  # noqa: BLE001 — a bad hook never
-                pass  # breaks the audio loop
         if self._on_playback_stop is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._on_playback_stop()
-            except Exception:  # noqa: BLE001
-                pass
 
     def _on_resume(self) -> None:
         if self._on_resume is not None:
-            try:
+            # Arbitrary caller-supplied callback; see _on_gate_trip.
+            with contextlib.suppress(Exception):
                 self._on_resume()
-            except Exception:  # noqa: BLE001
-                pass
 
     def _on_confirmed(self) -> None:
         self.state = STATE_LISTENING

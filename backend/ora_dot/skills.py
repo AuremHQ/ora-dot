@@ -376,8 +376,8 @@ def structured_instruction(skill: Skill) -> str:
     """The instruction that asks the model for this skill's structured
     output — appended to the system prompt for the request."""
     lines = [
-        "Return your final answer as ONE JSON object, and nothing else "
-        "outside it, with exactly these fields:",
+        ("Return your final answer as ONE JSON object, and nothing else "
+        "outside it, with exactly these fields:"),
     ]
     for f in skill.output_fields:
         lines.append(f'- "{f.name}" ({f.type}): {f.description}')

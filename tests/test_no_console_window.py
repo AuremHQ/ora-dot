@@ -21,8 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import autopilot, browser, local_voice, mcp_client, media
-from ora_dot import notifications, plugin_loader, windows_scheduler
+from ora_dot import autopilot, media, notifications, plugin_loader, windows_scheduler
 from ora_dot.browser import BrowserWorker
 from ora_dot.config import Settings
 from ora_dot.database import Database
@@ -82,11 +81,11 @@ def test_shell_falls_back_without_flag(tmp_path, monkeypatch):
 def test_gpu_info_passes_no_window_flag(tmp_path, windows_flag):
     """nvidia-smi is a console program; the background hardware
     probe must not flash a window either."""
-    with mock.patch("ora_dot.autopilot.shutil.which",
-                    return_value="/usr/bin/nvidia-smi"):
-        with mock.patch("subprocess.run", return_value=_ok_run(
-                "GeForce RTX 5060, 8188\n")) as run:
-            info = autopilot._gpu_info()
+    with (mock.patch("ora_dot.autopilot.shutil.which",
+                     return_value="/usr/bin/nvidia-smi"),
+          mock.patch("subprocess.run", return_value=_ok_run(
+              "GeForce RTX 5060, 8188\n")) as run):
+        info = autopilot._gpu_info()
     assert info is not None
     assert info["name"] == "GeForce RTX 5060"
     assert run.call_args.kwargs["creationflags"] == NO_WINDOW
@@ -100,11 +99,11 @@ def test_browser_worker_start_passes_no_window_flag(tmp_path, windows_flag):
     worker = BrowserWorker(settings)
     proc = mock.MagicMock()
     proc.poll.return_value = None
-    with mock.patch("subprocess.Popen", return_value=proc) as popen:
-        with mock.patch.object(
-                BrowserWorker, "_send_locked",
-                return_value={"ok": True, "headed": False}):
-            worker.start()
+    with (mock.patch("subprocess.Popen", return_value=proc) as popen,
+          mock.patch.object(
+              BrowserWorker, "_send_locked",
+              return_value={"ok": True, "headed": False})):
+        worker.start()
     assert popen.call_args.kwargs["creationflags"] == NO_WINDOW
 
 
@@ -161,7 +160,7 @@ def test_media_run_passes_no_window_flag(windows_flag):
     """ffmpeg runs behind the scenes — no console flash."""
     with mock.patch("subprocess.run",
                     return_value=_ok_run()) as run:
-        rc, err = media._run(["ffmpeg", "-version"])
+        rc, _ = media._run(["ffmpeg", "-version"])
     assert rc == 0
     assert run.call_args.kwargs["creationflags"] == NO_WINDOW
 

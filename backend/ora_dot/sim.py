@@ -92,7 +92,7 @@ def _redact(text):
 
             _REDACT = _audit_redact
         except Exception:  # noqa: BLE001 - audit unavailable
-            _REDACT = lambda t: t  # noqa: E731
+            _REDACT = lambda t: t
     try:
         return _REDACT(text or "")
     except Exception:  # noqa: BLE001 - redaction must never raise
@@ -137,12 +137,12 @@ def proposal_id(kind, context):
     ``<kind>@<12-hex signature>``. The signature keeps the id
     short while scoping the block to one exact problem (one
     message, one tool call), not a whole group."""
-    return "%s@%s" % (_clean(kind) or "attempt", _sig(context))
+    return "{}@{}".format(_clean(kind) or "attempt", _sig(context))
 
 
 def problem_group(task_type, failure_kind):
     """The SIM group key for a problem: ``task-type/failure-kind``."""
-    return "%s/%s" % (_clean(task_type) or "?",
+    return "{}/{}".format(_clean(task_type) or "?",
                       _clean(failure_kind) or "?")
 
 
@@ -215,12 +215,11 @@ def new_entry_id(entries):
         except (IndexError, ValueError):
             continue
         seen = max(seen, num)
-    return "SIM-%04d" % (seen + 1)
+    return f"SIM-{seen + 1:04d}"
 
 
 def _entry_block(entry):
-    lines = ["## %s — %s — %s"
-             % (entry["id"], entry["problem"], entry["status"])]
+    lines = ["## {} — {} — {}".format(entry["id"], entry["problem"], entry["status"])]
     for key, label in (("problem", "Problem"), ("change", "Change"),
                        ("rationale", "Rationale"),
                        ("predicted", "Predicted"),
@@ -230,16 +229,15 @@ def _entry_block(entry):
                        ("bench", "Bench"), ("round", "Round"),
                        ("proposal_id", "Proposal"),
                        ("date", "Date"), ("status", "Status")):
-        lines.append("- %s: %s" % (label, entry.get(key) or ""))
+        lines.append("- {}: {}".format(label, entry.get(key) or ""))
     return "\n".join(lines) + "\n"
 
 
 def _outcome_block(entry_id, observed, status):
-    return ("\n### Outcome for %s\n"
-            "- Date: %s\n"
-            "- Observed: %s\n"
-            "- Status: %s\n" % (entry_id, _now(), _clean(observed),
-                                status))
+    return (f"\n### Outcome for {entry_id}\n"
+            f"- Date: {_now()}\n"
+            f"- Observed: {_clean(observed)}\n"
+            f"- Status: {status}\n")
 
 
 def _read_text(path):

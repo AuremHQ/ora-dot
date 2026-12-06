@@ -21,14 +21,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import agent, audit, documents, skills  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
-from ora_dot.models import OllamaAdapter  # noqa: E402
+from ora_dot import agent, audit, documents, skills
+from ora_dot.config import Settings
+from ora_dot.database import Database
+from ora_dot.models import OllamaAdapter
 
 COMPARE_QUESTION = (
     "Compare the Northline and Bluepeak proposals: price, timeline, "
@@ -66,10 +64,10 @@ class FakeOllama:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def log_message(self, *args):  # noqa: D102 - quiet
+            def log_message(self, *args):
                 pass
 
-            def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler name
+            def do_GET(self):
                 if self.path == "/api/version":
                     body = json.dumps({"version": "9.9.9-test"}).encode()
                 elif self.path == "/api/tags":
@@ -82,7 +80,7 @@ class FakeOllama:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler name
+            def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))
                 self.rfile.read(length)
                 outer.requests += 1

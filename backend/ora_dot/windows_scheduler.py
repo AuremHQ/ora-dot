@@ -76,7 +76,7 @@ def _powershell(script: str, timeout: int = 60) -> dict:
         proc = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive",
              "-Command", script],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, text=True, timeout=timeout, check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "stdout": "", "stderr": str(e)}

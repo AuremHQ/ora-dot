@@ -10,16 +10,15 @@ cinematic pack. API tests run the new routes through TestClient.
 import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import media, plugin_loader  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import media, plugin_loader
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 FFMPEG = "ffmpeg"
 
@@ -264,8 +263,8 @@ def test_real_scanner_passes_builtin_cinematic_pack(tmp_path):
 
 def _client(tmp_path: Path):
     from fastapi.testclient import TestClient
-    from ora_dot.main import create_app
     from ora_dot import skills
+    from ora_dot.main import create_app
 
     app = create_app()
     app.state.db = Database(tmp_path / "test.sqlite3")

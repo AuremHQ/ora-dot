@@ -22,7 +22,7 @@ import asyncio
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 TERMINAL_STATUSES = ("done", "cancelled", "error")
 
@@ -86,7 +86,7 @@ class RunCancelled(Exception):
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _now_ms() -> float:
