@@ -9,6 +9,3 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>
 );
-
-// C5 probe: deliberate syntax error below (DO NOT MERGE). CI build must go RED.
-const c5probe = ;
