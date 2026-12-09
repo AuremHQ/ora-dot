@@ -70,6 +70,22 @@ class Settings:
     # Browser agent: max model turns per run (each turn may call
     # several tools, up to max_tool_rounds each).
     browser_agent_max_turns: int = 12
+    # Browser engine behind the Playwright worker: which browser
+    # binary the worker drives. "chromium" (default) launches the
+    # Playwright-bundled Chromium; "obscura" starts `obscura serve`
+    # and connects over CDP instead — no Chrome/Node needed, and a
+    # Windows zip ships, so it runs on Teji's PC. Any other value
+    # behaves as "chromium". Obscura is opt-in (env
+    # ORA_DOT_BROWSER_ENGINE); any Obscura start/connect failure
+    # falls back to Chromium and the start reply says so. The worker
+    # pins Obscura v0.2.8 (version + binary checksum) — see
+    # browser_worker.py.
+    browser_engine: str = "chromium"
+    # Optional path to the `obscura` binary (env
+    # ORA_DOT_OBSCURA_PATH). Empty means `obscura` on PATH — the
+    # normal case on a real PC. Set it only when the binary lives
+    # somewhere unusual.
+    obscura_path: str = ""
     # Dot v2: the scheduler loop (scheduled tasks run on their own).
     # P0: ON by default for desktop/Windows launches — the
     # scheduler-breaks-pytest claim was refuted (215/0/8 with the
@@ -206,6 +222,10 @@ class Settings:
             s.browser_driver = v.strip().lower()
         if v := _pick("ORA_DOT_BROWSER_EXECUTABLE"):
             s.browser_executable = v.strip()
+        if v := _pick("ORA_DOT_BROWSER_ENGINE"):
+            s.browser_engine = v.strip().lower()
+        if v := _pick("ORA_DOT_OBSCURA_PATH"):
+            s.obscura_path = v.strip()
         if v := _pick("ORA_DOT_BROWSER_AGENT_MAX_TURNS"):
             s.browser_agent_max_turns = int(v)
         if _pick("ORA_DOT_SCHEDULER") == "1":

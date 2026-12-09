@@ -153,6 +153,12 @@ class BrowserWorker:
         # Lane K (5.3): whether the running worker is headed (a
         # visible window the user can watch) or headless.
         self.headed = False
+        # Browser engine the worker is actually driving ("chromium"
+        # or "obscura"), from the start reply. The worker falls back
+        # to Chromium when Obscura cannot start, so this can differ
+        # from the configured engine.
+        self.engine = "chromium"
+        self._wanted_engine = "chromium"
 
     @property
     def running(self) -> bool:
@@ -166,12 +172,22 @@ class BrowserWorker:
 
     def start(self, headed: bool | None = None) -> None:
         """Start the worker (no-op when it is already running with
-        the same headed-ness). A headed request while a headless
-        worker runs — or the reverse — restarts the worker, because
-        Playwright cannot flip a running browser's visibility."""
+        the same headed-ness and engine). A headed request while a
+        headless worker runs — or the reverse — restarts the worker,
+        because Playwright cannot flip a running browser's visibility;
+        an engine change restarts it for the same reason."""
         with self._lock:
+            # Only "obscura" selects the Obscura engine; anything
+            # else is Chromium (fail closed to the default).
+            wanted_engine = (
+                "obscura"
+                if str(getattr(self.settings, "browser_engine", "")
+                       or "").strip().lower() == "obscura"
+                else "chromium"
+            )
             if self.running:
-                if headed is None or headed == self.headed:
+                if ((headed is None or headed == self.headed)
+                        and wanted_engine == self._wanted_engine):
                     return
                 self._kill_locked()
             self._kill_locked()
@@ -213,6 +229,9 @@ class BrowserWorker:
                         "proxy": _proxy_config(),
                         "ignore_https_errors": _ignore_https_errors(),
                         "headed": bool(headed) if headed is not None else False,
+                        "engine": wanted_engine,
+                        "obscura_path": str(
+                            getattr(self.settings, "obscura_path", "") or ""),
                     },
                     timeout=_WORKER_START_TIMEOUT,
                 )
@@ -224,6 +243,8 @@ class BrowserWorker:
                 raise BrowserError(
                     f"browser worker did not start: {reply.get('error')}")
             self.headed = bool(reply.get("headed", False))
+            self.engine = str(reply.get("engine") or "chromium")
+            self._wanted_engine = wanted_engine
 
     def _send_locked(self, payload: dict, timeout: int) -> dict:
         if not self.running:
@@ -331,9 +352,10 @@ class BrowserWorker:
     def status(self) -> dict:
         if not self.running:
             return {"ok": True, "running": False, "url": None, "title": None,
-                    "headed": False}
+                    "engine": self.engine, "headed": False}
         result = self.send({"cmd": "status"})
         result["headed"] = bool(result.get("headed", self.headed))
+        result["engine"] = str(result.get("engine") or self.engine)
         return result
 
 
@@ -668,14 +690,17 @@ def browser_status(settings: Settings) -> dict:
         return result
     if _WORKER is None or not _WORKER.running:
         return {"ok": True, "running": False, "url": None, "title": None,
-                "driver": driver_name, "headed": False,
+                "driver": driver_name, "engine": "chromium",
+                "headed": False,
                 "downloads_dir": str(settings.downloads_dir)}
     try:
         result = _WORKER.status()
     except BrowserError as e:
         return {"ok": False, "running": False, "url": None, "title": None,
-                "error": str(e), "driver": driver_name, "headed": False,
+                "error": str(e), "driver": driver_name, "engine": "chromium",
+                "headed": False,
                 "downloads_dir": str(settings.downloads_dir)}
     result["driver"] = driver_name
+    result["engine"] = str(result.get("engine") or "chromium")
     result["downloads_dir"] = str(settings.downloads_dir)
     return result
