@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   api,
+  type CalendarEvent,
+  type CalendarStatus,
   type ConnectorEntry,
   type GmailMessage,
   type GmailStatus,
@@ -11,21 +13,29 @@ import {
 } from "../api/client";
 
 /** Connectors — LIVE. MCP servers (14.1), Gmail (8.1, the first
- * connector), and the local API for other apps on this PC (8.12).
+ * connector), Google Calendar (8.2, Phase 4), and the local API
+ * for other apps on this PC (8.12).
  *
  * House rules, enforced here and on the server:
- * - Connecting Gmail opens GOOGLE's own sign-in page in the browser.
- *   Dot never asks for a Google password in chat or in this pane.
+ * - Connecting Gmail or Calendar opens GOOGLE's own sign-in page in
+ *   the browser. Dot never asks for a Google password in chat or
+ *   in this pane. Calendar reuses the same Google sign-in with its
+ *   own consent; upcoming events then surface in chat on their own.
  * - A draft or a send NEVER goes out from this pane at once: it
  *   opens an approval card (to + subject), and the user approves it
  *   in Approvals. Nothing is sent without that explicit approval.
- * - Deleting a server, a Gmail connection, or a webhook asks twice
- *   (v2 rule 4): "Delete?" then "Pakka?" — one yes is never enough.
+ *   Creating a calendar event is the same — it happens through
+ *   chat, behind an approval card naming the exact event.
+ * - Deleting a server, a Gmail or Calendar connection, or a
+ *   webhook asks twice (v2 rule 4): "Delete?" then "Pakka?" — one
+ *   yes is never enough.
  * - No token ever appears here: the server returns account + status
  *   only. */
 export default function ConnectorsPane() {
   const [connectors, setConnectors] = useState<ConnectorEntry[]>([]);
   const [gmail, setGmail] = useState<GmailStatus | null>(null);
+  const [calendar, setCalendar] = useState<CalendarStatus | null>(null);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [serverTools, setServerTools] = useState<Record<string, MCPTool[]>>({});
   const [local, setLocal] = useState<LocalStatus | null>(null);
@@ -50,6 +60,7 @@ export default function ConnectorsPane() {
   const [srvReadOnly, setSrvReadOnly] = useState("");
   const [confirmingServer, setConfirmingServer] = useState<string | null>(null);
   const [confirmingGmail, setConfirmingGmail] = useState(false);
+  const [confirmingCalendar, setConfirmingCalendar] = useState(false);
   // Local webhook add form
   const [hookUrl, setHookUrl] = useState("");
   const [confirmingHook, setConfirmingHook] = useState<number | null>(null);
@@ -62,6 +73,10 @@ export default function ConnectorsPane() {
     api.connectors
       .gmailStatus()
       .then(setGmail)
+      .catch((e) => setError(String(e)));
+    api.connectors
+      .calendarStatus()
+      .then(setCalendar)
       .catch((e) => setError(String(e)));
     api.mcp
       .list()
@@ -78,6 +93,13 @@ export default function ConnectorsPane() {
   }, []);
 
   useEffect(() => refresh(), [refresh]);
+
+  // Upcoming events load on their own once Calendar is connected —
+  // the pane mirrors what chat shows; adding events is chat's job.
+  useEffect(() => {
+    if (calendar?.connected) loadEvents();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calendar?.connected]);
 
   async function connectGmail() {
     setError("");
@@ -113,6 +135,59 @@ export default function ConnectorsPane() {
         setNotice("Gmail disconnected — Dot forgot the stored sign-in.");
         refresh();
       }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function connectCalendar() {
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const r = await api.connectors.calendarConnect();
+      if (!r.ok) {
+        setError(r.error || "Could not start the Google Calendar sign-in.");
+        return;
+      }
+      if (r.auth_url) {
+        window.open(r.auth_url, "_blank", "noopener");
+        setNotice(
+          "Google's sign-in page opened in your browser. Sign in there — " +
+            "Dot never sees your password. When it says connected, come back here.",
+        );
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnectCalendar() {
+    setError("");
+    try {
+      const r = await api.connectors.calendarDisconnect(true, true);
+      if (!r.ok) setError(r.error || "Could not disconnect Google Calendar.");
+      else {
+        setConfirmingCalendar(false);
+        setEvents([]);
+        setNotice(
+          "Google Calendar disconnected — Dot forgot the stored sign-in.",
+        );
+        refresh();
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function loadEvents() {
+    setError("");
+    try {
+      const r = await api.connectors.calendarEvents();
+      if (!r.ok) setError(r.error || "Could not load upcoming events.");
+      else setEvents(r.events || []);
     } catch (e) {
       setError(String(e));
     }
@@ -282,9 +357,10 @@ export default function ConnectorsPane() {
     <div className="section-inner">
       <h2>Connectors</h2>
       <p className="hint">
-        Gmail, MCP servers, and the local API for other apps on this PC.
-        Everything here stays on this PC — Dot never sends your mail or
-        your data anywhere without you approving the exact action first.
+        Gmail, Google Calendar, MCP servers, and the local API for
+        other apps on this PC. Everything here stays on this PC —
+        Dot never sends your mail or your data anywhere without you
+        approving the exact action first.
       </p>
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
@@ -409,9 +485,96 @@ export default function ConnectorsPane() {
         </div>
       )}
 
+      <h3>Google Calendar</h3>
+      {calendar && !calendar.configured && (
+        <div className="card">
+          <p>
+            <b>Google Calendar is not set up yet.</b> It reuses your
+            Gmail sign-in — one extra step in Google Cloud, then
+            Connect here.
+          </p>
+          <ol>
+            {calendar.setup_steps.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {calendar && calendar.configured && !calendar.connected && (
+        <div className="card">
+          <p>
+            Google Calendar is set up, but no account is connected
+            yet. Press Connect — Google&apos;s own sign-in page opens
+            (same account as Gmail), and Dot never sees your password.
+            Once connected, upcoming events appear in Dot&apos;s chat
+            before they start, and you can ask Dot in chat to add
+            events — each one needs your approval first.
+          </p>
+          <button onClick={connectCalendar} disabled={busy}>
+            Connect Google Calendar
+          </button>
+        </div>
+      )}
+      {calendar && calendar.connected && (
+        <div className="card">
+          <p>
+            <b>
+              Connected as {calendar.account || "your Google account"}.
+            </b>{" "}
+            Upcoming events appear in Dot&apos;s chat before they
+            start. Ask Dot in chat to add an event — it is created
+            only when you approve the exact event.
+          </p>
+          {confirmingCalendar ? (
+            <div className="row">
+              <span>
+                <b>Disconnect Google Calendar?</b> Pakka? Dot will
+                forget the stored sign-in. Gmail stays connected.
+              </span>
+              <button className="danger" onClick={disconnectCalendar}>
+                Yes, disconnect
+              </button>
+              <button
+                className="ghost"
+                onClick={() => setConfirmingCalendar(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="row">
+              <button
+                className="danger"
+                onClick={() => setConfirmingCalendar(true)}
+              >
+                Disconnect
+              </button>
+              <button onClick={loadEvents}>Refresh upcoming events</button>
+            </div>
+          )}
+          {events.length > 0 && (
+            <div>
+              {events.map((e) => (
+                <div key={e.id} className="card">
+                  <b>{e.title}</b>
+                  <small>
+                    {e.all_day
+                      ? `${e.start} · all day`
+                      : `${new Date(e.start).toLocaleString()} → ${new Date(
+                          e.end,
+                        ).toLocaleString()}`}
+                    {e.location ? ` · ${e.location}` : ""}
+                  </small>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <h3>Other connectors</h3>
       {connectors
-        .filter((c) => c.name !== "gmail")
+        .filter((c) => c.name !== "gmail" && c.name !== "google-calendar")
         .map((c) => (
           <div key={c.name} className="card">
             <b>{c.label}</b>

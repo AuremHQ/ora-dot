@@ -75,14 +75,17 @@ SEED_BOTS = [
     {
         "id": "support",
         "name": "Support",
-        "job": "Email, notes and day-to-day tasks.",
+        "job": "Email, calendar, notes and day-to-day tasks.",
         "instructions": (
-            "You are the support bot. Help with email, notes and "
-            "everyday tasks. A draft stays a draft until the user "
-            "says send — you never send on your own."
+            "You are the support bot. Help with email, calendar, "
+            "notes and everyday tasks. A draft stays a draft until "
+            "the user says send — you never send on your own. A "
+            "calendar event is created only after the user approves "
+            "the exact event on its card."
         ),
         "model": "",
-        "skills": ["email-assistant", "schedule-task", "notes-organize",
+        "skills": ["email-assistant", "calendar-assistant",
+                   "schedule-task", "notes-organize",
                    "general-assistant", "human-talk", "casual-chat"],
     },
 ]

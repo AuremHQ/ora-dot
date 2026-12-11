@@ -82,6 +82,15 @@ class Settings:
     # matters while Dot is open; event triggers never fire with
     # Dot closed. Env: ORA_DOT_GMAIL_POLL_SECONDS.
     gmail_poll_seconds: int = 900
+    # Phase 4 (connected apps): Google Calendar upcoming-event
+    # reminders surface in chat on their own. Poll cadence in
+    # seconds (300 = 5 min — finer than Gmail's, a reminder an
+    # hour ahead must not land 15 minutes late) and how far ahead
+    # of an event's start the line lands, in minutes (60).
+    # Env: ORA_DOT_CALENDAR_POLL_SECONDS /
+    # ORA_DOT_CALENDAR_REMINDER_LEAD_MINUTES.
+    calendar_poll_seconds: int = 300
+    calendar_reminder_lead_minutes: int = 60
     # Drop Inbox pilot: the one user-chosen local folder (read-only).
     # Empty = NOT SET — a placeholder Teji fills in; Dot never invents
     # a path on his PC. Env: ORA_DOT_DROP_INBOX_FOLDER.
@@ -89,7 +98,9 @@ class Settings:
     # Gmail connector (lane G): the user's OWN Google OAuth client
     # (desktop-app credentials from Google Cloud Console). Empty =
     # not configured — Gmail reports "not_configured" with the setup
-    # steps instead of failing. Env: ORA_DOT_GOOGLE_CLIENT_ID /
+    # steps instead of failing. Google Calendar (8.2, Phase 4)
+    # reuses this same client + account with its own consent.
+    # Env: ORA_DOT_GOOGLE_CLIENT_ID /
     # ORA_DOT_GOOGLE_CLIENT_SECRET (or local.env). The secret is a
     # credential: it lives in env/local.env only, never in code, the
     # database, or a log.
@@ -220,6 +231,16 @@ class Settings:
         if v := _pick("ORA_DOT_GMAIL_POLL_SECONDS"):
             try:
                 s.gmail_poll_seconds = max(60, int(v))
+            except ValueError:
+                pass
+        if v := _pick("ORA_DOT_CALENDAR_POLL_SECONDS"):
+            try:
+                s.calendar_poll_seconds = max(60, int(v))
+            except ValueError:
+                pass
+        if v := _pick("ORA_DOT_CALENDAR_REMINDER_LEAD_MINUTES"):
+            try:
+                s.calendar_reminder_lead_minutes = max(5, min(1440, int(v)))
             except ValueError:
                 pass
         if v := _pick("ORA_DOT_DROP_INBOX_FOLDER"):

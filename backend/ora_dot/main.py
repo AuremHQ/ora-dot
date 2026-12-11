@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browser, pairing, scheduler, tokenizer, triggers
+from . import browser, google_calendar, pairing, scheduler, tokenizer, triggers
 from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router,
@@ -99,6 +99,7 @@ def create_app() -> FastAPI:
         # of starting a duplicate.
         task = None
         poll_task = None
+        calendar_task = None
         if settings.scheduler_enabled:
             task = scheduler.start_scheduler_loop(
                 app, poll_seconds=settings.scheduler_poll_seconds)
@@ -108,6 +109,12 @@ def create_app() -> FastAPI:
             # is enabled or Gmail is not connected.
             poll_task = triggers.start_gmail_poll_loop(
                 app, poll_seconds=settings.gmail_poll_seconds)
+            # Phase 4 (connected apps): the calendar reminder loop
+            # surfaces upcoming Google Calendar events in chat on
+            # their own. Same enable flag and single-loop guard;
+            # it no-ops while Calendar is not connected.
+            calendar_task = google_calendar.start_calendar_reminder_loop(
+                app, poll_seconds=settings.calendar_poll_seconds)
             # v2 item 7.3: on Windows, register the real Scheduled
             # Tasks so due tasks fire with the app closed or the PC
             # asleep. Best-effort only — a failure here must never
@@ -137,6 +144,8 @@ def create_app() -> FastAPI:
                 scheduler.stop_scheduler_loop(task)
             if poll_task is not None:
                 triggers.stop_gmail_poll_loop(poll_task)
+            if calendar_task is not None:
+                google_calendar.stop_calendar_reminder_loop(calendar_task)
             # Stop the isolated browser worker, if it was started.
             browser.close_worker()
 

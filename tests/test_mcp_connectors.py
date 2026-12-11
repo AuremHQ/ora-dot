@@ -524,7 +524,9 @@ def test_api_connectors_list_and_gmail_status(tmp_path):
     assert r.status_code == 200, r.text
     names = {c["name"]: c["status"] for c in r.json()["connectors"]}
     assert names["gmail"] == "not_configured"
-    assert names["google-calendar"] == "planned"
+    # Phase 4: Google Calendar is a live connector now (8.2), no
+    # longer a planned stub; Outlook stays planned (8.3).
+    assert names["google-calendar"] == "not_configured"
     assert names["outlook-imap"] == "planned"
     r = client.get("/api/connectors/gmail/status")
     assert r.status_code == 200

@@ -377,8 +377,10 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_22_has_vault_logins_notifications_drafts_watched_folders_bots_and_triggers(tmp_path):
-    # v22 (Phase 2 triggers, Dec 2026): scheduled_tasks trigger
+def test_schema_version_23_has_vault_logins_notifications_drafts_watched_folders_bots_triggers_and_calendar_reminders(tmp_path):
+    # v23 (Phase 4 calendar, Dec 2026): calendar_reminders
+    # seen-set table on top of v22 (Phase 2 triggers, Dec 2026):
+    # scheduled_tasks trigger
     # columns + trigger_events table on top of v21 (Phase 1 bot
     # roster, Dec 2026): bots table +
     # conversations.bot_id on top of v20 (lane K, Dot v2,
@@ -389,19 +391,23 @@ def test_schema_version_22_has_vault_logins_notifications_drafts_watched_folders
     # v18 (lane H: notifications + model_downloads) on top of
     # v11 (Vault pane, Lane A, PR #22): saved logins,
     # ciphertext only. The v11 assertions below (table +
-    # columns + index) are unchanged, and the v21
-    # highest-version check is superseded by the v22 one.
+    # columns + index) are unchanged, and the v22
+    # highest-version check is superseded by the v23 one.
     # Renumbered from the branch's v7 — P0 took v8, #17 took
     # v9, #18 took v10. The vault table lives in _migrate_v11,
     # the notification/download tables in _migrate_v18, the
     # drafts table in _migrate_v19, the watched-folders table
     # in _migrate_v20, the bots table in _migrate_v21, the
     # trigger columns + trigger_events table in _migrate_v22,
+    # the calendar_reminders table in _migrate_v23,
     # not _SCHEMA.
     db, _ = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 22
+    )["version"] == 23
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='table' AND "
+        "name='calendar_reminders'") is not None
     dcols = [r["name"] for r in db.query("PRAGMA table_info(scheduled_drafts)")]
     for col in ("task_id", "title", "content", "status"):
         assert col in dcols
