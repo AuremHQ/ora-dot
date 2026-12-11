@@ -189,15 +189,25 @@ Every chat turn writes a `skill` event to the audit log. Approval gates
 apply under permission model v2 (Nov 24): the model proposes, the user
 approves a change before it happens; the audit log is the record.
 
-## Browser worker (Phase 4)
+## Browser worker (Phase 4) + per-bot sandbox (Phase 5)
 
 The app does not drive a browser directly. It talks to an isolated
-worker — a separate process running Playwright/Chromium with its own
-profile in `<data_dir>/browser-profile`. The worker starts on the
-first browser tool call and stops when the app shuts down (or on
-`POST /api/browser/close`). Every page opened and every action taken
-is its own `browser` audit event, on top of the `tool` event; page
-text and filled-in values are never written to the audit log.
+worker — a separate process running Playwright/Chromium. **Each bot
+has its own browser computer**: its own worker, its own profile
+(cookies/logins/storage), its own downloads folder and screenshots,
+so one bot's browsing can never see another's. The main bot keeps
+the legacy `<data_dir>/browser-profile` + `<data_dir>/downloads`;
+other bots live under `<data_dir>/browser-profiles/<bot>` and
+`<data_dir>/downloads/<bot>`. A bot's browser starts on its first
+browser tool call; `browser_close` / `POST /api/browser/close?bot_id=`
+closes only that bot's, and deleting a bot deletes its sandbox
+(profile + downloads) with it. The bot for a call comes from
+server-side state (the turn's bot, the scheduled task's bot, the
+approval's conversation) — never from model arguments. This is
+local only; no cloud desktop. Every page opened and every action
+taken is its own `browser` audit event (detail names the bot), on
+top of the `tool` event; page text and filled-in values are never
+written to the audit log.
 
 New tools the model can call: `browser_open` (fetch a page, returns
 title + text), `browser_read` (read the open page), `browser_click`
@@ -212,8 +222,8 @@ Bounds — the worker enforces them where the page is visible:
   for a login to be entered.
 - Purchase and checkout controls are NOT clicked — no purchases
   through the browser in Phase 4.
-- Downloads land only in `<data_dir>/downloads`, under a sanitised
-  file name.
+- Downloads land only in that bot's downloads folder, under a
+  sanitised file name.
 
 The `research-public-web` skill now uses the browser tools, so web
 research actually fetches pages and answers with sources (page URLs)

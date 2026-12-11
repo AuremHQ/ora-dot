@@ -187,7 +187,7 @@ def test_failed_browser_approval_is_not_replayed(tmp_path):
 def test_succeeded_browser_approval_is_replayed_with_result(tmp_path, monkeypatch):
     db, settings = _setup(tmp_path)
     fake = _FakeDriver()
-    monkeypatch.setattr(browser, "get_driver", lambda s: fake)
+    monkeypatch.setattr(browser, "get_driver", lambda s, bot_id=None: fake)
     args = {"selector": "#signin"}
     # First call: the gate opens a pending approval.
     first = tools.run_tool(db, settings, "browser_click", args,
@@ -213,7 +213,7 @@ def test_succeeded_browser_approval_is_replayed_with_result(tmp_path, monkeypatc
 def test_failed_browser_approval_gets_fresh_approval_on_retry(tmp_path, monkeypatch):
     db, settings = _setup(tmp_path)
     fake = _FakeDriver()
-    monkeypatch.setattr(browser, "get_driver", lambda s: fake)
+    monkeypatch.setattr(browser, "get_driver", lambda s, bot_id=None: fake)
     args = {"selector": "#nope"}
     first = tools.run_tool(db, settings, "browser_click", args,
                            gate=gates.Gate.chat(run_id="run-7"))

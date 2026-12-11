@@ -229,8 +229,24 @@ class BrowserUseDriver:
     """
 
     def __init__(self, settings, allowed_domains=None, secrets=None,
-                 kind: str = "chromium", headless: bool = True):
+                 kind: str = "chromium", headless: bool = True,
+                 bot_id: str = "main"):
         self.settings = settings
+        # Phase 5: this bot's own profile + workspace. Main keeps
+        # the legacy paths; other bots are fully separate, so
+        # cookies/logins/cells never cross between bots.
+        from . import browser as _browser
+
+        self.bot_id = _browser.resolve_bot_id(bot_id)
+        if self.bot_id == "main":
+            self.profile_dir = settings.data_dir / "browser-use-profile"
+            self.workspace_dir = settings.browser_use_workspace
+        else:
+            safe = _browser._safe_bot_id(self.bot_id)
+            self.profile_dir = (settings.data_dir
+                                / "browser-use-profiles" / safe)
+            self.workspace_dir = (settings.data_dir
+                                  / "browser-use-workspaces" / safe)
         self.allowed_domains = list(allowed_domains or [])
         self.secrets = dict(secrets or {})
         self.kind = kind
@@ -271,7 +287,7 @@ class BrowserUseDriver:
             with contextlib.suppress(OSError, RuntimeError, TimeoutError):
                 await self._repl.close()
         repl = Repl(
-            self.settings.browser_use_workspace,
+            self.workspace_dir,
             self._env,
             mode="default",
             secrets=self.secrets or None,
@@ -313,7 +329,7 @@ class BrowserUseDriver:
         from browser_use import Browser
         from browser_use.repl.session import Repl
 
-        workspace = self.settings.browser_use_workspace
+        workspace = self.workspace_dir
         workspace.mkdir(parents=True, exist_ok=True)
         (workspace / "downloads").mkdir(parents=True, exist_ok=True)
         kwargs: dict = {"headless": self.headless}
@@ -324,7 +340,7 @@ class BrowserUseDriver:
         else:
             browser = Browser(
                 kind="chromium",
-                user_data_dir=str(self.settings.data_dir / "browser-use-profile"),
+                user_data_dir=str(self.profile_dir),
                 allowed_domains=self.allowed_domains or None,
                 **kwargs,
             )
@@ -582,8 +598,8 @@ class BrowserUseDriver:
                 self.start()
                 before = {
                     p.name for p in
-                    (self.settings.browser_use_workspace / "downloads").iterdir()
-                } if (self.settings.browser_use_workspace / "downloads").is_dir() else set()
+                    (self.workspace_dir / "downloads").iterdir()
+                } if (self.workspace_dir / "downloads").is_dir() else set()
                 self._exec(cell_navigate(url))
                 info = self._exec(cell_download_check())
             except BrowserUseError as e:
@@ -619,7 +635,7 @@ class BrowserUseDriver:
     def _wait_for_download(self, before: set) -> Path | None:
         """The file that appeared in the workspace downloads folder
         (a download Chrome finished), or None on timeout."""
-        folder = self.settings.browser_use_workspace / "downloads"
+        folder = self.workspace_dir / "downloads"
         deadline = time.monotonic() + _DOWNLOAD_WAIT_SECONDS
         while time.monotonic() < deadline:
             try:

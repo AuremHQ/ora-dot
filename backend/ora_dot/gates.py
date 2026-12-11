@@ -162,23 +162,28 @@ class Gate:
     run_id: str | None = None
     conversation_id: str | None = None
     task_id: int | None = None
+    # Phase 5 (per-bot sandbox): which bot this call runs as. None
+    # means the main bot. Set by the agent loop / scheduler /
+    # approval executor from server-side state — never from model
+    # args, so a bot cannot reach another bot's browser.
+    bot_id: str | None = None
     # Approval ids already approved+executed in this run, for dedupe:
     # a repeat of the same approved action returns the earlier result
     # instead of running twice.
     executed: dict = field(default_factory=dict)
 
     @classmethod
-    def chat(cls, run_id=None, conversation_id=None):
+    def chat(cls, run_id=None, conversation_id=None, bot_id=None):
         return cls(origin="chat", run_id=run_id,
-                   conversation_id=conversation_id)
+                   conversation_id=conversation_id, bot_id=bot_id)
 
     @classmethod
-    def schedule(cls, task_id):
-        return cls(origin="schedule", task_id=task_id)
+    def schedule(cls, task_id, bot_id=None):
+        return cls(origin="schedule", task_id=task_id, bot_id=bot_id)
 
     @classmethod
-    def extension(cls):
-        return cls(origin="extension")
+    def extension(cls, bot_id=None):
+        return cls(origin="extension", bot_id=bot_id)
 
 
 def _now() -> datetime:

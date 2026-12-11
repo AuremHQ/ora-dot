@@ -1198,6 +1198,9 @@ export interface BrowserStatus {
   title: string | null;
   driver: string;
   headed: boolean;
+  // Phase 5: each bot has its own browser sandbox (profile,
+  // cookies, downloads) — status is per bot.
+  bot_id?: string;
   downloads_dir: string;
   error?: string;
 }
@@ -1822,23 +1825,28 @@ export const api = {
   // open page or the whole desktop, make the browser window visible,
   // ask Dot about the page open right now.
   browser: {
-    status: () =>
-      req<BrowserStatus>("/api/browser/status"),
-    watch: (headed: boolean) =>
-      req<{ ok: boolean; headed?: boolean; restarted?: boolean; note?: string; error?: string }>(
-        "/api/browser/watch",
-        { method: "POST", body: JSON.stringify({ headed }) },
+    status: (botId?: string | null) =>
+      req<BrowserStatus>(
+        `/api/browser/status${botId ? `?bot_id=${encodeURIComponent(botId)}` : ""}`,
       ),
-    screenshot: () =>
-      req<ScreenshotInfo>("/api/browser/screenshot", { method: "POST" }),
+    watch: (headed: boolean, botId?: string | null) =>
+      req<{ ok: boolean; headed?: boolean; restarted?: boolean; note?: string; error?: string; bot_id?: string }>(
+        "/api/browser/watch",
+        { method: "POST", body: JSON.stringify({ headed, bot_id: botId || undefined }) },
+      ),
+    screenshot: (botId?: string | null) =>
+      req<ScreenshotInfo>(
+        `/api/browser/screenshot${botId ? `?bot_id=${encodeURIComponent(botId)}` : ""}`,
+        { method: "POST" },
+      ),
     screenScreenshot: () =>
       req<ScreenshotInfo>("/api/screen/screenshot", { method: "POST" }),
     listScreenshots: () =>
       req<{ screenshots: ScreenshotInfo[] }>("/api/browser/screenshots"),
-    ask: (question: string) =>
+    ask: (question: string, botId?: string | null) =>
       req<{ ok: boolean; reply?: string; url?: string; title?: string; error?: string }>(
         "/api/browser/ask",
-        { method: "POST", body: JSON.stringify({ question }) },
+        { method: "POST", body: JSON.stringify({ question, bot_id: botId || undefined }) },
       ),
   },
   // Lane K (6.3): watched folders — a folder becomes a knowledge

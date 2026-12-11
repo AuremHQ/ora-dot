@@ -1053,6 +1053,11 @@ def delete_bot_endpoint(bot_id: str, body: BotDeleteRequest,
     if not result.get("ok"):
         code = 404 if "not found" in result["error"] else 400
         return JSONResponse({"error": result["error"]}, status_code=code)
+    # Phase 5: the bot's browser sandbox (profile/logins/downloads)
+    # goes with it — a deleted bot's logins must not resurrect if
+    # the id is ever reused. Chats already moved to main above.
+    result["sandbox"] = browser.delete_bot_sandbox(
+        _settings(request), bot_id)
     return result
 
 
@@ -1140,36 +1145,65 @@ def get_citation_endpoint(passage_id: str, request: Request):
 browser_router = APIRouter()
 
 
+def _browser_bot_or_404(request: Request, bot_id: str | None):
+    """Phase 5: resolve ?bot_id= for browser endpoints. Default
+    main; an unknown bot is a 404, never a silent main fallback."""
+    bot = (bot_id or "main").strip() or "main"
+    if bots.get_bot(_db(request), bot) is None:
+        return None, JSONResponse(
+            {"ok": False, "error": f"bot {bot} not found"},
+            status_code=404)
+    return bot, None
+
+
 @browser_router.get("/api/browser/status")
-def get_browser_status(request: Request):
-    return browser.browser_status(_settings(request))
+def get_browser_status(request: Request, bot_id: str | None = None):
+    bot, error = _browser_bot_or_404(request, bot_id)
+    if error is not None:
+        return error
+    return browser.browser_status(_settings(request), bot_id=bot)
 
 
 @browser_router.post("/api/browser/close")
-def close_browser_endpoint(request: Request):
-    return browser.close_browser(_db(request), _settings(request))
+def close_browser_endpoint(request: Request, bot_id: str | None = None):
+    bot, error = _browser_bot_or_404(request, bot_id)
+    if error is not None:
+        return error
+    return browser.close_browser(_db(request), _settings(request),
+                                 bot_id=bot)
 
 
 class WatchRequest(BaseModel):
     headed: bool = True
+    bot_id: str | None = None
 
 
 @browser_router.post("/api/browser/watch")
 def watch_browser_endpoint(body: WatchRequest, request: Request):
-    """Make the browser visible (headed=True, a real Chromium window
-    the user can watch) or headless again. A running browser restarts
-    when its mode changes, and the reply says the open page was lost.
-    On a machine with no desktop the headed start fails honestly."""
-    return browser.ensure_headed(_settings(request), bool(body.headed))
+    """Make this bot's browser visible (headed=True, a real
+    Chromium window the user can watch) or headless again. A
+    running browser restarts when its mode changes, and the reply
+    says the open page was lost. On a machine with no desktop the
+    headed start fails honestly."""
+    bot, error = _browser_bot_or_404(request, body.bot_id)
+    if error is not None:
+        return error
+    return browser.ensure_headed(_settings(request), bool(body.headed),
+                                 bot_id=bot)
 
 
 @browser_router.post("/api/browser/screenshot")
-def take_browser_screenshot(request: Request):
-    """Screenshot the page open in the browser. Returns metadata
-    (filename, size, page URL/title) — the PNG is saved on disk and
-    served back through GET /api/browser/screenshots/{name}."""
-    out = screenshots.capture_browser_screenshot(
-        _db(request), _settings(request))
+def take_browser_screenshot(request: Request, bot_id: str | None = None):
+    """Screenshot the page open in this bot's browser. Returns
+    metadata (filename, size, page URL/title, bot_id) — the PNG is
+    saved on disk and served back through
+    GET /api/browser/screenshots/{name}."""
+    bot, error = _browser_bot_or_404(request, bot_id)
+    if error is not None:
+        return error
+    with browser.bot_scope(bot):
+        out = screenshots.capture_browser_screenshot(
+            _db(request), _settings(request))
     if not out.get("ok"):
         return JSONResponse(out, status_code=400)
     return out
@@ -1210,6 +1244,7 @@ def take_screen_screenshot(request: Request):
 
 class BrowserAskRequest(BaseModel):
     question: str
+    bot_id: str | None = None
 
 
 @browser_router.post("/api/browser/ask")
@@ -1223,7 +1258,11 @@ async def ask_about_current_page(body: BrowserAskRequest, request: Request):
     question = (body.question or "").strip()
     if not question:
         return JSONResponse({"error": "question is empty"}, status_code=400)
-    page = browser.read_page(_db(request), _settings(request))
+    bot, error = _browser_bot_or_404(request, body.bot_id)
+    if error is not None:
+        return error
+    page = browser.read_page(_db(request), _settings(request),
+                             bot_id=bot)
     if not page.get("ok"):
         return JSONResponse(
             {"error": "no page is open in the browser — open one first"},
@@ -1242,7 +1281,8 @@ async def ask_about_current_page(body: BrowserAskRequest, request: Request):
         "say so plainly — do not guess.")
     result = await agent.run_chat_async(
         _db(request), _settings(request), _adapter(request), message,
-        actor=access.request_actor(request))
+        actor=access.request_actor(request),
+        bot=bots.get_bot(_db(request), bot))
     if result.get("status") == "failed":
         return JSONResponse(
             {"error": str(result.get("reply", "the model could not be reached"))},
@@ -1871,13 +1911,29 @@ def get_approval_endpoint(approval_id: int, request: Request):
     return {"approval": found}
 
 
-def _approval_executor(db, settings, actor):
+def _bot_id_for_conversation(db, conversation_id) -> str:
+    """Phase 5: which bot a conversation belongs to (main when
+    unknown) — an approved action must run in the same bot's
+    browser sandbox that proposed it."""
+    if not conversation_id:
+        return "main"
+    row = db.query_one(
+        "SELECT bot_id FROM conversations WHERE id = ?",
+        (conversation_id,))
+    return (row["bot_id"] if row is not None and row["bot_id"]
+            else "main")
+
+
+def _approval_executor(db, settings, actor, bot_id: str = "main"):
     """The function that runs an approved tool call, with the gate
-    already satisfied — the approval itself is the authority."""
+    already satisfied — the approval itself is the authority. The
+    gate carries the proposing bot, so the action lands in that
+    bot's sandbox, not the main bot's."""
     def run(tool: str, args: dict) -> dict:
         return tools.run_tool(
             db, settings, tool, args, actor=actor,
-            gate=gates.Gate(origin="approved"))
+            gate=gates.Gate(origin="approved", bot_id=bot_id))
+    run.bot_id = bot_id
     return run
 
 
@@ -1923,9 +1979,16 @@ def approve_approval_endpoint(approval_id: int, request: Request,
                           "prompt first, then approve again. Nothing "
                           "was approved."},
                 status_code=403)
+    approval_row = db.query_one(
+        "SELECT conversation_id FROM approvals WHERE id = ?",
+        (approval_id,))
     return gates.approve(
         db, settings, approval_id, actor=actor,
-        executor=_approval_executor(db, settings, actor),
+        executor=_approval_executor(
+            db, settings, actor,
+            bot_id=_bot_id_for_conversation(
+                db, approval_row["conversation_id"]
+                if approval_row is not None else None)),
         credential_authorized=bool(
             body.credential_authorized) if body else False,
         dont_ask_again=bool(body.dont_ask_again) if body else False)
@@ -2265,6 +2328,7 @@ class BrowserAgentRunRequest(BaseModel):
     task: str
     kind: str | None = None  # 'chromium' (default) or 'chrome'
     headless: bool | None = None
+    bot_id: str | None = None  # Phase 5: whose browser it drives
 
 
 class BrowserAgentSecretRequest(BaseModel):
@@ -2283,7 +2347,7 @@ class BrowserAgentResumeRequest(BaseModel):
 
 
 async def _execute_agent_run(app, run_id: int, first_message: str,
-                             chat_run) -> None:
+                             chat_run, bot_id: str | None = None) -> None:
     """Worker task for one browser-agent run. Drives the turns under
     the one-active-run slot, so it never fights a chat run for the GPU.
     The terminal state is set by browser_agent.drive_run itself. A
@@ -2296,7 +2360,7 @@ async def _execute_agent_run(app, run_id: int, first_message: str,
         async with registry.slot():
             await browser_agent.drive_run(
                 db, settings, adapter, run_id, first_message,
-                chat_run=chat_run)
+                chat_run=chat_run, bot_id=bot_id)
     except asyncio.CancelledError:
         browser_agent.stop_run(db, run_id)
         raise
@@ -2317,6 +2381,9 @@ async def start_browser_agent_run(body: BrowserAgentRunRequest,
     task = (body.task or "").strip()
     if not task:
         return JSONResponse({"error": "task is empty"}, status_code=400)
+    bot, error = _browser_bot_or_404(request, body.bot_id)
+    if error is not None:
+        return error
     driver = settings.browser_driver
     if driver == "browser-use":
         browser.configure_browser_use_driver(
@@ -2324,14 +2391,15 @@ async def start_browser_agent_run(body: BrowserAgentRunRequest,
             allowed_domains=browser_agent.extract_domains(task, settings),
             secrets={},
             kind=body.kind or "chromium",
-            headless=True if body.headless is None else body.headless)
+            headless=True if body.headless is None else body.headless,
+            bot_id=bot)
     row = browser_agent.create_run(db, task, driver=driver)
     registry: RunRegistry = request.app.state.runs
     chat_run = registry.create(
         message=task, conversation_id=None,
         skill="browser-agent", actor="browser-agent")
     registry.start(chat_run, _execute_agent_run(
-        request.app, row["id"], task, chat_run))
+        request.app, row["id"], task, chat_run, bot_id=bot))
     return row
 
 

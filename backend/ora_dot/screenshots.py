@@ -100,11 +100,16 @@ def capture_browser_screenshot(db: Database, settings: Settings) -> dict:
                         detail=f"error: {result.get('error', '')}",
                         status="failed", duration_ms=timer.ms())
         return result
-    saved = save_png(settings, result["png_bytes"], "browser")
+    # Phase 5: the capture is from this bot's browser; the file
+    # name says whose, so screenshots never mix between bots.
+    bot_id = str(result.get("bot_id") or browser.resolve_bot_id())
+    saved = save_png(settings, result["png_bytes"],
+                     f"browser-{browser._safe_bot_id(bot_id)}")
     if not saved.get("ok"):
         return saved
     out = {"ok": True, "filename": saved["filename"],
            "path": saved["path"], "bytes": saved["bytes"],
+           "bot_id": bot_id,
            "width": result.get("width"), "height": result.get("height"),
            "url": result.get("url", ""), "title": result.get("title", "")}
     audit.log_event(db, actor="user", kind="screenshot",
