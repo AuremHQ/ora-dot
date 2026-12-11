@@ -20,6 +20,7 @@ from .. import (
     agent,
     app_settings,
     audit,
+    bots,
     browser,
     browser_agent,
     chat_history,
@@ -152,6 +153,51 @@ def models(request: Request):
         return {"models": [], "error": str(e)}
 
 
+def _resolve_installed_chat_model(adapter, name: str):
+    """The installed chat model a name resolves to — one rule, used
+    by the global model picker and by the per-bot picker alike.
+
+    Returns (match, error, status): match is the exact installed
+    tag (a bare family name like "qwen3" resolves only when exactly
+    one tag belongs to it — never pick silently between two quants),
+    or None with an error and its status (400 not installed /
+    embedding-only, 502 Ollama unreachable). An embedding model can
+    never be a chat brain: it has no completion capability, so a
+    chat turn on it would fail. Only a POSITIVE embedding-only
+    signal refuses — a model whose capabilities Ollama cannot report
+    (None) is still selectable, and the chat call fails loudly if it
+    cannot chat. An unknown name is refused, never silently swapped:
+    a silent model change is on the Do-NOT-build list."""
+    name = (name or "").strip()
+    try:
+        installed = [m.get("name", "") for m in adapter.list_models()
+                     if isinstance(m, dict)]
+    except Exception as e:  # noqa: BLE001 — Ollama down is a normal state
+        return None, f"cannot list installed models: {e}", 502
+    match = None
+    if name in installed:
+        match = name
+    else:
+        prefixed = [m for m in installed if m.startswith(name + ":")]
+        if len(prefixed) == 1:
+            match = prefixed[0]
+    if match is None:
+        return None, (f"model '{name}' is not installed; "
+                      f"installed: {', '.join(installed) or 'none'}"), 400
+    caps = None
+    caps_fn = getattr(adapter, "model_capabilities", None)
+    if callable(caps_fn):
+        try:
+            caps = caps_fn(match)
+        except Exception:  # noqa: BLE001 — unknown capabilities, not a refusal
+            caps = None
+    if isinstance(caps, list) and "embedding" in caps \
+            and "completion" not in caps:
+        return None, (f"model '{match}' is an embedding model and "
+                      "cannot be the chat model — pick a chat model"), 400
+    return match, None, None
+
+
 class ModelSelectRequest(BaseModel):
     model: str
 
@@ -170,44 +216,9 @@ def select_model(body: ModelSelectRequest, request: Request):
     adapter = _adapter(request)
     settings = _settings(request)
     db = _db(request)
-    try:
-        installed = [m.get("name", "") for m in adapter.list_models()]
-    except Exception as e:  # noqa: BLE001 — Ollama down is a normal state
-        return JSONResponse(
-            {"error": f"cannot list installed models: {e}"}, status_code=502)
-    match = None
-    if name in installed:
-        match = name
-    else:
-        # A bare family name ("qwen3") matches only when exactly one
-        # installed tag belongs to it — never pick silently between
-        # two quants.
-        prefixed = [m for m in installed if m.startswith(name + ":")]
-        if len(prefixed) == 1:
-            match = prefixed[0]
+    match, error, status = _resolve_installed_chat_model(adapter, name)
     if match is None:
-        return JSONResponse(
-            {"error": f"model '{name}' is not installed; "
-                      f"installed: {', '.join(installed) or 'none'}"},
-            status_code=400)
-    # An embedding model cannot be the chat brain: it has no
-    # completion capability, so a chat turn on it would fail. Only a
-    # POSITIVE embedding-only signal refuses — a model whose
-    # capabilities Ollama cannot report (None) is still selectable,
-    # and the chat call fails loudly if it cannot chat.
-    caps = None
-    caps_fn = getattr(adapter, "model_capabilities", None)
-    if callable(caps_fn):
-        try:
-            caps = caps_fn(match)
-        except Exception:  # noqa: BLE001 — unknown capabilities, not a refusal
-            caps = None
-    if isinstance(caps, list) and "embedding" in caps \
-            and "completion" not in caps:
-        return JSONResponse(
-            {"error": f"model '{match}' is an embedding model and "
-                      "cannot be the chat model — pick a chat model"},
-            status_code=400)
+        return JSONResponse({"error": error}, status_code=status)
     settings.model = match
     adapter.model = match
     persisted = False
@@ -260,12 +271,36 @@ class ChatRequest(BaseModel):
     message: str
     conversation_id: str | None = None
     skill: str | None = None
+    # Phase 1 (bot roster): the bot this turn runs as. An existing
+    # conversation's bot wins over this — a thread belongs to one
+    # bot — and an unknown bot id is a 400, never a silent run as
+    # the main bot. None means the main bot.
+    bot_id: str | None = None
     # Temporary (incognito) chat: the turn runs, but nothing is
     # stored — no conversation, no messages, no audit events for it.
     temporary: bool = False
 
 
 chat_router = APIRouter()
+
+
+def _resolve_chat_bot(db: Database, conversation_id: str | None,
+                      requested_bot_id: str | None) -> tuple[str | None,
+                                                            str | None]:
+    """Which bot a new turn runs as. An existing conversation's bot
+    wins — a thread belongs to one bot, and a later turn never
+    reassigns it. Otherwise the requested bot (default main).
+    Returns (bot_id, error): error names an unknown bot id."""
+    if conversation_id:
+        row = db.query_one(
+            "SELECT bot_id FROM conversations WHERE id = ?",
+            (conversation_id,))
+        if row is not None:
+            return row["bot_id"], None
+    bot_id = (requested_bot_id or "").strip() or bots.MAIN_BOT_ID
+    if bots.get_bot(db, bot_id) is None:
+        return None, f"unknown bot: {bot_id}"
+    return bot_id, None
 
 
 async def _execute_run(app, run, system_addendum: str | None = None) -> None:
@@ -289,6 +324,10 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
     run.status = "running"
     try:
         async with registry.slot():
+            # Phase 1: the bot dict is resolved at run start, so a
+            # bot edited between queueing and running is read fresh;
+            # a bot deleted meanwhile falls back to the main bot.
+            bot = bots.get_bot(db, run.bot_id) if run.bot_id else None
             result = await agent.run_chat_async(
                 db, settings, adapter, run.message, run.conversation_id,
                 skill_name=run.skill,
@@ -296,6 +335,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
                 actor=run.actor, run=run,
                 system_addendum=system_addendum,
                 persist=run.persist,
+                bot=bot,
             )
             if result.get("status") == "cancelled":
                 run.mark_cancelled()
@@ -359,6 +399,11 @@ async def chat(body: ChatRequest, request: Request):
     polling GET /api/chat/runs/{run_id}. The old synchronous reply is
     gone on purpose: a 68-second answer with no Stop was the P0 finding
     this endpoint fixes."""
+    db = _db(request)
+    bot_id, error = _resolve_chat_bot(db, body.conversation_id,
+                                      body.bot_id)
+    if error is not None:
+        return JSONResponse({"error": error}, status_code=400)
     registry: RunRegistry = request.app.state.runs
     run = registry.create(
         message=body.message,
@@ -366,6 +411,7 @@ async def chat(body: ChatRequest, request: Request):
         skill=body.skill,
         actor=access.request_actor(request),
         persist=not body.temporary,
+        bot_id=bot_id,
     )
     registry.start(run, _execute_run(request.app, run))
     return run.public()
@@ -464,6 +510,7 @@ async def stop_run(run_id: str, request: Request):
 @chat_router.get("/api/conversations")
 def list_conversations_endpoint(project_id: int | None = None,
                                 state: str = "active",
+                                bot_id: str | None = None,
                                 request: Request = None):
     """House rule 3 (older chats never vanish): every conversation,
     newest activity first, with its message count — so the chat
@@ -477,11 +524,12 @@ def list_conversations_endpoint(project_id: int | None = None,
     archived, not trashed), pinned, archived, trash, or all; the
     rows also carry Lane C's pinned / archived / trashed / parent_id
     flags, pinned first. An unknown state is a 400, not a silent
-    empty list."""
+    empty list. bot_id (Phase 1) filters to one bot's threads — the
+    roster switch opens the first row, the bot's own thread."""
     db = _db(request)
     try:
         return {"conversations": projects.list_conversations(
-            db, project_id=project_id, state=state)}
+            db, project_id=project_id, state=state, bot_id=bot_id)}
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
 
@@ -560,8 +608,8 @@ def get_conversation(conversation_id: str, request: Request):
     db = _db(request)
     settings = _settings(request)
     row = db.query_one(
-        "SELECT id, title, summary, project_id, temporary, pinned, "
-        "archived, trashed, parent_id, created_at, updated_at "
+        "SELECT id, title, summary, project_id, bot_id, temporary, "
+        "pinned, archived, trashed, parent_id, created_at, updated_at "
         "FROM conversations WHERE id = ?",
         (conversation_id,),
     )
@@ -578,16 +626,20 @@ def get_conversation(conversation_id: str, request: Request):
     # usage of this history against the current window, so the meter
     # can show real numbers without starting a run. Part E G25/G28:
     # counted with the real tokenizer when it loaded, against the
-    # current model's own window.
+    # current model's own window. Phase 1: a bot's thread is
+    # budgeted against the bot's own model, not the global default.
+    bot = bots.get_bot(db, row["bot_id"]) if row["bot_id"] else None
+    model = bots.effective_model(bot, settings.model)
     usage = context.context_usage(
         "", history, summary,
-        settings.num_ctx_for(settings.model),
+        settings.num_ctx_for(model),
         settings.context_reserve_tokens,
-        counter=tokenizer.get_counter(settings.data_dir, settings.model))
+        counter=tokenizer.get_counter(settings.data_dir, model))
     return {
         "id": row["id"],
         "title": row["title"],
         "project_id": row["project_id"],
+        "bot_id": row["bot_id"],
         "temporary": bool(row["temporary"]),
         "pinned": bool(row["pinned"]),
         "archived": bool(row["archived"]),
@@ -719,13 +771,19 @@ def _rerun_from(db: Database, request: Request, conversation_id: str,
     """Start a fresh run with user_text in an existing conversation
     (edit / regenerate). The caller already truncated the history
     from the re-run message onward, so run_chat_async saves this
-    text as the new user message and re-reads the kept history."""
+    text as the new user message and re-reads the kept history.
+    The run keeps the conversation's bot — a re-run never changes
+    which bot answers."""
     registry: RunRegistry = request.app.state.runs
+    row = db.query_one(
+        "SELECT bot_id FROM conversations WHERE id = ?",
+        (conversation_id,))
     run = registry.create(
         message=user_text,
         conversation_id=conversation_id,
         skill=skill,
         actor=access.request_actor(request),
+        bot_id=row["bot_id"] if row is not None else None,
     )
     registry.start(run, _execute_run(request.app, run))
     return run.public()
@@ -857,6 +915,116 @@ def update_prompt_endpoint(prompt_id: int, body: PromptUpdate,
 @prompts_router.delete("/api/prompts/{prompt_id}")
 def delete_prompt_endpoint(prompt_id: int, request: Request):
     return prompts.delete_prompt(_db(request), prompt_id)
+
+
+# --- Phase 1: bot roster (multi-bot) ------------------------------------
+# Named bots in the sidebar; each bot = persona + skill subset +
+# model + its own thread. The main bot ("Dot") is the one assistant
+# Dot has always been. Creating / editing a bot writes only the
+# roster row; deleting one moves its chats to the main bot and
+# needs two confirmations, like every delete in Dot. A bot's model
+# is empty when it means "the default" — and when set, it must be
+# an installed chat-capable model (same rule as the global model
+# picker, via _resolve_installed_chat_model).
+
+bots_router = APIRouter()
+
+
+class BotCreate(BaseModel):
+    name: str
+    job: str = ""
+    instructions: str = ""
+    model: str = ""
+    skills: list[str] | None = None
+
+
+class BotUpdate(BaseModel):
+    name: str | None = None
+    job: str | None = None
+    instructions: str | None = None
+    model: str | None = None
+    skills: list[str] | None = None
+
+
+class BotDeleteRequest(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+def _bot_model_or_error(adapter, model: str | None):
+    """Resolve a bot's model field: None when it means "the
+    default" (empty), else the exact installed tag — or the error
+    to return. A bot that picked a model Ollama cannot run is
+    refused at save time, never at chat time."""
+    model = (model or "").strip()
+    if not model:
+        return "", None, None
+    match, error, status = _resolve_installed_chat_model(adapter, model)
+    if match is None:
+        return None, error, status
+    return match, None, None
+
+
+def _skill_names(request: Request) -> set[str]:
+    return set(request.app.state.skills)
+
+
+@bots_router.get("/api/bots")
+def list_bots_endpoint(request: Request):
+    return {"bots": bots.list_bots(_db(request))}
+
+
+@bots_router.post("/api/bots")
+def create_bot_endpoint(body: BotCreate, request: Request):
+    db = _db(request)
+    model, error, status = _bot_model_or_error(_adapter(request),
+                                               body.model)
+    if error is not None:
+        return JSONResponse({"error": error}, status_code=status)
+    result = bots.create_bot(
+        db, body.name, job=body.job, instructions=body.instructions,
+        model=model, skills=body.skills,
+        skill_names=_skill_names(request))
+    if not result.get("ok"):
+        return JSONResponse({"error": result["error"]}, status_code=400)
+    return result
+
+
+@bots_router.patch("/api/bots/{bot_id}")
+def update_bot_endpoint(bot_id: str, body: BotUpdate, request: Request):
+    db = _db(request)
+    model = None
+    if body.model is not None:
+        model, error, status = _bot_model_or_error(_adapter(request),
+                                                   body.model)
+        if error is not None:
+            return JSONResponse({"error": error}, status_code=status)
+    result = bots.update_bot(
+        db, bot_id, name=body.name, job=body.job,
+        instructions=body.instructions, model=model,
+        skills=body.skills, skill_names=_skill_names(request))
+    if not result.get("ok"):
+        code = 404 if "not found" in result["error"] else 400
+        return JSONResponse({"error": result["error"]}, status_code=code)
+    return result
+
+
+@bots_router.delete("/api/bots/{bot_id}")
+def delete_bot_endpoint(bot_id: str, body: BotDeleteRequest,
+                        request: Request):
+    """Delete a bot. Two confirmations, like every delete in Dot —
+    and the chats survive: they move to the main bot."""
+    if not (body.confirm and body.confirm_again):
+        return JSONResponse(
+            {"ok": False,
+             "error": "deleting a bot needs two confirmations — "
+                      "confirm once, then confirm again ('pakka?')"},
+            status_code=400)
+    result = bots.delete_bot(_db(request), bot_id)
+    if not result.get("ok"):
+        code = 404 if "not found" in result["error"] else 400
+        return JSONResponse({"error": result["error"]}, status_code=code)
+    return result
 
 
 class ToolRequest(BaseModel):

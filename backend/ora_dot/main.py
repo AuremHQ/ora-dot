@@ -22,6 +22,7 @@ from .api import (
     audit_router,
     autopilot_router,
     backup_router,
+    bots_router,
     browser_agent_router,
     browser_router,
     chat_router,
@@ -142,6 +143,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(chat_router)
+    app.include_router(bots_router)
     app.include_router(projects_router)
     app.include_router(prompts_router)
     app.include_router(citations_router)

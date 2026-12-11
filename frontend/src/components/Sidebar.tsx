@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   SECTION_GROUPS,
   SECTIONS,
@@ -12,7 +13,11 @@ import {
  * Drop Inbox carries a new-arrival badge the same way).
  * Below 768px the same element becomes a 260px slide-over drawer
  * (App owns the open state + backdrop). The collapse toggle lives in
- * the top bar (App), not in the sidebar foot. */
+ * the top bar (App), not in the sidebar foot.
+ * Phase 1 (bot roster): the roster sits above the sections nav —
+ * the bots are the first thing in the sidebar, not a settings page
+ * nobody opens. App passes it as a node so the sidebar stays dumb
+ * about bot state. */
 export default function Sidebar({
   section,
   onSelect,
@@ -21,6 +26,7 @@ export default function Sidebar({
   inboxNew,
   ownerName,
   collapsed,
+  roster,
 }: {
   section: SectionId;
   onSelect: (id: SectionId) => void;
@@ -31,6 +37,7 @@ export default function Sidebar({
   inboxNew: number;
   ownerName: string;
   collapsed: boolean;
+  roster?: ReactNode;
 }) {
   return (
     <aside
@@ -38,6 +45,7 @@ export default function Sidebar({
       aria-label="Main navigation"
     >
       <div className="brand">{collapsed ? "D" : "ORA Dot"}</div>
+      {roster}
       <nav className="nav" aria-label="Sections">
         {SECTION_GROUPS.map((g) => (
           <div key={g} className="nav-group">

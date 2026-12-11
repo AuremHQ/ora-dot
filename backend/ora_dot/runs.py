@@ -97,12 +97,17 @@ class Run:
     """One chat turn: its stage, its stop state, its three latencies."""
 
     def __init__(self, message: str, conversation_id: str | None,
-                 skill: str | None, actor: str, persist: bool = True):
+                 skill: str | None, actor: str, persist: bool = True,
+                 bot_id: str | None = None):
         self.id = "run-" + uuid.uuid4().hex[:12]
         self.message = message
         self.conversation_id = conversation_id
         self.skill = skill
         self.actor = actor
+        # Phase 1 (bot roster): the bot this turn runs as ('main'
+        # when None — the one assistant Dot has always been). The
+        # agent loop resolves the bot dict from this id at run start.
+        self.bot_id = bot_id
         # persist=False is a temporary (incognito) chat: the turn runs
         # but nothing is stored (no conversation, no messages, no
         # audit events for the turn).
@@ -281,6 +286,7 @@ class Run:
             return {
                 "run_id": self.id,
                 "conversation_id": self.conversation_id,
+                "bot_id": self.bot_id,
                 "status": self.status,
                 "stage": self.stage,
                 "stage_label": STAGE_LABELS.get(self.stage, self.stage),
@@ -322,8 +328,10 @@ class RunRegistry:
         self._slot: asyncio.Lock | None = None
 
     def create(self, message: str, conversation_id: str | None,
-               skill: str | None, actor: str, persist: bool = True) -> Run:
-        run = Run(message, conversation_id, skill, actor, persist=persist)
+               skill: str | None, actor: str, persist: bool = True,
+               bot_id: str | None = None) -> Run:
+        run = Run(message, conversation_id, skill, actor, persist=persist,
+                  bot_id=bot_id)
         with self._lock:
             self._runs[run.id] = run
             # Keep the registry bounded: drop old terminal runs first.

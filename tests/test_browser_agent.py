@@ -377,25 +377,27 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_20_has_vault_logins_notifications_drafts_and_watched_folders(tmp_path):
-    # v20 (lane K, Dot v2, renumbered at rebase time because
-    # lanes A–C, I, F, G, H, L, N and J merged first and kept
-    # v12–v19): watched_folders on top of v19 (lane J:
+def test_schema_version_21_has_vault_logins_notifications_drafts_watched_folders_and_bots(tmp_path):
+    # v21 (Phase 1 bot roster, Dec 2026): bots table +
+    # conversations.bot_id on top of v20 (lane K, Dot v2,
+    # renumbered at rebase time because lanes A–C, I, F, G, H,
+    # L, N and J merged first and kept v12–v19):
+    # watched_folders on top of v19 (lane J:
     # scheduled_drafts + scheduled_tasks.task_type) on top of
     # v18 (lane H: notifications + model_downloads) on top of
     # v11 (Vault pane, Lane A, PR #22): saved logins,
     # ciphertext only. The v11 assertions below (table +
-    # columns + index) are unchanged, and the v19
-    # highest-version check is superseded by the v20 one.
+    # columns + index) are unchanged, and the v20
+    # highest-version check is superseded by the v21 one.
     # Renumbered from the branch's v7 — P0 took v8, #17 took
     # v9, #18 took v10. The vault table lives in _migrate_v11,
     # the notification/download tables in _migrate_v18, the
     # drafts table in _migrate_v19, the watched-folders table
-    # in _migrate_v20, not _SCHEMA.
+    # in _migrate_v20, the bots table in _migrate_v21, not _SCHEMA.
     db, _ = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 20
+    )["version"] == 21
     dcols = [r["name"] for r in db.query("PRAGMA table_info(scheduled_drafts)")]
     for col in ("task_id", "title", "content", "status"):
         assert col in dcols
@@ -417,3 +419,14 @@ def test_schema_version_20_has_vault_logins_notifications_drafts_and_watched_fol
     for col in ("thread_id", "os_eligible", "blocker", "job_key",
                 "job_state", "long_task"):
         assert col in ncols
+    # v21 (Phase 1 bot roster): the bots table and the
+    # conversations.bot_id column + index.
+    bcols = [r["name"] for r in db.query("PRAGMA table_info(bots)")]
+    for col in ("id", "name", "job", "instructions", "model",
+                "skills_json", "created_at", "updated_at"):
+        assert col in bcols
+    ccols = [r["name"] for r in db.query("PRAGMA table_info(conversations)")]
+    assert "bot_id" in ccols
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='index' AND "
+        "name='idx_conversations_bot'") is not None
