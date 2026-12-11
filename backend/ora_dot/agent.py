@@ -25,6 +25,7 @@ import uuid
 
 from . import (
     audit,
+    bots,
     citations,
     claim_guard,
     context,
@@ -523,13 +524,21 @@ def _handoff_task(history: list[dict]) -> str:
     return ""
 
 
-def ensure_conversation(db: Database, conversation_id: str | None, title: str) -> str:
+def ensure_conversation(db: Database, conversation_id: str | None,
+                        title: str, bot_id: str | None = None) -> str:
+    """Create the conversation row when it does not exist yet, and
+    return its id. A new row records the bot the thread belongs to
+    (default 'main'); an existing row keeps the bot it already has —
+    a thread belongs to one bot, and a later turn never reassigns
+    it."""
     cid = conversation_id or _new_conversation_id()
     row = db.query_one("SELECT id FROM conversations WHERE id = ?", (cid,))
     if row is None:
         db.execute(
-            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (cid, _auto_title(title), audit.now_iso(), audit.now_iso()),
+            "INSERT INTO conversations (id, title, bot_id, created_at, "
+            "updated_at) VALUES (?, ?, ?, ?, ?)",
+            (cid, _auto_title(title), bot_id or bots.MAIN_BOT_ID,
+             audit.now_iso(), audit.now_iso()),
         )
     return cid
 
@@ -612,7 +621,7 @@ def cancel_note(partial: str) -> str:
 FALLBACK_MODEL = "qwen3:8b"
 
 
-def _resolve_chat_model(adapter, settings):
+def _resolve_chat_model(adapter, settings, requested: str | None = None):
     """The model this turn actually runs on.
 
     Returns (effective, fallback, requested):
@@ -621,12 +630,15 @@ def _resolve_chat_model(adapter, settings):
     - fallback: {"requested": ..., "used": "qwen3:8b"} when the turn
       fell back, else None.
     - requested: the configured model name (for failure cards).
-    Resolution is best-effort: an adapter without list_models(), or
-    an Ollama that cannot be reached, means the configured model is
-    used as before and the call fails loudly downstream if it cannot
-    chat.
+    ``requested`` is the per-bot override (Phase 1): a bot that
+    picked its own model runs on it; None means "the current
+    default", exactly as before. Resolution is best-effort: an
+    adapter without list_models(), or an Ollama that cannot be
+    reached, means the configured model is used as before and the
+    call fails loudly downstream if it cannot chat.
     """
-    requested = getattr(adapter, "model", None) or settings.model
+    requested = (requested or getattr(adapter, "model", None)
+                 or settings.model)
     list_models = getattr(adapter, "list_models", None)
     if not callable(list_models):
         return requested, None, requested
@@ -716,6 +728,7 @@ async def run_chat_async(
     gate: gates.Gate | None = None,
     system_addendum: str | None = None,
     persist: bool = True,
+    bot: dict | None = None,
     sim_path: str | None = None,
     sim_new_reason: str | None = None,
 ) -> dict:
@@ -724,6 +737,13 @@ async def run_chat_async(
     citations, citations_invalid, missing_evidence, pending_approvals,
     browser_agent_offer, browser_agent_run_id, claims_rewritten,
     claims_reframed, facts_mismatched, repeated_previous}.
+
+    ``bot`` is the roster bot this turn runs as (a bots.get_bot dict,
+    or None for the main bot): it sets the skill subset, the persona
+    block and the model, and the result names it in bot_id /
+    bot_name. A conversation belongs to one bot — the API layer
+    resolves the bot from the request or the conversation row, so a
+    turn never reassigns a thread.
 
     persist=False is a temporary (incognito) chat: the turn still
     runs, but nothing is written — no conversation row, no messages,
@@ -755,8 +775,16 @@ async def run_chat_async(
     history gets the cancellation marker instead.
     """
     timer = audit.Timer()
+    # Phase 1 (bot roster): the bot this turn runs as. None means the
+    # main bot — the one assistant Dot has always been. The API layer
+    # resolves the bot from the request / the conversation row; direct
+    # callers pass the bot dict or nothing.
+    bot_id = (bot or {}).get("id") or bots.MAIN_BOT_ID
+    bot_name = (bot or {}).get("name") or "Dot"
+    bot_model = (bot or {}).get("model") or None
     if persist:
-        cid = ensure_conversation(db, conversation_id, message)
+        cid = ensure_conversation(db, conversation_id, message,
+                                  bot_id=bot_id)
     else:
         # Temporary chat: a throwaway id, no conversation row.
         cid = "tmp-" + uuid.uuid4().hex[:12]
@@ -768,6 +796,16 @@ async def run_chat_async(
         run.user_message_saved = persist
 
     registry = skill_registry if skill_registry is not None else skills.load_skills()
+    # A bot only sees its own skill subset (empty = all skills). The
+    # router and the inventory below both read this filtered
+    # registry, so a bot can neither pick nor claim a skill outside
+    # its subset. A subset that filters to nothing (bad data) falls
+    # back to the full registry — a turn must never crash on it.
+    if bot is not None and bot.get("skills"):
+        subset = {k: v for k, v in registry.items()
+                  if k in set(bot["skills"])}
+        if subset:
+            registry = subset
     skill = skills.match_skill(message, registry, explicit=skill_name)
     skill_tools = [s for s in tools.TOOL_SCHEMAS
                    if s["function"]["name"] in skill.tools]
@@ -818,11 +856,26 @@ async def run_chat_async(
     # instruction, no document list — just a one-line hint.
     doc_scoped = "document" in (message or "").lower()
     rag_mode = skill.name in citations.DOCUMENT_SKILLS or doc_scoped
+    # The bot's identity goes into the prompt as its own block, right
+    # after the skill line: name + job + the user's instructions for
+    # it (capped like the Profile pane's custom instructions). The
+    # five rules above it still win on any conflict. The main bot
+    # gets no block — its prompt stays byte-identical to before, so
+    # the one assistant Teji has today does not change its voice.
+    bot_block = ""
+    if bot is not None and bot_id != bots.MAIN_BOT_ID:
+        parts = [f"You are {bot_name}."]
+        if (bot.get("job") or "").strip():
+            parts.append((bot["job"] or "").strip())
+        if (bot.get("instructions") or "").strip():
+            parts.append((bot["instructions"] or "").strip()[:2000])
+        bot_block = "\n\n" + " ".join(parts)
     system_prompt = (
         SYSTEM_PROMPT
         + "\n\n" + HOUSE_RULES
         + f"\n\nSkill: {skill.name} — {_quoted_description(skill.description)}\n"
         + skill.system_prompt
+        + bot_block
         + "\n\n"
         + skills.structured_instruction(skill)
         + "\n\n"
@@ -903,7 +956,9 @@ async def run_chat_async(
     # A temporary chat reads them the same way — they are the user's
     # standing preference, not part of the chat being kept.
     instructions, persona = _custom_instructions(db)
-    if persona:
+    # A named bot answers as itself, not as the Profile pane's
+    # persona — the persona line is the main bot's only.
+    if persona and bot_id == bots.MAIN_BOT_ID:
         system_prompt += (
             f"\n\nThe user has named you '{persona[:40]}'. "
             "Use that name for yourself when you introduce yourself."
@@ -941,7 +996,7 @@ async def run_chat_async(
     # turn actually runs on — once per turn, not per model call — and
     # budget the prompt to THAT model's window.
     chat_model, model_fallback, requested_model = _resolve_chat_model(
-        adapter, settings)
+        adapter, settings, requested=bot_model)
     num_ctx = settings.num_ctx_for(chat_model)
     counter = tokenizer.get_counter(settings.data_dir, chat_model)
     summary = context.get_summary(db, cid)
@@ -987,6 +1042,7 @@ async def run_chat_async(
                         duration_ms=timer.ms())
         save_message(db, cid, "assistant", reply)
         return {"reply": reply, "conversation_id": cid, "actions": actions,
+                "bot_id": bot_id, "bot_name": bot_name,
                 "skill": skill.name, "structured": None, "status": "failed",
                 "citations": [], "citations_invalid": [],
                 "missing_evidence": False,
@@ -1043,6 +1099,7 @@ async def run_chat_async(
                             duration_ms=timer.ms())
             save_message(db, cid, "assistant", reply)
         return {"reply": reply, "conversation_id": cid, "actions": actions,
+                "bot_id": bot_id, "bot_name": bot_name,
                 "skill": skill.name, "structured": None, "status": "failed",
                 "citations": [], "citations_invalid": [],
                 "missing_evidence": False,
@@ -1302,6 +1359,7 @@ async def run_chat_async(
                                    f"completed actions were not undone",
                             status="cancelled", duration_ms=timer.ms())
         return {"reply": None, "conversation_id": cid, "actions": actions,
+                "bot_id": bot_id, "bot_name": bot_name,
                 "skill": skill.name, "structured": None, "status": "cancelled",
                 "citations": [], "citations_invalid": [],
                 "missing_evidence": False,
@@ -1327,6 +1385,7 @@ async def run_chat_async(
                             duration_ms=timer.ms())
             save_message(db, cid, "assistant", reply)
         return {"reply": reply, "conversation_id": cid, "actions": actions,
+                "bot_id": bot_id, "bot_name": bot_name,
                 "skill": skill.name, "structured": None, "status": "failed",
                 "citations": [], "citations_invalid": [],
                 "missing_evidence": False,
@@ -1594,6 +1653,7 @@ async def run_chat_async(
                                        f"{len(actions)} completed tool call(s)",
                                 status="cancelled", duration_ms=timer.ms())
             return {"reply": None, "conversation_id": cid, "actions": actions,
+                    "bot_id": bot_id, "bot_name": bot_name,
                     "skill": skill.name, "structured": None,
                     "status": "cancelled",
                     "citations": [], "citations_invalid": [],
@@ -1693,6 +1753,7 @@ async def run_chat_async(
             status="ok", duration_ms=timer.ms(),
         )
     return {"reply": reply, "conversation_id": cid, "actions": actions,
+            "bot_id": bot_id, "bot_name": bot_name,
             "skill": skill.name, "structured": structured, "status": "ok",
             "needs_setup": needs_setup_from_actions(actions),
             "citations": checked["citations"],
@@ -1738,6 +1799,7 @@ def run_chat(
     gate: gates.Gate | None = None,
     system_addendum: str | None = None,
     persist: bool = True,
+    bot: dict | None = None,
     sim_path: str | None = None,
     sim_new_reason: str | None = None,
 ) -> dict:
@@ -1757,7 +1819,7 @@ def run_chat(
             db, settings, adapter, message, conversation_id,
             skill_name=skill_name, skill_registry=skill_registry,
             actor=actor, gate=gate, system_addendum=system_addendum,
-            persist=persist, sim_path=sim_path,
+            persist=persist, bot=bot, sim_path=sim_path,
             sim_new_reason=sim_new_reason,
         ))
     # Already inside a running loop (should not happen for sync
@@ -1771,7 +1833,7 @@ def run_chat(
                 db, settings, adapter, message, conversation_id,
                 skill_name=skill_name, skill_registry=skill_registry,
                 actor=actor, gate=gate, system_addendum=system_addendum,
-                persist=persist, sim_path=sim_path,
+                persist=persist, bot=bot, sim_path=sim_path,
                 sim_new_reason=sim_new_reason,
             ),
         ).result()

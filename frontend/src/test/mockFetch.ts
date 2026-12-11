@@ -31,6 +31,22 @@ const HEALTHY: Record<string, unknown> = {
   "/api/autonomy/mode": { mode: "off", label: "Off", modes: [] },
   "/api/setup/status": { setup_done: true, owner: null },
   "/api/skills": { skills: [] },
+  // Phase 1 (bot roster): the roster on mount — the main bot only
+  // in the stub, so the App smoke test renders one row.
+  "/api/bots": {
+    bots: [
+      {
+        id: "main",
+        name: "Dot",
+        job: "General assistant",
+        instructions: "",
+        model: "",
+        skills: [],
+        created_at: "2026-12-10T00:00:00Z",
+        updated_at: "2026-12-10T00:00:00Z",
+      },
+    ],
+  },
   "/api/models": { models: [] },
   "/api/audit": { events: [], total: 0 },
   "/api/approvals": { approvals: [] },

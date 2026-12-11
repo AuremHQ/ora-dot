@@ -92,7 +92,8 @@ def delete_project(db: Database, project_id: int) -> dict:
 
 
 def list_conversations(db: Database, project_id: int | None = None,
-                       state: str = "active") -> list[dict]:
+                       state: str = "active",
+                       bot_id: str | None = None) -> list[dict]:
     """List conversations, newest activity first, with the message
     count, optionally filtered to one project — and, since the Lane C
     rebase dedup, by history state (the single GET /api/conversations
@@ -103,7 +104,9 @@ def list_conversations(db: Database, project_id: int | None = None,
     flags (booleans) plus lane A's summary, so the history panel
     and the Projects bar read the same rows. Pinned chats come
     first, then newest first. An unknown state raises ValueError
-    (the endpoint turns it into a 400, never a silent empty list)."""
+    (the endpoint turns it into a 400, never a silent empty list).
+    bot_id (Phase 1) filters to one bot's threads — the roster
+    switch opens the first row, the bot's own thread."""
     where = {
         "all": "1 = 1",
         "active": "c.trashed = 0 AND c.archived = 0",
@@ -114,20 +117,24 @@ def list_conversations(db: Database, project_id: int | None = None,
     if where is None:
         raise ValueError(f"unknown conversation state: {state}")
     select = (
-        "SELECT c.id, c.title, c.summary, c.project_id, c.temporary, "
+        "SELECT c.id, c.title, c.summary, c.project_id, c.bot_id, "
+        "c.temporary, "
         "c.pinned, c.archived, c.trashed, c.parent_id, "
         "c.created_at, c.updated_at, COUNT(m.id) AS message_count "
         "FROM conversations c LEFT JOIN messages m "
         "ON m.conversation_id = c.id ")
-    if project_id is None:
-        rows = db.query(select + f"WHERE {where} "
-                        "GROUP BY c.id ORDER BY c.pinned DESC, "
-                        "c.updated_at DESC")
-    else:
-        rows = db.query(select + f"WHERE c.project_id = ? AND {where} "
-                        "GROUP BY c.id ORDER BY c.pinned DESC, "
-                        "c.updated_at DESC",
-                        (project_id,))
+    clauses = [where]
+    params: list = []
+    if project_id is not None:
+        clauses.append("c.project_id = ?")
+        params.append(project_id)
+    if bot_id is not None:
+        clauses.append("c.bot_id = ?")
+        params.append(bot_id)
+    rows = db.query(select + "WHERE " + " AND ".join(clauses) +
+                    " GROUP BY c.id ORDER BY c.pinned DESC, "
+                    "c.updated_at DESC",
+                    tuple(params))
     out = []
     for r in rows:
         d = row_to_dict(r)

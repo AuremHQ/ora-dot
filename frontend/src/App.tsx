@@ -4,6 +4,7 @@ import {
   formatBytes,
   type Approval,
   type AuditEvent,
+  type Bot,
   type ChatMessage,
   type ChatRun,
   type ContextUsage,
@@ -21,6 +22,7 @@ import {
 } from "./api/client";
 import ApprovalCard, { displayApprovalWhat } from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
+import BotRoster, { type BotDraft } from "./components/BotRoster";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
@@ -131,6 +133,19 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  // Phase 1 (bot roster): the named bots in the sidebar and which
+  // one is active. The active id lives in localStorage (a pointer,
+  // like the conversation id); the roster itself comes from the
+  // server on mount and after every roster change. A bot switch
+  // loads the bot's newest thread, or a blank chat when it has none.
+  const [bots, setBots] = useState<Bot[]>([]);
+  const [activeBotId, setActiveBotId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("ora-dot-bot-id") || "main";
+    } catch {
+      return "main";
+    }
+  });
   // Lane C — past chats / search / import panel (open from the
   // composer actions). Branching a chat runs through handleBranch
   // below; only messages loaded from the server carry an id.
@@ -317,6 +332,91 @@ export default function App() {
     api.audit(50).then((r) => setAudit(r.events)).catch(() => {});
   }, []);
 
+  // Phase 1 (bot roster): fetch the roster; a stored active id that
+  // no longer exists (bot deleted) falls back to the main bot. A
+  // failed fetch leaves the roster empty and the main bot active —
+  // chat still works, the roster just shows nothing to switch to.
+  const loadBots = useCallback(() => {
+    api.bots
+      .list()
+      .then((r) => {
+        setBots(r.bots);
+        setActiveBotId((current) =>
+          r.bots.some((b) => b.id === current) ? current : "main",
+        );
+      })
+      .catch(() => {});
+  }, []);
+
+  async function switchBot(id: string) {
+    if (id === activeBotId || running || sending) return;
+    setActiveBotId(id);
+    try {
+      window.localStorage.setItem("ora-dot-bot-id", id);
+    } catch {
+      // Storage unavailable — the bot still switches this session.
+    }
+    setSection("chat");
+    try {
+      const r = await api.conversations.list(null, "active", id);
+      const first = r.conversations[0];
+      if (first) {
+        await loadConversation(first.id);
+        return;
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+    newChat();
+  }
+
+  async function createBot(
+    draft: BotDraft,
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const r = await api.bots.create(draft);
+      if (!r.ok || !r.bot) return { ok: false, error: r.error };
+      await loadBots();
+      await switchBot(r.bot.id);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  async function updateBot(
+    id: string,
+    patch: Partial<BotDraft>,
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const r = await api.bots.update(id, patch);
+      if (!r.ok) return { ok: false, error: r.error };
+      await loadBots();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  async function removeBot(id: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const r = await api.bots.remove(id, true, true);
+      if (!r.ok) return { ok: false, error: r.error };
+      if (id === activeBotId) {
+        setActiveBotId("main");
+        try {
+          window.localStorage.setItem("ora-dot-bot-id", "main");
+        } catch {
+          // Storage unavailable — main is still active this session.
+        }
+      }
+      await loadBots();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
   const loadApprovals = useCallback(() => {
     api.approvals
       .list()
@@ -417,6 +517,7 @@ export default function App() {
       })
       .catch(() => setSetupNeeded(false));
     api.skills().then((r) => setSkills(r.skills)).catch(() => {});
+    loadBots();
     loadAudit();
     loadApprovals();
     loadTasks();
@@ -435,7 +536,7 @@ export default function App() {
       loadHelloStatus();
     }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus]);
+  }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus, loadBots]);
 
   // Deep links (tray companion, shell extension, dot://): consumed
   // once on load, then stripped from the URL so a reload does not
@@ -1174,6 +1275,10 @@ export default function App() {
         })),
       );
       setConversationId(d.id);
+      // Phase 1: a reopened chat sets its bot — the thread's bot is
+      // authoritative, so switching back to a Coder chat shows
+      // Coder active in the roster.
+      setActiveBotId(d.bot_id || "main");
       // Lane A (3.2): reopening a chat with a stored summary shows
       // the "picking up where you left off" note once.
       if (d.summary) setResumeSummary(d.summary);
@@ -1284,11 +1389,16 @@ export default function App() {
     setLiveText("");
     setLiveTrace([]);
     try {
+      // Phase 1 (bot roster): the turn runs as the active bot — its
+      // persona, skill subset and model. An existing conversation's
+      // bot wins over it on the server, so a reopened Coder thread
+      // never silently becomes a Dot turn.
       const r = await api.chatStart(
         text,
         temporary ? null : conversationId,
         skillId || null,
         temporary,
+        activeBotId,
       );
       // A temporary chat has no stored conversation — its throwaway
       // id is never kept.
@@ -1465,6 +1575,8 @@ export default function App() {
         })),
       );
       setConversationId(d.id);
+      // Phase 1: same as loadConversation — the thread's bot wins.
+      setActiveBotId(d.bot_id || "main");
       // Lane A (3.2): reopening a chat with a stored summary shows
       // the "picking up where you left off" note once — same as
       // loadConversation below.
@@ -1881,6 +1993,20 @@ export default function App() {
         inboxNew={inboxNew}
         ownerName={ownerName}
         collapsed={sidebarCollapsed}
+        roster={
+          <BotRoster
+            bots={bots}
+            activeBotId={activeBotId}
+            collapsed={sidebarCollapsed}
+            models={installedModels}
+            defaultModel={health?.model ?? "qwen3:8b"}
+            skills={skills}
+            onSelect={(id) => void switchBot(id)}
+            onCreate={createBot}
+            onUpdate={updateBot}
+            onRemove={removeBot}
+          />
+        }
       />
       {sideOpen && (
         <div
@@ -2099,6 +2225,7 @@ export default function App() {
             {histOpen && (
               <ChatHistoryPanel
                 openConversationId={conversationId}
+                botId={activeBotId}
                 onOpenConversation={openConversation}
                 onNewChat={newChat}
                 onClose={() => setHistOpen(false)}

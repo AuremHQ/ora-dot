@@ -90,6 +90,8 @@ export interface ConversationDetail {
   id: string;
   title: string;
   project_id: number | null;
+  // Phase 1 (bot roster): which bot this thread belongs to.
+  bot_id: string;
   temporary: boolean;
   // Lane C (rebase): pin / archive / trash flags + branch parent,
   // so the history panel can show state without a second fetch.
@@ -268,6 +270,8 @@ export interface ConversationRow {
   id: string;
   title: string;
   project_id: number | null;
+  // Phase 1 (bot roster): which bot this thread belongs to.
+  bot_id: string;
   temporary: boolean;
   created_at: string;
   updated_at: string;
@@ -301,6 +305,20 @@ export interface Skill {
   name: string;
   description: string;
   tools: string[];
+}
+
+// Phase 1 (bot roster): one named bot — persona + skill subset +
+// model + its own thread. `model` is "" when it means the default
+// model; `skills` is [] when it means all skills.
+export interface Bot {
+  id: string;
+  name: string;
+  job: string;
+  instructions: string;
+  model: string;
+  skills: string[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AuditEvent {
@@ -1324,14 +1342,17 @@ export const api = {
   gpu: () => req<GpuStatus>("/api/gpu-status"),
   // Chat runs (P1): start a run, poll its real stage, stop it.
   // POST /api/chat returns at once with the run — the reply arrives
-  // through chatRun() once the run is done.
-  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false) =>
+  // through chatRun() once the run is done. botId is the roster bot
+  // the turn runs as (Phase 1); an existing conversation's bot wins
+  // over it, and an unknown id is a 400.
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null) =>
     req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
         conversation_id,
         skill: skill || undefined,
+        bot_id: botId || undefined,
         temporary,
       }),
     }),
@@ -1392,6 +1413,45 @@ export const api = {
   },
   // House rule 3 (older chats never vanish): list every stored
   // conversation and reopen one — the chat window restores the last
+  // Bots (Phase 1 roster): list, create, edit, delete. Deleting
+  // needs two confirmations — the server moves the bot's chats to
+  // the main bot instead of deleting them.
+  bots: {
+    list: () => req<{ bots: Bot[] }>("/api/bots"),
+    create: (bot: {
+      name: string;
+      job?: string;
+      instructions?: string;
+      model?: string;
+      skills?: string[];
+    }) =>
+      req<{ ok: boolean; bot?: Bot; error?: string }>("/api/bots", {
+        method: "POST",
+        body: JSON.stringify(bot),
+      }),
+    update: (
+      id: string,
+      patch: {
+        name?: string;
+        job?: string;
+        instructions?: string;
+        model?: string;
+        skills?: string[];
+      },
+    ) =>
+      req<{ ok: boolean; bot?: Bot; error?: string }>(
+        `/api/bots/${encodeURIComponent(id)}`,
+        { method: "PATCH", body: JSON.stringify(patch) },
+      ),
+    remove: (id: string, confirm: boolean, confirmAgain: boolean) =>
+      req<{ ok: boolean; bot?: Bot; error?: string }>(
+        `/api/bots/${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ confirm, confirm_again: confirmAgain }),
+        },
+      ),
+  },
   // one on load instead of starting blank.
   // Conversations (Dot v2 chat table-stakes): list, reopen, move to
   // a project, edit one of your messages + re-run, regenerate.
@@ -1399,11 +1459,13 @@ export const api = {
     // List: project_id filters to one project (Projects bar);
     // state filters by Lane C history state (active default —
     // not archived, not trashed — pinned, archived, trash, all).
-    // Either, both, or neither may be given.
-    list: (project_id?: number | null, state?: string) => {
+    // bot_id filters to one bot's threads (Phase 1 roster).
+    // Any, all, or none of the filters may be given.
+    list: (project_id?: number | null, state?: string, bot_id?: string | null) => {
       const params = new URLSearchParams();
       if (project_id) params.set("project_id", String(project_id));
       if (state) params.set("state", state);
+      if (bot_id) params.set("bot_id", bot_id);
       const query = params.toString();
       return req<{ conversations: ConversationRow[] }>(
         query ? `/api/conversations?${query}` : "/api/conversations",

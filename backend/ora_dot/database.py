@@ -65,6 +65,11 @@
 - watched_folders (v20): folders watched as a knowledge base — one
   row per folder; the documents registered from them live in the
   documents table (managed=0).
+- bots / conversations.bot_id (v21): the bot roster (Phase 1,
+  multi-bot) — one row per bot (name, job, instructions, model,
+  skill subset); conversations.bot_id says which bot a thread
+  belongs to ('main' = the one assistant Dot has always been).
+  Deleting a bot moves its chats to main; chats are never deleted.
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
 
@@ -72,7 +77,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -861,6 +866,55 @@ CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
 """)
 
 
+    @staticmethod
+    def _migrate_v21(conn: sqlite3.Connection) -> None:
+        """Idempotent v21 migration: bot roster (Phase 1, multi-bot).
+
+        - bots table: one row per bot — name, job, instructions,
+          model (empty = the default model), skills_json (JSON list;
+          empty = all skills). Seeded with the starter roster (Dot
+          + Coder + Researcher + Support) via bots.seed_bots, which
+          uses INSERT OR IGNORE, so running it twice is safe.
+        - conversations.bot_id: which bot a thread belongs to.
+          ALTER TABLE ... ADD COLUMN only when missing, so a v20
+          database gets it on open; existing rows backfill to
+          'main' (the one assistant Dot has always been).
+        CREATE TABLE / CREATE INDEX IF NOT EXISTS, so running it
+        twice (or on a fresh database) is safe. The bots import is
+        deferred: bots.py imports this module, so a top-level
+        import would be a cycle.
+        """
+        from . import bots as _bots
+
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS bots (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    job TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    skills_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bots_created ON bots(created_at, id);
+""")
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(conversations)")}
+        if "bot_id" not in existing:
+            conn.execute(
+                "ALTER TABLE conversations ADD COLUMN bot_id "
+                "TEXT NOT NULL DEFAULT 'main'")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_bot "
+            "ON conversations(bot_id, updated_at DESC)")
+        conn.execute(
+            "UPDATE conversations SET bot_id = 'main' "
+            "WHERE bot_id IS NULL OR bot_id = ''")
+        _bots.seed_bots(conn)
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -883,6 +937,7 @@ CREATE INDEX IF NOT EXISTS idx_watched_folders_enabled
 #   v18 is lane H (notifications + model_downloads).
 #   v19 is lane J (scheduled_tasks.task_type + scheduled_drafts).
 #   v20 is lane K (watched_folders).
+#   v21 is Phase 1 (bot roster: bots table + conversations.bot_id).
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 #   v20 (lane K): watched_folders.
@@ -900,6 +955,7 @@ MIGRATIONS = [
     (18, Database._migrate_v18),
     (19, Database._migrate_v19),
     (20, Database._migrate_v20),
+    (21, Database._migrate_v21),
 ]
 
 

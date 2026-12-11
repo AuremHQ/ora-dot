@@ -14,6 +14,9 @@
 //   and shows exactly what will be imported (title + message count
 //   per chat, ticked on by default), and only Confirm imports the
 //   ticked chats. Nothing is written before Confirm.
+// - Phase 1 (bot roster): botId shows only that bot's threads —
+//   the history panel follows the roster. Search is not bot-filtered
+//   (the search endpoint has no bot filter); the list below is.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -53,11 +56,13 @@ function Snippet({ text }: { text: string }) {
 
 export default function ChatHistoryPanel({
   openConversationId,
+  botId,
   onOpenConversation,
   onNewChat,
   onClose,
 }: {
   openConversationId: string | null;
+  botId?: string | null;
   onOpenConversation: (id: string) => void;
   onNewChat: () => void;
   onClose: () => void;
@@ -82,7 +87,7 @@ export default function ChatHistoryPanel({
   const loadList = useCallback(() => {
     setLoading(true);
     api.conversations
-      .list(null, state)
+      .list(null, state, botId ?? undefined)
       .then((r) => {
         setList(r.conversations);
         setLoading(false);
@@ -91,7 +96,7 @@ export default function ChatHistoryPanel({
         setNotice(String(e));
         setLoading(false);
       });
-  }, [state]);
+  }, [state, botId]);
 
   useEffect(() => {
     loadList();
