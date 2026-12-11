@@ -54,6 +54,7 @@ from .. import (
     skills,
     tokenizer,
     tools,
+    triggers,
     vault,
     voice_settings,
     windows_scheduler,
@@ -1957,6 +1958,11 @@ class TaskCreate(BaseModel):
     instruction: str
     schedule_kind: str
     schedule_value: str
+    # Phase 2 (triggers): what fires this task. Defaults keep the
+    # old shape — a plain time task for the main bot.
+    trigger_kind: str = "schedule"
+    bot_id: str = "main"
+    event_match: dict | None = None
 
 
 class TaskUpdate(BaseModel):
@@ -1965,6 +1971,9 @@ class TaskUpdate(BaseModel):
     schedule_kind: str | None = None
     schedule_value: str | None = None
     enabled: bool | None = None
+    # Phase 2: a trigger's match and bot can change too.
+    event_match: dict | None = None
+    bot_id: str | None = None
 
 
 @tasks_router.get("/api/tasks")
@@ -1974,10 +1983,15 @@ def list_tasks_endpoint(request: Request):
 
 @tasks_router.post("/api/tasks")
 def create_task_endpoint(body: TaskCreate, request: Request):
-    return scheduler.create_task(
+    # Phase 2: creating a trigger IS the one-time approval (same as
+    # a scheduled task). A webhook trigger's secret comes back here
+    # ONCE (webhook_secret) — the list endpoint never shows it.
+    return triggers.create_trigger(
         _db(request), name=body.name, instruction=body.instruction,
+        trigger_kind=body.trigger_kind,
         schedule_kind=body.schedule_kind,
-        schedule_value=body.schedule_value)
+        schedule_value=body.schedule_value, bot_id=body.bot_id,
+        event_match=body.event_match)
 
 
 @tasks_router.get("/api/tasks/{task_id}")
@@ -1994,7 +2008,8 @@ def update_task_endpoint(task_id: int, body: TaskUpdate, request: Request):
     return scheduler.update_task(
         _db(request), task_id, name=body.name, instruction=body.instruction,
         schedule_kind=body.schedule_kind,
-        schedule_value=body.schedule_value, enabled=body.enabled)
+        schedule_value=body.schedule_value, enabled=body.enabled,
+        event_match=body.event_match, bot_id=body.bot_id)
 
 
 @tasks_router.delete("/api/tasks/{task_id}")
@@ -2025,11 +2040,15 @@ class TaskFromText(BaseModel):
 
 @tasks_router.post("/api/tasks/from-text")
 def create_task_from_text_endpoint(body: TaskFromText, request: Request):
-    """Natural-language reminder (v2 item 7.5): "remind me tomorrow
-    at 9" becomes a real scheduled task. When the words name no time,
-    the answer says so plainly, with examples — it never invents a
-    schedule."""
-    parsed = reminders.parse_reminder(body.text)
+    """One sentence becomes a real trigger (Phase 2): a time
+    sentence ("remind me tomorrow at 9", "every weekday at 9,
+    summarise my inbox") or an event sentence ("when an email from
+    Acme arrives, draft a reply", "when a webhook to acme-order
+    arrives, summarise it"). When the words name neither a time
+    nor an event, the answer says so plainly, with examples — it
+    never invents a trigger. A webhook trigger's secret comes back
+    here ONCE (webhook_secret)."""
+    parsed = triggers.parse_trigger_text(body.text)
     if parsed is None:
         # A validation failure, not a server error: like
         # create_task's own {"ok": False, "error"} shape, this is a
@@ -2038,12 +2057,14 @@ def create_task_from_text_endpoint(body: TaskFromText, request: Request):
         return {"ok": False,
                 "error": "I could not find a time in that — try one of "
                          "these: " + "; ".join(reminders.REMINDER_EXAMPLES)}
-    return scheduler.create_task(
+    return triggers.create_trigger(
         _db(request), name=parsed["name"],
         instruction=parsed["instruction"],
+        trigger_kind=parsed["trigger_kind"],
         schedule_kind=parsed["schedule_kind"],
         schedule_value=parsed["schedule_value"],
-        task_type=parsed["task_type"])
+        bot_id=parsed["bot_id"],
+        event_match=parsed["event_match"])
 
 
 class DigestCreate(BaseModel):
@@ -2058,6 +2079,38 @@ def create_digest_endpoint(body: DigestCreate, request: Request):
     call returns the existing briefing instead of a duplicate."""
     return scheduler.create_digest_task(
         _db(request), time=body.time, days=body.days)
+
+
+@tasks_router.post("/api/tasks/{task_id}/undo")
+def undo_task_endpoint(task_id: int, request: Request):
+    """Undo a trigger's last firing: dismiss its latest pending
+    draft (the output waits no longer; anything the run held dies
+    with it). It does not unsend anything — nothing was ever sent."""
+    return triggers.undo_last_run(_db(request), task_id)
+
+
+# --- Phase 2: trigger run history -------------------------------------------
+# The event log: what fired, when, and how the run ended. The
+# drafts list (scheduler_router) is the run OUTPUT; this is the
+# run history the Triggers page shows per trigger.
+
+triggers_router = APIRouter()
+
+
+@triggers_router.get("/api/triggers/events")
+def list_trigger_events_endpoint(request: Request,
+                                trigger_id: int | None = None):
+    return {"events": triggers.list_events(
+        _db(request), trigger_id=trigger_id)}
+
+
+@triggers_router.get("/api/triggers/{trigger_id}/events")
+def list_one_trigger_events_endpoint(trigger_id: int, request: Request):
+    if scheduler.get_task(_db(request), trigger_id) is None:
+        return JSONResponse(
+            {"error": f"task {trigger_id} not found"}, status_code=404)
+    return {"events": triggers.list_events(
+        _db(request), trigger_id=trigger_id)}
 
 
 # --- Dot v2 scheduler extras: drafts + Windows wake (7.3 / 7.10) ---------
@@ -3831,6 +3884,64 @@ def delete_webhook_endpoint(webhook_id: int, body: WebhookDelete | None = None,
                         action="webhook_delete", target=str(webhook_id),
                         detail="", status="ok")
     return result
+
+
+# --- Phase 2: inbound webhook receiver (triggers) ---------------------------
+# MausBot's 127.0.0.1:8800 pattern, on Dot's own server (same port,
+# no new process): only /api/hooks/health + /api/hooks/<path> are
+# exposed, and neither takes the desktop token — each hook has its
+# own secret, shown once at creation. The routes enforce loopback
+# themselves (the middleware also allows the tunnel hostname, so a
+# hook must never trust the middleware's host check alone). A
+# webhook POST runs the trigger synchronously and returns the run
+# result; the event is recorded before the run, so a slow model
+# turn or a caller timeout never loses the firing.
+
+def _hook_is_loopback(request: Request) -> bool:
+    host, _ = access._split_host(request.headers.get("host", ""))
+    return host in access.LOOPBACK_HOSTS or host == access.TEST_HOST
+
+
+@local_router.get("/api/hooks/health")
+def hook_health_endpoint(request: Request):
+    if not _hook_is_loopback(request):
+        return JSONResponse(
+            {"ok": False, "error": "webhooks are loopback only"},
+            status_code=403)
+    return {"ok": True, "service": "ora-dot-hooks"}
+
+
+@local_router.post("/api/hooks/{path}")
+async def hook_fire_endpoint(path: str, request: Request):
+    if not _hook_is_loopback(request):
+        return JSONResponse(
+            {"ok": False, "error": "webhooks are loopback only"},
+            status_code=403)
+    db = _db(request)
+    trigger = triggers.get_trigger_by_webhook_path(db, path)
+    presented = (request.headers.get("X-Dot-Hook-Secret")
+                 or request.query_params.get("secret"))
+    # Unknown path and wrong secret answer the SAME 401, so a
+    # prober cannot tell a missing hook from a wrong secret.
+    if trigger is None or not triggers.verify_webhook_secret(
+            db, trigger["id"], presented):
+        return JSONResponse(
+            {"ok": False, "error": "unknown webhook or wrong secret"},
+            status_code=401)
+    try:
+        payload = await request.json()
+    except (ValueError, TypeError):
+        payload = {"raw": (await request.body()).decode(
+            "utf-8", errors="replace")[:2000]}
+    result = await triggers.fire_webhook_trigger(
+        db, _settings(request), _adapter(request), trigger,
+        request.app.state.skills, payload)
+    audit.log_event(db, actor="trigger", kind="trigger",
+                    action="webhook_fire", target=trigger["name"],
+                    detail=f"path=/{path}, status="
+                           f"{result.get('status', 'ok')}",
+                    status=result.get("status", "ok"))
+    return {"ok": True, "trigger_id": trigger["id"], "run": result}
 
 
 @permissions_router.delete("/api/permissions/sites/{site}/{tool}")

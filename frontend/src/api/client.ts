@@ -1067,6 +1067,13 @@ export interface StandingGrant {
 // approval; it then runs silently, zero prompts at run time).
 // v2 scheduler extras: weekly / cron / once kinds, and task_type
 // 'digest' for the morning briefing.
+// Phase 2 (triggers): a task is a trigger with an event source —
+// trigger_kind 'schedule' (fires on time), 'gmail' (fires when a
+// matching email arrives), 'webhook' (fires when its loopback hook
+// is called). event_match is the Gmail from/subject match or the
+// webhook path slug. has_webhook_secret is a bool only — the secret
+// itself is never returned after creation. next_run_at is the next
+// time fire (null for event triggers).
 export interface ScheduledTask {
   id: number;
   name: string;
@@ -1080,6 +1087,24 @@ export interface ScheduledTask {
   last_run_at: string | null;
   last_status: string | null;
   last_detail: string;
+  trigger_kind: "schedule" | "gmail" | "webhook";
+  bot_id: string;
+  event_match: Record<string, string>;
+  has_webhook_secret: boolean;
+  next_run_at: string | null;
+}
+
+// Phase 2 — one row of the trigger event log: what fired, when,
+// and how the run ended. The drafts list is the run OUTPUT; this
+// is the run history.
+export interface TriggerEvent {
+  id: number;
+  trigger_id: number;
+  source: "gmail" | "webhook";
+  external_id: string;
+  detail: string;
+  seen_at: string;
+  run_status: string;
 }
 
 // v2 item 7.10 — a scheduled run's output waits here as a reviewable
@@ -1897,6 +1922,9 @@ export const api = {
   // Dot v2 scheduled tasks (rule 5): creating a task IS the one-time
   // approval — the full definition is shown first, then it runs
   // silently on its schedule with zero prompts.
+  // Phase 2 (triggers): create/update accept the trigger fields;
+  // fromText answers one sentence (time or event); undo dismisses
+  // the trigger's latest pending draft.
   tasks: {
     list: () => req<{ tasks: ScheduledTask[] }>("/api/tasks"),
     create: (
@@ -1904,10 +1932,20 @@ export const api = {
       instruction: string,
       schedule_kind: string,
       schedule_value: string,
+      trigger?: {
+        trigger_kind?: string;
+        bot_id?: string;
+        event_match?: Record<string, string>;
+      },
     ) =>
-      req<{ ok: boolean; task?: ScheduledTask; error?: string }>("/api/tasks", {
+      req<{
+        ok: boolean;
+        task?: ScheduledTask;
+        webhook_secret?: string;
+        error?: string;
+      }>("/api/tasks", {
         method: "POST",
-        body: JSON.stringify({ name, instruction, schedule_kind, schedule_value }),
+        body: JSON.stringify({ name, instruction, schedule_kind, schedule_value, ...(trigger ?? {}) }),
       }),
     update: (
       id: number,
@@ -1917,6 +1955,8 @@ export const api = {
         schedule_kind?: string;
         schedule_value?: string;
         enabled?: boolean;
+        event_match?: Record<string, string>;
+        bot_id?: string;
       },
     ) =>
       req<{ ok: boolean; task?: ScheduledTask; error?: string }>(
@@ -1935,8 +1975,16 @@ export const api = {
     // v2 item 7.5 — plain words become a real task ("remind me
     // tomorrow at 9"). When the words name no time the server
     // answers ok:false with examples, in plain words.
+    // Phase 2: the same sentence can name an event ("when an email
+    // from Acme arrives, draft a reply") — a webhook trigger's
+    // secret comes back here ONCE (webhook_secret).
     fromText: (text: string) =>
-      req<{ ok: boolean; task?: ScheduledTask; error?: string }>(
+      req<{
+        ok: boolean;
+        task?: ScheduledTask;
+        webhook_secret?: string;
+        error?: string;
+      }>(
         "/api/tasks/from-text",
         { method: "POST", body: JSON.stringify({ text }) },
       ),
@@ -1945,6 +1993,21 @@ export const api = {
       req<{ ok: boolean; task?: ScheduledTask; created?: boolean; error?: string }>(
         "/api/tasks/digest",
         { method: "POST", body: JSON.stringify({ time, days }) },
+      ),
+    // Phase 2 — Undo: dismiss the trigger's latest pending draft.
+    undo: (id: number) =>
+      req<{ ok: boolean; draft?: ScheduledDraft; error?: string }>(
+        `/api/tasks/${id}/undo`,
+        { method: "POST" },
+      ),
+  },
+  // Phase 2 — the trigger event log (run history).
+  triggers: {
+    events: (triggerId?: number) =>
+      req<{ events: TriggerEvent[] }>(
+        triggerId
+          ? `/api/triggers/${triggerId}/events`
+          : "/api/triggers/events",
       ),
   },
   // v2 item 7.10 — scheduled output waits as a reviewable draft.

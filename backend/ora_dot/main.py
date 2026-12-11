@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browser, pairing, scheduler, tokenizer
+from . import browser, pairing, scheduler, tokenizer, triggers
 from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router,
@@ -54,6 +54,7 @@ from .api import (
     skills_router,
     tasks_router,
     tools_router,
+    triggers_router,
     vault_router,
     voice_router,
 )
@@ -97,9 +98,16 @@ def create_app() -> FastAPI:
         # second lifespan entry shares the one running loop instead
         # of starting a duplicate.
         task = None
+        poll_task = None
         if settings.scheduler_enabled:
             task = scheduler.start_scheduler_loop(
                 app, poll_seconds=settings.scheduler_poll_seconds)
+            # Phase 2 (triggers): the Gmail poll loop rides beside
+            # the scheduler loop — same enable flag, same P0
+            # single-loop guard. It no-ops when no gmail trigger
+            # is enabled or Gmail is not connected.
+            poll_task = triggers.start_gmail_poll_loop(
+                app, poll_seconds=settings.gmail_poll_seconds)
             # v2 item 7.3: on Windows, register the real Scheduled
             # Tasks so due tasks fire with the app closed or the PC
             # asleep. Best-effort only — a failure here must never
@@ -127,6 +135,8 @@ def create_app() -> FastAPI:
         finally:
             if task is not None:
                 scheduler.stop_scheduler_loop(task)
+            if poll_task is not None:
+                triggers.stop_gmail_poll_loop(poll_task)
             # Stop the isolated browser worker, if it was started.
             browser.close_worker()
 
@@ -161,6 +171,7 @@ def create_app() -> FastAPI:
     app.include_router(autopilot_router)
     app.include_router(approvals_router)
     app.include_router(tasks_router)
+    app.include_router(triggers_router)
     app.include_router(scheduler_router)
     app.include_router(extension_router)
     app.include_router(browser_agent_router)

@@ -18,6 +18,7 @@ import {
   type ScheduledTask,
   type Skill,
   type TraceEntry,
+  type TriggerEvent,
   type WindowsSchedulerStatus,
 } from "./api/client";
 import ApprovalCard, { displayApprovalWhat } from "./components/ApprovalCard";
@@ -262,6 +263,16 @@ export default function App() {
   // v2 scheduler extras (lane J): reviewable drafts from scheduled
   // runs (7.10) + Windows wake status (7.3), polled with the tasks.
   const [drafts, setDrafts] = useState<ScheduledDraft[]>([]);
+  // Phase 2 (triggers): the run-history event log, polled with the
+  // tasks, and a webhook secret shown ONCE after creation.
+  const [triggerEvents, setTriggerEvents] = useState<TriggerEvent[]>(
+    [],
+  );
+  const [lastWebhookSecret, setLastWebhookSecret] = useState<{
+    taskName: string;
+    path: string;
+    secret: string;
+  } | null>(null);
   const [windowsStatus, setWindowsStatus] =
     useState<WindowsSchedulerStatus | null>(null);
   const [tasksError, setTasksError] = useState("");
@@ -499,6 +510,15 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Phase 2 (triggers): the run-history event log, polled with the
+  // tasks so a firing shows up in the Triggers page.
+  const loadTriggerEvents = useCallback(() => {
+    api.triggers
+      .events()
+      .then((r) => setTriggerEvents(r.events))
+      .catch(() => {});
+  }, []);
+
   const loadWindowsStatus = useCallback(() => {
     api.windowsScheduler
       .status()
@@ -522,6 +542,7 @@ export default function App() {
     loadApprovals();
     loadTasks();
     loadDrafts();
+    loadTriggerEvents();
     loadWindowsStatus();
     loadInboxNew();
     loadHelloStatus();
@@ -531,12 +552,13 @@ export default function App() {
       loadApprovals();
       loadTasks();
       loadDrafts();
+      loadTriggerEvents();
       loadInboxNew();
       loadDesktop();
       loadHelloStatus();
     }, 3000);
     return () => clearInterval(t);
-  }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus, loadBots]);
+  }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadTriggerEvents, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus, loadBots]);
 
   // Deep links (tray companion, shell extension, dot://): consumed
   // once on load, then stripped from the URL so a reload does not
@@ -1078,6 +1100,10 @@ export default function App() {
     instruction: string,
     schedule_kind: string,
     schedule_value: string,
+    trigger?: {
+      trigger_kind?: string;
+      event_match?: Record<string, string>;
+    },
   ) {
     try {
       const res = await api.tasks.create(
@@ -1085,12 +1111,22 @@ export default function App() {
         instruction,
         schedule_kind,
         schedule_value,
+        trigger,
       );
       if (!res.ok || !res.task) {
         setError(res.error || "Could not add the task.");
         return;
       }
       setTasks((prev) => [...prev, res.task!]);
+      // Phase 2: a webhook trigger's secret is shown ONCE — keep
+      // it in state until the user says they copied it.
+      if (res.webhook_secret && res.task.trigger_kind === "webhook") {
+        setLastWebhookSecret({
+          taskName: res.task.name,
+          path: res.task.event_match.path ?? "",
+          secret: res.webhook_secret,
+        });
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -1151,6 +1187,15 @@ export default function App() {
         return;
       }
       setTasks((prev) => [...prev, res.task!]);
+      // Phase 2: a webhook trigger made from words also returns its
+      // secret once — show it the same way.
+      if (res.webhook_secret && res.task.trigger_kind === "webhook") {
+        setLastWebhookSecret({
+          taskName: res.task.name,
+          path: res.task.event_match.path ?? "",
+          secret: res.webhook_secret,
+        });
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -1182,6 +1227,23 @@ export default function App() {
         return;
       }
       setDrafts((prev) => prev.filter((d) => d.id !== id));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // Phase 2 (triggers): Undo — dismiss the trigger's latest
+  // pending draft. Nothing was ever sent, so there is nothing to
+  // unsend; the output just stops waiting.
+  async function handleTaskUndo(id: number) {
+    try {
+      const res = await api.tasks.undo(id);
+      if (!res.ok) {
+        setError(res.error || "Nothing to undo.");
+        return;
+      }
+      loadDrafts();
+      setSuccessNote("Undone — the last run's draft was dismissed.");
     } catch (e) {
       setError(String(e));
     }
@@ -3121,7 +3183,11 @@ export default function App() {
               onToggle={handleTaskToggle}
               onDelete={handleTaskDelete}
               onRunNow={handleTaskRunNow}
+              onUndo={handleTaskUndo}
               drafts={drafts}
+              events={triggerEvents}
+              webhookSecret={lastWebhookSecret}
+              onDismissWebhookSecret={() => setLastWebhookSecret(null)}
               onCreateFromText={handleTaskFromText}
               onCreateDigest={handleCreateDigest}
               onReviewDraft={handleReviewDraft}

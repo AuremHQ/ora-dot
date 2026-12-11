@@ -25,7 +25,9 @@ SRC = FRONTEND / "src"
 SECTIONS = [
     ("Chat", "LIVE"),
     ("Approvals", "LIVE"),
-    ("Scheduled Tasks", "LIVE"),
+    # Phase 2 (Dot Automations): the section was renamed
+    # "Scheduled Tasks" -> "Triggers" (id stays "tasks").
+    ("Triggers", "LIVE"),
     ("Documents & Links", "LIVE"),
     ("Drop Inbox", "LIVE"),
     ("Secrets", "LIVE"),
