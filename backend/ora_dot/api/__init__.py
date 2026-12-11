@@ -535,6 +535,33 @@ def list_conversations_endpoint(project_id: int | None = None,
         return JSONResponse({"error": str(e)}, status_code=400)
 
 
+class ConversationCreate(BaseModel):
+    title: str = ""
+    # Phase 3 (MCP server): which bot owns the new thread.
+    bot_id: str = "main"
+
+
+@chat_router.post("/api/conversations", status_code=201)
+def create_conversation_endpoint(body: ConversationCreate,
+                                 request: Request):
+    """Start an empty conversation (a new channel thread) for a bot.
+
+    Phase 3 (MCP server): the create_conversation tool needs this —
+    without it a channel could only be created by sending it work
+    first. A thread belongs to one bot; an unknown bot id is a 400,
+    never a silent main-bot thread.
+    """
+    db = _db(request)
+    bot_id = (body.bot_id or "main").strip() or "main"
+    if bots.get_bot(db, bot_id) is None:
+        return JSONResponse({"error": f"bot {bot_id} not found"},
+                            status_code=400)
+    cid = agent.ensure_conversation(db, None, body.title or "New chat",
+                                    bot_id=bot_id)
+    return {"id": cid, "title": body.title or "New chat",
+            "bot_id": bot_id}
+
+
 @chat_router.get("/api/conversations/search")
 def search_conversations_endpoint(q: str = "", limit: int = 50,
                                   include_trashed: bool = False,
