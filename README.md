@@ -84,8 +84,27 @@ Then open http://127.0.0.1:8898 — chat on the left, audit log on the right.
 - `POST /api/tools/run` — `{tool, args}` → run one tool directly (audited)
 - `GET /api/audit?limit=` — audit log, newest first
 - `GET /api/conversations/{id}` — one conversation with messages
+- `POST /api/conversations` — `{title?, bot_id?}` → start an empty conversation (a channel thread) for a bot
 - `GET /api/browser/status` — is the browser worker running, what page is open
 - `POST /api/browser/close` — stop the browser worker
+
+## MCP server (Dot as a tool)
+
+Dot can also be used from other AI apps — Claude Desktop, Cursor,
+any MCP client — through its bounded stdio MCP server
+(`backend/ora_dot/mcp_server.py`, run from `backend/` as
+`python -m ora_dot.mcp_server`; Dot itself must be running).
+It exposes 11 tools only: `list_bots`, `list_conversations`,
+`read_transcript`, `search_transcripts`, `create_bot`,
+`create_conversation`, `create_task` (schedule tasks only),
+`send_work`, `wait_for_run`, `switch_model`, `interrupt_run`.
+It NEVER exposes approval grants, deletion, credentials, or
+computer lifecycle. Work handed to Dot this way lands in Dot's
+chat thread, like a message typed in Dot. Client config is one
+block (command `python`, args `-m ora_dot.mcp_server`, working
+directory `backend/`); the server reads Dot's desktop token from
+its data dir (`ORA_DOT_DATA_DIR` when that is not the default)
+and talks to Dot on loopback only.
 
 Tools the model can call: `shell`, `read_file`, `write_file`, `list_dir`,
 `remember`, `search_documents`, `save_document`, `search_notes`,
