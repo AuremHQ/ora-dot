@@ -1220,10 +1220,13 @@ def test_message_actions_are_icon_buttons():
     """Message actions (Teji, 2026-11-29): Copy / Edit / Regenerate /
     Branch under user input and assistant output are small icon-only
     toggles now — same actions, same handlers, words in title +
-    aria-label. No text label remains on any of the six buttons."""
+    aria-label. No text label remains on any of the buttons. Phase 6
+    adds a seventh: Read aloud (the active bot's own Piper voice),
+    same icon-only style."""
     app = read_src("App.tsx")
-    assert app.count("msg-action-btn") == 6
-    assert app.count("<svg viewBox=") == 6
+    assert app.count("msg-action-btn") == 7
+    assert app.count("<svg viewBox=") == 7
+    assert 'aria-label="Read aloud"' in app
     # No text-label children on the icon buttons.
     assert ">Copy<" not in app
     assert ">Edit<" not in app

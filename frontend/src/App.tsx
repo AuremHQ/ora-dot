@@ -140,6 +140,10 @@ export default function App() {
   // server on mount and after every roster change. A bot switch
   // loads the bot's newest thread, or a blank chat when it has none.
   const [bots, setBots] = useState<Bot[]>([]);
+  // Phase 6: downloaded local Piper voices (per-bot voice picker)
+  // and which message is being read aloud in the active bot's voice.
+  const [piperVoices, setPiperVoices] = useState<string[]>([]);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [activeBotId, setActiveBotId] = useState<string>(() => {
     try {
       return window.localStorage.getItem("ora-dot-bot-id") || "main";
@@ -359,6 +363,14 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Phase 6: the downloaded Piper voices the bot editor offers.
+  const loadVoices = useCallback(() => {
+    api.voice
+      .voices()
+      .then((r) => setPiperVoices(r.voices))
+      .catch(() => {});
+  }, []);
+
   async function switchBot(id: string) {
     if (id === activeBotId || running || sending) return;
     setActiveBotId(id);
@@ -425,6 +437,60 @@ export default function App() {
       return { ok: true };
     } catch (e) {
       return { ok: false, error: String(e) };
+    }
+  }
+
+  // Phase 6 team playbooks: export downloads one Markdown file;
+  // import previews first and applies only on the user's Apply
+  // click with the previewed plan hash (server-enforced).
+  async function exportPlaybook() {
+    try {
+      const r = await api.playbook.export();
+      return { ok: true, filename: r.filename, markdown: r.markdown };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  async function previewPlaybook(markdown: string) {
+    try {
+      return await api.playbook.preview(markdown);
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  async function applyPlaybook(markdown: string, planHash: string) {
+    try {
+      const r = await api.playbook.apply(markdown, planHash);
+      if (r.ok) await loadBots();
+      return r;
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  // Phase 6: read an assistant reply aloud in the ACTIVE bot's own
+  // local Piper voice, right from the chat message.
+  async function readAloud(key: string, text: string) {
+    setSpeakingKey(key);
+    try {
+      const r = await api.voice.speakLocal(text, undefined, activeBotId);
+      if (!r.ok) {
+        setError(
+          `Could not read aloud: ${r.error}. ${r.hint ?? ""}`.trim(),
+        );
+        return;
+      }
+      const audio = new Audio(r.url);
+      audio.onended = () => {
+        URL.revokeObjectURL(r.url);
+        setSpeakingKey((k) => (k === key ? null : k));
+      };
+      await audio.play();
+    } catch (e) {
+      setError(`Could not read aloud: ${String(e)}`);
+      setSpeakingKey((k) => (k === key ? null : k));
     }
   }
 
@@ -538,6 +604,7 @@ export default function App() {
       .catch(() => setSetupNeeded(false));
     api.skills().then((r) => setSkills(r.skills)).catch(() => {});
     loadBots();
+    loadVoices();
     loadAudit();
     loadApprovals();
     loadTasks();
@@ -2067,6 +2134,10 @@ export default function App() {
             onCreate={createBot}
             onUpdate={updateBot}
             onRemove={removeBot}
+            voices={piperVoices}
+            onPlaybookExport={exportPlaybook}
+            onPlaybookPreview={previewPlaybook}
+            onPlaybookApply={applyPlaybook}
           />
         }
       />
@@ -2686,6 +2757,29 @@ export default function App() {
                               rx="2"
                             />
                             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm msg-action-btn"
+                          aria-label="Read aloud"
+                          disabled={speakingKey === `speak-${i}`}
+                          title={
+                            bots.find((b) => b.id === activeBotId)?.voice
+                              ? `Read aloud in ${bots.find((b) => b.id === activeBotId)?.name}'s voice (${bots.find((b) => b.id === activeBotId)?.voice})`
+                              : "Read aloud in this bot's voice (local Piper)"
+                          }
+                          onClick={() =>
+                            void readAloud(
+                              `speak-${i}`,
+                              messageExportText(m),
+                            )
+                          }
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M11 5 6 9H3v6h3l5 4z" />
+                            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                            <path d="M18.5 5.5a9 9 0 0 1 0 13" />
                           </svg>
                         </button>
                         <button

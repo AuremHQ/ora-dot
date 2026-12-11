@@ -316,9 +316,41 @@ export interface Bot {
   job: string;
   instructions: string;
   model: string;
+  // Phase 6: the bot's own local Piper voice id; "" = the
+  // reply-language default voice.
+  voice: string;
   skills: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface PlaybookPlanEntry {
+  name: string;
+  action: string;
+  detail?: string;
+}
+
+export interface PlaybookPreview {
+  ok: boolean;
+  error?: string;
+  plan_hash?: string;
+  plan?: {
+    bots: PlaybookPlanEntry[];
+    skills: PlaybookPlanEntry[];
+    automations: PlaybookPlanEntry[];
+    warnings: string[];
+  };
+}
+
+export interface PlaybookApplied {
+  ok: boolean;
+  error?: string;
+  created?: { bots: string[]; automations: string[] };
+  skipped?: string[];
+  conflicts?: string[];
+  invalid?: string[];
+  warnings?: string[];
+  webhook_secrets?: { name: string; path: string; secret: string }[];
 }
 
 export interface AuditEvent {
@@ -1474,6 +1506,7 @@ export const api = {
       instructions?: string;
       model?: string;
       skills?: string[];
+      voice?: string;
     }) =>
       req<{ ok: boolean; bot?: Bot; error?: string }>("/api/bots", {
         method: "POST",
@@ -1487,6 +1520,7 @@ export const api = {
         instructions?: string;
         model?: string;
         skills?: string[];
+        voice?: string;
       },
     ) =>
       req<{ ok: boolean; bot?: Bot; error?: string }>(
@@ -1503,6 +1537,29 @@ export const api = {
       ),
   },
   // one on load instead of starting blank.
+  // Team playbooks (Phase 6): export the whole setup as one
+  // Markdown file; import is preview -> confirm + plan_hash ->
+  // apply. Nothing overwrites silently; automations land disabled.
+  playbook: {
+    export: () =>
+      req<{ ok: boolean; filename: string; markdown: string }>(
+        "/api/playbook/export",
+      ),
+    preview: (markdown: string) =>
+      req<PlaybookPreview>("/api/playbook/preview", {
+        method: "POST",
+        body: JSON.stringify({ markdown }),
+      }),
+    apply: (markdown: string, planHash: string) =>
+      req<PlaybookApplied>("/api/playbook/apply", {
+        method: "POST",
+        body: JSON.stringify({
+          markdown,
+          plan_hash: planHash,
+          confirm: true,
+        }),
+      }),
+  },
   // Conversations (Dot v2 chat table-stakes): list, reopen, move to
   // a project, edit one of your messages + re-run, regenerate.
   conversations: {
@@ -2245,18 +2302,29 @@ export const api = {
     liveStatus: () => req<VoiceLiveStatus>("/api/voice/live/status"),
 
     engines: () => req<VoiceEngines>("/api/voice/engines"),
+    // Phase 6: downloaded local Piper voices + language defaults,
+    // for the per-bot voice picker.
+    voices: () =>
+      req<{ voices: string[]; defaults: Record<string, string> }>(
+        "/api/voice/voices",
+      ),
     echo: () => req<VoiceEcho>("/api/voice/echo"),
     // Local TTS: returns a playable WAV blob URL on success, or the
     // plain error + hint (+ the text to read) on failure — the pane
     // shows the reply text + Retry instead of pretending it spoke.
     speakLocal: async (
       text: string,
-      replyLanguage: string,
+      replyLanguage?: string,
+      botId?: string,
     ): Promise<{ ok: true; url: string } | VoiceSpeakError> => {
       const r = await fetch("/api/voice/speak", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, reply_language: replyLanguage }),
+        body: JSON.stringify({
+          text,
+          reply_language: replyLanguage,
+          bot_id: botId,
+        }),
       });
       const type = r.headers.get("content-type") ?? "";
       if (type.startsWith("audio/")) {
