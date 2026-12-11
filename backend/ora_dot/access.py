@@ -94,6 +94,12 @@ DESKTOP_TOKEN_FILE = "desktop-token"
 # (claim + status) and the setup status the pairing page reads.
 _PUBLIC_PATHS = ("/api/pairing/claim", "/api/pairing/status",
                  "/api/setup/status", "/pair")
+# Phase 2 (triggers): the loopback webhook receiver lives under
+# this prefix. The desktop token is NOT the auth there — each hook
+# has its own secret, verified by the route. The route itself
+# enforces loopback (host check), so a public/tunnel hostname
+# never reaches a hook.
+_HOOK_PATH_PREFIX = "/api/hooks/"
 # Paths that are documentation, not data — still token-gated.
 _DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
 
@@ -355,18 +361,23 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             if token:
                 device = pairing.verify_device_token(db, token)
 
+        path = request.url.path
+        is_hook = path.startswith(_HOOK_PATH_PREFIX)
+
         # 3. Origin allowlist on state-changing requests from callers
         # WITHOUT a valid token (see the module docstring: a valid
         # token already proves the caller, so the check does not
-        # apply to it).
+        # apply to it). Hook calls are exempt: they carry their own
+        # per-trigger secret, verified by the route, and the route
+        # enforces loopback — a browser page cannot present the
+        # secret, and a loopback program needs no Origin.
         if (request.method in _STATE_CHANGING and not desktop_ok
-                and device is None
+                and device is None and not is_hook
                 and not _origin_allowed(request, settings)):
             _log_denied(request, "origin not allowed")
             return JSONResponse({"error": "origin not allowed"}, status_code=403)
 
-        path = request.url.path
-        is_public = path in _PUBLIC_PATHS
+        is_public = (path in _PUBLIC_PATHS or is_hook)
 
         if is_public:
             response = await call_next(request)

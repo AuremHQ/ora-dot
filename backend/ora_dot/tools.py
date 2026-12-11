@@ -528,6 +528,28 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "create_trigger",
+            "description": "Create a trigger Dot fires on its own later — on a time, when a matching email arrives, or when its webhook is called. Creating it IS the one-time approval, like schedule_task. A trigger run never publishes or sends; its output waits as a draft and one line lands in the bot's chat.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "A short name for the trigger."},
+                    "instruction": {"type": "string", "description": "What Dot should do when it fires, in the user's own words."},
+                    "trigger_kind": {"type": "string", "description": "'schedule' (fires on time), 'gmail' (fires when a matching email arrives) or 'webhook' (fires when its loopback hook is called)."},
+                    "schedule_kind": {"type": "string", "description": "For a schedule trigger: 'daily', 'weekly', 'cron', 'interval' or 'once'. For gmail/webhook triggers: 'interval' with '15' (the Gmail poll cadence) — the row never fires from the time loop."},
+                    "schedule_value": {"type": "string", "description": "Same values as schedule_task."},
+                    "from_contains": {"type": "string", "description": "Gmail trigger: the sender (or part of it) to match, e.g. 'acme@example.com'."},
+                    "subject_contains": {"type": "string", "description": "Gmail trigger, optional: part of the subject to match."},
+                    "webhook_path": {"type": "string", "description": "Webhook trigger: one slug for the hook URL, e.g. 'acme-order' — the hook is POST /api/hooks/acme-order."},
+                    "bot_id": {"type": "string", "description": "Which bot runs it (default 'main'). The firing lands in that bot's chat."},
+                },
+                "required": ["name", "instruction", "trigger_kind", "schedule_kind", "schedule_value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "gmail_search",
             "description": "Search the user's Gmail (read-only). Needs Gmail connected in the Connectors pane first — if it is not, the tool says so plainly instead of inventing mail.",
             "parameters": {
@@ -1209,6 +1231,46 @@ def _schedule_task(db: Database, settings: Settings, args: dict) -> dict:
     )
 
 
+# --- Phase 2: create_trigger ----------------------------------------------
+# A trigger is a scheduled task with an event source. Creating one
+# in chat IS the one-time approval, exactly like schedule_task —
+# the user asked for it in their own words, and the trigger row
+# shows the full definition for them to switch off at any time.
+
+def _create_trigger(db: Database, settings: Settings, args: dict) -> dict:
+    from . import triggers
+
+    event_match: dict = {}
+    if str(args.get("from_contains") or "").strip():
+        event_match["from_contains"] = str(args["from_contains"]).strip()
+    if str(args.get("subject_contains") or "").strip():
+        event_match["subject_contains"] = str(
+            args["subject_contains"]).strip()
+    if str(args.get("webhook_path") or "").strip():
+        event_match["path"] = str(args["webhook_path"]).strip()
+    result = triggers.create_trigger(
+        db,
+        name=str(args.get("name", "")),
+        instruction=str(args.get("instruction", "")),
+        trigger_kind=str(args.get("trigger_kind", "schedule")),
+        schedule_kind=str(args.get("schedule_kind", "")),
+        schedule_value=str(args.get("schedule_value", "")),
+        bot_id=str(args.get("bot_id") or "main"),
+        event_match=event_match,
+    )
+    if result.get("ok") and result.get("webhook_secret"):
+        # The secret is shown once, in this tool result — the chat
+        # reply shows it so the user can copy it now. It is never
+        # stored, and the task row carries only its hash.
+        result = dict(result)
+        result["note"] = (
+            "Copy the webhook secret now — it is shown once and "
+            "never again. The hook is POST "
+            f"/api/hooks/{event_match.get('path', '')} with header "
+            "X-Dot-Hook-Secret, loopback only.")
+    return result
+
+
 # --- Phase 2: Media Studio tools -------------------------------------
 # Thin wrappers over media.py — the engine does the work, the tool
 # layer only passes the user's exact request through. (Ported from
@@ -1349,6 +1411,7 @@ _HANDLERS = {
     "gui_type": _gui_type,
     "gui_key": _gui_key,
     "schedule_task": _schedule_task,
+    "create_trigger": _create_trigger,
     "media_banner": _media_banner,
     "media_image_resize": _media_image_resize,
     "media_video_trim": _media_video_trim,
