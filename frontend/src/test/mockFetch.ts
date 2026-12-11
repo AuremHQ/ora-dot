@@ -52,6 +52,7 @@ const HEALTHY: Record<string, unknown> = {
   "/api/approvals": { approvals: [] },
   "/api/tasks": { tasks: [] },
   "/api/drafts": { drafts: [] },
+  "/api/triggers/events": { events: [] },
   "/api/scheduler/windows-status": {
     ok: true,
     supported: false,

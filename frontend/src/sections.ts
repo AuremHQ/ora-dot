@@ -68,7 +68,7 @@ export const SECTIONS: Section[] = [
   { id: "approvals", label: "Approvals", status: "live", group: "WORK" },
   {
     id: "tasks",
-    label: "Scheduled Tasks",
+    label: "Triggers",
     status: "live",
     group: "WORK",
   },

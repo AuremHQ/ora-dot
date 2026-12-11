@@ -127,6 +127,10 @@ def local_status(settings: Settings, db: Database) -> dict:
             "chat": "POST /api/local/chat",
             "tools": "POST /api/tools/run",
             "webhooks": "GET/POST /api/local/webhooks",
+            # Phase 2 (triggers): inbound loopback hooks — health
+            # plus one path per webhook trigger, secret-authenticated.
+            "hooks_health": "GET /api/hooks/health",
+            "hooks_fire": "POST /api/hooks/{path}",
         },
         "connectors": [
             {"name": c["name"], "status": c["status"]}

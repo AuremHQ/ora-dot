@@ -72,6 +72,12 @@ WEEKDAY_NAMES.update({name.lower(): i for i, name in enumerate(WEEKDAY_SHORT)})
 SCHEDULE_KINDS = ("daily", "weekly", "cron", "interval", "once")
 TASK_TYPES = ("task", "digest")
 
+# Phase 2 (triggers): a trigger is a scheduled task with an event
+# source. 'schedule' fires on time; 'gmail' fires when a matching
+# email arrives (Gmail polled every 15 min); 'webhook' fires when
+# its loopback hook is called. triggers.py re-exports this tuple.
+TRIGGER_KINDS = ("schedule", "gmail", "webhook")
+
 # The morning briefing (v2 item 7.4) is a digest task: its run is a
 # short summary that waits as a draft for the user to read. The
 # instruction is a prompt over the tools Dot already has — it checks
@@ -211,6 +217,12 @@ def _cron_matches(expr: str, dt: datetime) -> bool:
     parsed = _cron_parse(expr)
     if parsed is None:
         return False
+    return _cron_matches_parsed(parsed, dt)
+
+
+def _cron_matches_parsed(parsed: tuple, dt: datetime) -> bool:
+    """The same match, with the expression already parsed — so a
+    scan over many minutes (next_due) parses once, not per minute."""
     minute, hour, dom, month, dow = parsed
     if minute is not None and dt.minute not in minute:
         return False
@@ -272,6 +284,13 @@ def _col(row, name: str, default=None):
 
 
 def _public(row) -> dict:
+    try:
+        event_match = json.loads(
+            _col(row, "event_match_json", "{}") or "{}")
+    except (TypeError, ValueError):
+        event_match = {}
+    if not isinstance(event_match, dict):
+        event_match = {}
     return {
         "id": row["id"],
         "name": row["name"],
@@ -285,12 +304,45 @@ def _public(row) -> dict:
         "last_run_at": row["last_run_at"],
         "last_status": row["last_status"],
         "last_detail": row["last_detail"],
+        # Phase 2 (triggers): what fires this task, which bot runs
+        # it, what it matches on, whether a webhook secret exists
+        # (bool only — the hash is never exposed), and when it will
+        # fire next (None for event triggers).
+        "trigger_kind": _col(row, "trigger_kind", "schedule"),
+        "bot_id": _col(row, "bot_id", "main"),
+        "event_match": event_match,
+        "has_webhook_secret": bool(
+            _col(row, "webhook_secret_hash", "")),
+        "next_run_at": _iso(next_due(row)),
     }
+
+
+def _validate_trigger(trigger_kind: str, event_match: dict) -> str | None:
+    """None when the trigger kind + match go together, else the
+    plain error the user sees."""
+    if trigger_kind not in TRIGGER_KINDS:
+        return ("trigger_kind must be 'schedule', 'gmail' or "
+                "'webhook'")
+    if (trigger_kind == "gmail"
+            and not ((event_match.get("from_contains") or "").strip()
+                     or (event_match.get("subject_contains") or "").strip())):
+        return ("a Gmail trigger needs something to match — "
+                "a sender, a subject, or both")
+    if trigger_kind == "webhook":
+        path = (event_match.get("path") or "").strip()
+        if not path:
+            return "a webhook trigger needs a path, e.g. acme-order"
+        if any(c in path for c in ("/", " ", "?", "#")):
+            return ("a webhook path is one slug, e.g. acme-order "
+                    "(no slashes or spaces)")
+    return None
 
 
 def create_task(db: Database, *, name: str, instruction: str,
                 schedule_kind: str, schedule_value: str,
-                task_type: str = "task") -> dict:
+                task_type: str = "task", trigger_kind: str = "schedule",
+                bot_id: str = "main", event_match: dict | None = None,
+                webhook_secret_hash: str = "") -> dict:
     """Create a scheduled task. Creating it IS the one-time approval:
     the caller (UI form, chat, natural-language reminder) showed the
     user the full definition first. The task is stored
@@ -306,13 +358,20 @@ def create_task(db: Database, *, name: str, instruction: str,
         return {"ok": False, "error": error}
     if task_type not in TASK_TYPES:
         return {"ok": False, "error": "task_type must be 'task' or 'digest'"}
+    event_match = dict(event_match or {})
+    error = _validate_trigger(trigger_kind, event_match)
+    if error:
+        return {"ok": False, "error": error}
+    bot_id = (bot_id or "main").strip() or "main"
     now = _iso(_now())
     db.execute(
         "INSERT INTO scheduled_tasks (name, instruction, schedule_kind, "
-        "schedule_value, task_type, enabled, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+        "schedule_value, task_type, trigger_kind, bot_id, "
+        "event_match_json, webhook_secret_hash, enabled, created_at, "
+        "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
         (name, instruction, schedule_kind, str(schedule_value),
-         task_type, now, now))
+         task_type, trigger_kind, bot_id, json.dumps(event_match),
+         webhook_secret_hash or "", now, now))
     row = db.query_one(
         "SELECT * FROM scheduled_tasks ORDER BY id DESC LIMIT 1")
     audit.log_event(db, actor="user", kind="schedule", action="create",
@@ -361,7 +420,8 @@ def get_task(db: Database, task_id: int) -> dict | None:
 
 def update_task(db: Database, task_id: int, *, name=None, instruction=None,
                 schedule_kind=None, schedule_value=None,
-                enabled=None, task_type=None) -> dict:
+                enabled=None, task_type=None, event_match=None,
+                bot_id=None) -> dict:
     row = db.query_one("SELECT * FROM scheduled_tasks WHERE id = ?",
                        (task_id,))
     if row is None:
@@ -393,6 +453,21 @@ def update_task(db: Database, task_id: int, *, name=None, instruction=None,
         updates["task_type"] = task_type
     if enabled is not None:
         updates["enabled"] = 1 if enabled else 0
+    # Phase 2: a trigger's match and bot can change too. The match
+    # is validated against the trigger kind the row will have.
+    if event_match is not None:
+        if not isinstance(event_match, dict):
+            return {"ok": False, "error": "event_match must be an object"}
+        trigger_kind = _col(row, "trigger_kind", "schedule")
+        error = _validate_trigger(trigger_kind, event_match)
+        if error:
+            return {"ok": False, "error": error}
+        updates["event_match_json"] = json.dumps(event_match)
+    if bot_id is not None:
+        bot_id = (bot_id or "").strip()
+        if not bot_id:
+            return {"ok": False, "error": "a trigger needs a bot"}
+        updates["bot_id"] = bot_id
     if updates:
         updates["updated_at"] = _iso(_now())
         sets = ", ".join(f"{k} = ?" for k in updates)
@@ -415,8 +490,13 @@ def delete_task(db: Database, task_id: int) -> dict:
 
 
 def is_due(row, now: datetime | None = None) -> bool:
-    """Is this task due right now? Disabled tasks are never due."""
+    """Is this task due right now? Disabled tasks are never due.
+    Phase 2: only a time ('schedule') trigger is ever time-due —
+    a Gmail or webhook trigger fires on its event, never from the
+    time loop, whatever its stored schedule columns say."""
     if not row["enabled"]:
+        return False
+    if _col(row, "trigger_kind", "schedule") != "schedule":
         return False
     now = now or _now()
     if now.tzinfo is None:
@@ -477,6 +557,77 @@ def is_due(row, now: datetime | None = None) -> bool:
         # One time only: it has never run.
         return last is None
     return False
+
+
+def next_due(task, now: datetime | None = None) -> datetime | None:
+    """When this task fires next — for the Triggers page calendar.
+    None for an event trigger (it fires on its event, not on time),
+    for a `once` task whose time has passed, and for anything
+    unparsable. Disabled tasks still report their next time: the
+    page shows when it WOULD fire, and the switch says it is off."""
+    if _col(task, "trigger_kind", "schedule") != "schedule":
+        return None
+    now = now or _now()
+    if now.tzinfo is None:
+        now = now.astimezone()
+    kind = task["schedule_kind"]
+    value = task["schedule_value"]
+    if kind == "daily":
+        at = _parse_daily(value)
+        if at is None:
+            return None
+        candidate = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
+        if candidate <= now:
+            candidate += timedelta(days=1)
+        return candidate
+    if kind == "weekly":
+        parsed = _parse_weekly(value)
+        if parsed is None:
+            return None
+        weekday, at = parsed
+        days_ahead = (weekday - now.weekday()) % 7
+        candidate = (datetime.combine(now.date(), at, tzinfo=now.tzinfo)
+                     + timedelta(days=days_ahead))
+        if candidate <= now:
+            candidate += timedelta(days=7)
+        return candidate
+    if kind == "cron":
+        parsed = _cron_parse(value)
+        if parsed is None:
+            return None
+        # Scan forward minute by minute, at most 8 days out (a cron
+        # that never matches in 8 days is effectively broken).
+        candidate = now.replace(second=0, microsecond=0) + timedelta(
+            minutes=1)
+        limit = now + timedelta(days=8)
+        while candidate <= limit:
+            if _cron_matches_parsed(parsed, candidate):
+                return candidate
+            candidate += timedelta(minutes=1)
+        return None
+    if kind == "interval":
+        try:
+            minutes = int(value)
+        except (TypeError, ValueError):
+            return None
+        last = None
+        last_raw = _col(task, "last_run_at", None)
+        if last_raw:
+            try:
+                last = datetime.fromisoformat(last_raw)
+                if last.tzinfo is None:
+                    last = last.astimezone()
+            except ValueError:
+                last = None
+        if last is None:
+            return now
+        return last + timedelta(minutes=minutes)
+    if kind == "once":
+        at = _parse_once(value)
+        if at is None or at <= now:
+            return None
+        return at
+    return None
 
 
 def due_tasks(db: Database, now: datetime | None = None) -> list[dict]:
@@ -583,6 +734,50 @@ def dismiss_draft(db: Database, draft_id: int) -> dict:
     return _decide_draft(db, draft_id, "dismissed")
 
 
+def _surface_in_chat(db: Database, task: dict, result: dict,
+                     status: str) -> None:
+    """Phase 2 (Teji's rule): a trigger firing surfaces in chat.
+    One short line goes into the trigger's bot thread — the run's
+    own conversation when the result names one (a scheduled run
+    opens a fresh thread per run, and that thread is the record of
+    the firing), else the bot's most recent active conversation,
+    or a fresh one when it has none. The line says what ran and
+    where the full output waits (the draft in the Triggers page);
+    it never carries a secret. A failure here must never break the
+    run's own result, so the caller suppresses it."""
+    from . import projects  # deferred: projects is a leaf module
+
+    bot_id = (task.get("bot_id") or "main") if isinstance(task, dict) \
+        else "main"
+    name = task["name"]
+    conversation_id = result.get("conversation_id") or ""
+    if str(conversation_id).startswith("tmp-"):
+        conversation_id = ""
+    if not conversation_id:
+        try:
+            rows = projects.list_conversations(db, state="active",
+                                               bot_id=bot_id)
+        except ValueError:
+            rows = []
+        if rows:
+            conversation_id = rows[0]["id"]
+        else:
+            conversation_id = agent.ensure_conversation(
+                db, None, f"Trigger: {name}", bot_id=bot_id)
+    if status == "ok":
+        reply = (result.get("reply") or "")[:300]
+        line = (f"Trigger '{name}' ran. {reply} "
+                "Saved as a draft in Triggers." if reply
+                else f"Trigger '{name}' ran. "
+                     "Saved as a draft in Triggers.")
+    else:
+        detail = (result.get("error") or "")[:200]
+        line = (f"Trigger '{name}' failed: {detail} "
+                "Nothing was sent." if detail
+                else f"Trigger '{name}' failed. Nothing was sent.")
+    agent.save_message(db, conversation_id, "assistant", line)
+
+
 async def run_task(db: Database, settings, adapter, task: dict,
                    skill_registry=None, actor: str = "schedule") -> dict:
     """Run one scheduled task, silently: the standing approval means
@@ -651,6 +846,12 @@ async def run_task(db: Database, settings, adapter, task: dict,
                    f"Status: {status}. {detail}",
                    os_eligible=True, long_task=True,
                    job_key=f"task:{task_id}")
+    # Phase 2: the firing surfaces in the bot's chat (one short
+    # line), ok or failed — the draft/toast above is not the whole
+    # story when the user lives in chat. A surfacing failure never
+    # changes the run's result.
+    with contextlib.suppress(sqlite3.Error, ValueError):
+        _surface_in_chat(db, task, result, status)
     return result
 
 

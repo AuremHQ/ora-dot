@@ -377,8 +377,10 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_21_has_vault_logins_notifications_drafts_watched_folders_and_bots(tmp_path):
-    # v21 (Phase 1 bot roster, Dec 2026): bots table +
+def test_schema_version_22_has_vault_logins_notifications_drafts_watched_folders_bots_and_triggers(tmp_path):
+    # v22 (Phase 2 triggers, Dec 2026): scheduled_tasks trigger
+    # columns + trigger_events table on top of v21 (Phase 1 bot
+    # roster, Dec 2026): bots table +
     # conversations.bot_id on top of v20 (lane K, Dot v2,
     # renumbered at rebase time because lanes A–C, I, F, G, H,
     # L, N and J merged first and kept v12–v19):
@@ -387,20 +389,29 @@ def test_schema_version_21_has_vault_logins_notifications_drafts_watched_folders
     # v18 (lane H: notifications + model_downloads) on top of
     # v11 (Vault pane, Lane A, PR #22): saved logins,
     # ciphertext only. The v11 assertions below (table +
-    # columns + index) are unchanged, and the v20
-    # highest-version check is superseded by the v21 one.
+    # columns + index) are unchanged, and the v21
+    # highest-version check is superseded by the v22 one.
     # Renumbered from the branch's v7 — P0 took v8, #17 took
     # v9, #18 took v10. The vault table lives in _migrate_v11,
     # the notification/download tables in _migrate_v18, the
     # drafts table in _migrate_v19, the watched-folders table
-    # in _migrate_v20, the bots table in _migrate_v21, not _SCHEMA.
+    # in _migrate_v20, the bots table in _migrate_v21, the
+    # trigger columns + trigger_events table in _migrate_v22,
+    # not _SCHEMA.
     db, _ = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 21
+    )["version"] == 22
     dcols = [r["name"] for r in db.query("PRAGMA table_info(scheduled_drafts)")]
     for col in ("task_id", "title", "content", "status"):
         assert col in dcols
+    tcols = [r["name"] for r in db.query("PRAGMA table_info(scheduled_tasks)")]
+    for col in ("trigger_kind", "bot_id", "event_match_json",
+                "webhook_secret_hash"):
+        assert col in tcols
+    assert db.query_one(
+        "SELECT name FROM sqlite_master WHERE type='table' AND "
+        "name='trigger_events'") is not None
     vcols = [r["name"] for r in db.query("PRAGMA table_info(vault_logins)")]
     for col in ("site", "username", "password_enc",
                 "created_at", "updated_at"):

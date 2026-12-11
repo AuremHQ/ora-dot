@@ -77,7 +77,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -915,6 +915,57 @@ CREATE INDEX IF NOT EXISTS idx_bots_created ON bots(created_at, id);
         _bots.seed_bots(conn)
 
 
+    @staticmethod
+    def _migrate_v22(conn: sqlite3.Connection) -> None:
+        """Idempotent v22 migration: triggers (Phase 2, automations).
+
+        - scheduled_tasks gains the trigger columns: trigger_kind
+          ('schedule' | 'gmail' | 'webhook', default 'schedule' —
+          every existing task is a time trigger), bot_id (default
+          'main' — the bot that runs it and whose chat the firing
+          surfaces in), event_match_json (the Gmail from/subject
+          match or the webhook path slug), webhook_secret_hash
+          (SHA-256 of the secret shown once at creation — the
+          secret itself is never stored). ALTER TABLE ... ADD
+          COLUMN only when missing, so a v21 database gets them
+          on open.
+        - trigger_events: the seen-set + the event log. One row per
+          firing event (Gmail message id, or a short hash of the
+          webhook body) — the poll checks it before firing, so the
+          same email never fires twice.
+        CREATE TABLE / CREATE INDEX IF NOT EXISTS, so running it
+        twice (or on a fresh database) is safe.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(scheduled_tasks)")}
+        for column, definition in (
+                ("trigger_kind",
+                 "TEXT NOT NULL DEFAULT 'schedule'"),
+                ("bot_id", "TEXT NOT NULL DEFAULT 'main'"),
+                ("event_match_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("webhook_secret_hash", "TEXT NOT NULL DEFAULT ''")):
+            if column not in existing:
+                conn.execute(
+                    "ALTER TABLE scheduled_tasks ADD COLUMN "
+                    f"{column} {definition}")
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS trigger_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trigger_id INTEGER NOT NULL REFERENCES scheduled_tasks(id),
+    source TEXT NOT NULL,
+    external_id TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    seen_at TEXT NOT NULL,
+    run_status TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_trigger_events_trigger
+    ON trigger_events(trigger_id, seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trigger_events_seen
+    ON trigger_events(trigger_id, source, external_id);
+""")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -941,6 +992,9 @@ CREATE INDEX IF NOT EXISTS idx_bots_created ON bots(created_at, id);
 # - A table that CREATE TABLE IF NOT EXISTS already creates on every
 #   init (like #21's version-neutral `preferences`) needs no entry.
 #   v20 (lane K): watched_folders.
+#   v21 is Phase 1 (bot roster: bots table + conversations.bot_id).
+#   v22 is Phase 2 (triggers: scheduled_tasks trigger columns +
+#   trigger_events).
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
@@ -956,6 +1010,7 @@ MIGRATIONS = [
     (19, Database._migrate_v19),
     (20, Database._migrate_v20),
     (21, Database._migrate_v21),
+    (22, Database._migrate_v22),
 ]
 
 

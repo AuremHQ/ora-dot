@@ -53,6 +53,10 @@ KNOWN_TOOLS = {
     "gui_move", "gui_click", "gui_double_click", "gui_scroll",
     "gui_type", "gui_key",
     "schedule_task",
+    # Phase 2 (Dot Automations): creating a trigger in chat — the
+    # same one-time-approval rule as schedule_task, never a gated
+    # change (see gates.MUTATING_TOOLS: it is not there).
+    "create_trigger",
     # Phase 2 (Media Studio): banner / image / video / audio tools.
     "media_banner", "media_image_resize", "media_video_trim",
     "media_audio_trim",
