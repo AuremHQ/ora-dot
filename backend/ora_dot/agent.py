@@ -1266,7 +1266,12 @@ async def run_chat_async(
     # standing approval when the scheduler passes its own gate.
     if gate is None:
         gate = gates.Gate.chat(run_id=run.id if run is not None else None,
-                               conversation_id=cid)
+                               conversation_id=cid, bot_id=bot_id)
+    elif not gate.bot_id:
+        # Phase 5: a caller-supplied gate (schedule, browser agent)
+        # still runs as this turn's bot — its browser sandbox is
+        # this bot's, never the main bot's by accident.
+        gate.bot_id = bot_id
     pending_approvals: list[dict] = []
     if chat_model is None:
         # Neither the configured model nor the fallback is installed:
