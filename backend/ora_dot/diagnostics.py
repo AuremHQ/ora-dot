@@ -47,22 +47,29 @@ def _check(check_id, label, status, message, fix=""):
 
 
 def run_diagnostics(settings: Settings, ollama_probe=None,
-                    port_probe=None) -> dict:
+                    port_probe=None, self_running: bool = False) -> dict:
     ollama_probe = ollama_probe or _ollama_probe
     port_probe = port_probe or port_in_use
     checks = []
 
     taken = port_probe(settings.host, settings.port)
-    checks.append(_check(
-        "port", "App port",
-        "fail" if taken else "ok",
-        (f"Port {settings.port} is already in use — another copy of "
-         "Dot (or another app) is holding it, so a new Dot cannot "
-         "start." if taken else
-         f"Port {settings.port} is free for Dot."),
-        ("Close the other Dot window/app using it, then start Dot "
-         "again. If Dot is already open in your browser, just use "
-         "that copy." if taken else "")))
+    if self_running:
+        # Called from the running server: the port is taken by Dot
+        # itself — that is the healthy state, not a clash.
+        checks.append(_check(
+            "port", "App port", "ok",
+            f"Dot is running on port {settings.port}."))
+    else:
+        checks.append(_check(
+            "port", "App port",
+            "fail" if taken else "ok",
+            (f"Port {settings.port} is already in use — another "
+             "copy of Dot (or another app) is holding it, so a new "
+             "Dot cannot start." if taken else
+             f"Port {settings.port} is free for Dot."),
+            ("Close the other Dot window/app using it, then start "
+             "Dot again. If Dot is already open in your browser, "
+             "just use that copy." if taken else "")))
 
     ollama_up, models = ollama_probe(settings.ollama_url)
     checks.append(_check(
