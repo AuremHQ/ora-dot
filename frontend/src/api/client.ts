@@ -382,6 +382,20 @@ export interface Health {
   num_gpu?: number;
 }
 
+export interface DiagnosticCheck {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "fail";
+  message: string;
+  fix: string;
+}
+
+export interface Diagnostics {
+  ok: boolean;
+  summary: string;
+  checks: DiagnosticCheck[];
+}
+
 export interface DropInboxItem {
   id: number;
   filename: string;
@@ -1429,6 +1443,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => req<Health>("/api/health"),
+  diagnostics: () => req<Diagnostics>("/api/diagnostics"),
   skills: () => req<{ skills: Skill[] }>("/api/skills"),
   // Lane A (10.9/10.11): installed models, GPU state, model switch.
   models: () =>
