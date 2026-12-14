@@ -33,13 +33,198 @@ them without launching a browser.
 
 import base64
 import contextlib
+import hashlib
 import json
+import os
 import re
+import shutil
+import socket
+import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 from .wall_detection import detect_wall
+
+# Obscura browser engine (opt-in, Chromium stays the default).
+#
+# Obscura is an open-source headless browser in Rust
+# (h4ckf0r0day/obscura, Apache-2.0). The worker drives it through
+# its Chrome DevTools Protocol server: ``obscura serve`` plus
+# Playwright's ``connect_over_cdp``. No Chrome/Node is needed and a
+# Windows x86_64 zip ships, so the same engine runs on Teji's PC
+# (binary on PATH, or ORA_DOT_OBSCURA_PATH).
+#
+# The release is pinned, not "latest": the worker checks
+# ``obscura --version`` AND the extracted binary's sha256 at every
+# start, and any mismatch falls back to Chromium. The sha256 values
+# below are the extracted binaries from the release archives whose
+# digests were verified at pin time:
+#   Linux x86_64 tar.gz:
+#     f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec
+#   Windows x86_64 zip:
+#     467bce9ce8b3c8dbc5759b0da3aa22737b6d2ceba50c819bb602093768a54417
+OBSCURA_VERSION = "0.2.8"
+OBSCURA_RELEASE_TAG = "v0.2.8"
+OBSCURA_BINARY_SHA256 = {
+    "linux-x86_64":
+        "5d12335cce2dcee0d70c890210108f71d1ff283fd6698f772d3a796bc448807c",
+    "windows-x86_64":
+        "f9ce0cc50444b22e68beed1c2b9721efbcfe77a872e31dfd26eddea545695b8f",
+}
+OBSCURA_START_TIMEOUT_S = 30.0
+
+
+class ObscuraError(Exception):
+    """The Obscura binary is missing, wrong, or would not start."""
+
+
+def _obscura_platform_key() -> str | None:
+    """'linux-x86_64' / 'windows-x86_64' when the extracted binary
+    hash is pinned for this platform, else None (version check only)."""
+    import platform
+
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        if sys.platform.startswith("linux"):
+            return "linux-x86_64"
+        if sys.platform.startswith("win"):
+            return "windows-x86_64"
+    return None
+
+
+def _resolve_obscura_binary(obscura_path: str) -> str:
+    """Absolute path of a usable `obscura` binary, or raise."""
+    candidate = (obscura_path or "").strip()
+    if candidate:
+        found = candidate
+        if not (os.path.isfile(found) and os.access(found, os.X_OK)):
+            raise ObscuraError(f"obscura binary not found: {found}")
+        return os.path.abspath(found)
+    found = shutil.which("obscura")
+    if not found:
+        raise ObscuraError("obscura binary not found on PATH")
+    return found
+
+
+def _check_obscura_version(binary: str) -> str:
+    """Run `obscura --version`; return the version, or raise unless
+    it is exactly the pinned one."""
+    try:
+        proc = subprocess.run(
+            [binary, "--version"], capture_output=True, text=True,
+            timeout=15, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ObscuraError(f"obscura --version failed: {e}") from e
+    out = (proc.stdout or "") + (proc.stderr or "")
+    match = re.search(r"obscura\s+([0-9]+\.[0-9]+\.[0-9]+)", out)
+    if not match:
+        raise ObscuraError("obscura --version did not report a version")
+    version = match.group(1)
+    if version != OBSCURA_VERSION:
+        raise ObscuraError(
+            f"obscura version {version} is not the pinned "
+            f"{OBSCURA_VERSION}"
+        )
+    return version
+
+
+def _verify_obscura_binary_hash(binary: str, expected: str) -> None:
+    """sha256 of the binary must match the pinned value, or raise."""
+    digest = hashlib.sha256()
+    with open(binary, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected:
+        raise ObscuraError(
+            "obscura binary checksum mismatch "
+            f"(expected {expected[:16]}..., got {actual[:16]}...)"
+        )
+
+
+def _free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _start_obscura(pw, profile_dir: str, obscura_path: str):
+    """Start `obscura serve` and connect Playwright over CDP.
+
+    Returns (context, page, proc). Raises ObscuraError on any
+    failure; the caller falls back to Chromium. Obscura is headless
+    only — a headed request is a caller error, never passed through.
+    The binary is resolved, version-checked, and (on pinned
+    platforms) checksum-checked before it is launched.
+    """
+    binary = _resolve_obscura_binary(obscura_path)
+    _check_obscura_version(binary)
+    platform_key = _obscura_platform_key()
+    if platform_key is not None:
+        _verify_obscura_binary_hash(binary, OBSCURA_BINARY_SHA256[platform_key])
+    port = _free_local_port()
+    ready_fd, ready_path = tempfile.mkstemp(prefix="obscura-ready-")
+    os.close(ready_fd)
+    storage_dir = str(Path(profile_dir or ".") / "obscura")
+    proc = subprocess.Popen(
+        [binary, "serve", "--port", str(port), "--host", "127.0.0.1",
+         "--storage-dir", storage_dir, "--ready-file", ready_path,
+         "--quiet"],
+        stdout=subprocess.DEVNULL, stderr=sys.stderr,
+    )
+    try:
+        deadline = time.monotonic() + OBSCURA_START_TIMEOUT_S
+        bound_port = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise ObscuraError(
+                    f"obscura serve exited early (code {proc.returncode})"
+                )
+            try:
+                with open(ready_path, "r", encoding="utf-8") as fh:
+                    ready = json.load(fh)
+                bound_port = int(ready.get("port") or port)
+                break
+            except (OSError, ValueError, TypeError):
+                time.sleep(0.1)
+        if bound_port is None:
+            raise ObscuraError("obscura serve did not become ready in time")
+        # The browser talks CDP over a websocket on loopback only.
+        # Proxy settings come from the process environment — Obscura
+        # reads https_proxy itself — so no proxy is passed here and
+        # no credential ever appears in the command line.
+        browser = pw.chromium.connect_over_cdp(
+            f"ws://127.0.0.1:{bound_port}", timeout=15000
+        )
+        context = browser.new_context(viewport={"width": 1280, "height": 720})
+        page = context.new_page()
+        return context, page, proc
+    except Exception:
+        with contextlib.suppress(Exception):
+            proc.terminate()
+            proc.wait(timeout=5)
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(ready_path)
+
+
+def _start_chromium(pw, profile_dir: str, proxy, ignore_https_errors: bool,
+                    headed: bool):
+    """The existing Chromium start, unchanged in behaviour."""
+    context = pw.chromium.launch_persistent_context(
+        profile_dir,
+        headless=not headed,
+        args=["--no-sandbox", "--disable-dev-shm-usage"],
+        proxy=proxy,
+        ignore_https_errors=ignore_https_errors,
+    )
+    page = _initial_page(context)
+    return context, page
 
 _TEXT_CAP = 6000
 
@@ -170,6 +355,8 @@ def main() -> int:
     page = None
     pw = None
     headed = False
+    engine = "chromium"
+    obscura_proc = None
     try:
         for line in sys.stdin:
             line = line.strip()
@@ -185,6 +372,7 @@ def main() -> int:
                 if name == "start":
                     if context is not None:
                         _reply({"ok": True, "started": True,
+                                "engine": engine,
                                 "note": "already running"})
                         continue
                     profile_dir = str(cmd.get("profile_dir", ""))
@@ -196,26 +384,47 @@ def main() -> int:
                     # headless — headed needs a desktop, and the VM
                     # has none (the launch then fails honestly).
                     headed = bool(cmd.get("headed"))
+                    # Engine: "chromium" (default) or "obscura".
+                    # Anything else is treated as chromium. Obscura
+                    # is headless-only, so a headed request falls
+                    # back to Chromium; any Obscura start/connect
+                    # failure falls back too, and the reply says so.
+                    wanted = str(cmd.get("engine") or "chromium").strip().lower()
+                    obscura_path = str(cmd.get("obscura_path") or "")
                     pw = sync_playwright().start()
-                    context = pw.chromium.launch_persistent_context(
-                        profile_dir,
-                        headless=not headed,
-                        args=["--no-sandbox", "--disable-dev-shm-usage"],
-                        proxy=proxy,
-                        ignore_https_errors=ignore_https_errors,
-                    )
-                    page = _initial_page(context)
-                    _reply({"ok": True, "started": True, "headed": headed})
+                    fallback_note = None
+                    if wanted == "obscura" and not headed:
+                        try:
+                            context, page, obscura_proc = _start_obscura(
+                                pw, profile_dir, obscura_path)
+                            engine = "obscura"
+                        except Exception as e:  # noqa: BLE001 — fall back
+                            print(f"browser worker: obscura start failed "
+                                  f"({e}); falling back to Chromium",
+                                  file=sys.stderr)
+                            fallback_note = f"obscura unavailable ({e}); " \
+                                          "fell back to Chromium"
+                            context = page = obscura_proc = None
+                    if context is None:
+                        context, page = _start_chromium(
+                            pw, profile_dir, proxy, ignore_https_errors,
+                            headed)
+                        engine = "chromium"
+                    reply = {"ok": True, "started": True, "headed": headed,
+                             "engine": engine}
+                    if fallback_note:
+                        reply["note"] = fallback_note
+                    _reply(reply)
                 elif name == "open":
                     page.goto(str(cmd.get("url", "")),
                               wait_until="domcontentloaded", timeout=30000)
                     _reply({"ok": True, "title": page.title(),
                             "url": page.url, "text": _page_text(page),
-                            "wall": _wall(page)})
+                            "engine": engine, "wall": _wall(page)})
                 elif name == "read":
                     _reply({"ok": True, "title": page.title(),
                             "url": page.url, "text": _page_text(page),
-                            "wall": _wall(page)})
+                            "engine": engine, "wall": _wall(page)})
                 elif name == "screenshot":
                     # Lane K (4.5): capture the open page as PNG.
                     # Bytes travel as base64 on the worker protocol
@@ -275,13 +484,44 @@ def main() -> int:
                                 "error": "purchase actions are not allowed "
                                          "through the browser"})
                         continue
-                    loc.click(timeout=10000)
+                    via = "playwright"
+                    try:
+                        loc.click(timeout=10000)
+                    except PlaywrightError:
+                        # Obscura v0.2.8 lays out an element right
+                        # after a <button> with a zero rect, so
+                        # Playwright's visibility check fails on a
+                        # real, clickable element. For the obscura
+                        # engine only, fall back to a JS click and
+                        # say so in the reply. Chromium keeps the
+                        # strict Playwright click.
+                        if engine != "obscura":
+                            raise
+                        url_before = page.url
+                        clicked = page.evaluate(
+                            "(sel) => { const el = document.querySelector(sel);"
+                            " if (!el) return false; el.click(); return true; }",
+                            selector,
+                        )
+                        if not clicked:
+                            raise
+                        via = "js-click"
+                        # A JS click returns before the browser starts
+                        # navigating, so the wait_for_load_state below
+                        # would see the old document and return at
+                        # once. Give a navigation a moment to begin;
+                        # a click that does not navigate just times
+                        # this out and the reply keeps the current URL.
+                        with contextlib.suppress(PlaywrightError):
+                            page.wait_for_url(
+                                lambda u, _before=url_before: u != _before,
+                                timeout=2000)
                     # The page may not navigate; that is fine.
                     with contextlib.suppress(PlaywrightError):
                         page.wait_for_load_state(
                             "domcontentloaded", timeout=5000)
                     _reply({"ok": True, "url": page.url,
-                            "title": page.title(),
+                            "title": page.title(), "via": via,
                             "element": {"tag": str(tag),
                                         "text": str(text)[:200],
                                         "aria_label": aria,
@@ -349,7 +589,7 @@ def main() -> int:
                     _reply({"ok": True, "running": True,
                             "url": page.url if page else None,
                             "title": page.title() if page else None,
-                            "headed": headed})
+                            "engine": engine, "headed": headed})
                 elif name == "close":
                     _reply({"ok": True, "closed": True})
                     break
@@ -365,6 +605,13 @@ def main() -> int:
         if pw is not None:
             with contextlib.suppress(PlaywrightError):
                 pw.stop()
+        if obscura_proc is not None:
+            with contextlib.suppress(Exception):
+                obscura_proc.terminate()
+                obscura_proc.wait(timeout=5)
+            if obscura_proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    obscura_proc.kill()
     return 0
 
 
