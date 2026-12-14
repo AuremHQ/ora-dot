@@ -77,7 +77,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -965,6 +965,35 @@ CREATE INDEX IF NOT EXISTS idx_trigger_events_seen
     ON trigger_events(trigger_id, source, external_id);
 """)
 
+    @staticmethod
+    def _migrate_v23(conn: sqlite3.Connection) -> None:
+        """Idempotent v23 migration: calendar reminders (Phase 4,
+        connected apps).
+
+        - calendar_reminders: the seen-set for upcoming-event
+          reminders that surface in chat. One row per reminded
+          event occurrence (Google event id + its start — recurring
+          occurrences carry per-occurrence ids), so the reminder
+          poll never posts the same line twice, even across a
+          restart. trigger_events cannot hold these: its
+          trigger_id references a scheduled task, and a calendar
+          reminder belongs to no trigger.
+        CREATE TABLE / CREATE INDEX IF NOT EXISTS, so running it
+        twice (or on a fresh database) is safe.
+        """
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS calendar_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    event_start TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    reminded_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_reminders_seen
+    ON calendar_reminders(event_id, event_start);
+""")
+
 
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
@@ -995,6 +1024,7 @@ CREATE INDEX IF NOT EXISTS idx_trigger_events_seen
 #   v21 is Phase 1 (bot roster: bots table + conversations.bot_id).
 #   v22 is Phase 2 (triggers: scheduled_tasks trigger columns +
 #   trigger_events).
+#   v23 is Phase 4 (connected apps: calendar_reminders seen-set).
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
@@ -1011,6 +1041,7 @@ MIGRATIONS = [
     (20, Database._migrate_v20),
     (21, Database._migrate_v21),
     (22, Database._migrate_v22),
+    (23, Database._migrate_v23),
 ]
 
 

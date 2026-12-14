@@ -55,6 +55,13 @@ from enabled MCP servers, dispatched to mcp_servers.py. MCP tools
 are opaque, so one is mutating unless the server entry lists it in
 ``read_only_tools``.
 
+Phase 4 (connected apps) adds the Google Calendar pair:
+``calendar_list_events`` (read — runs at once) and
+``calendar_create_event`` (gated change on the user's real
+calendar; held in scheduled runs, never executed unattended).
+Upcoming events also surface in chat on their own via the reminder
+poll in google_calendar.py.
+
 Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
 ``untrusted.py`` and ``permissions.py``:
 - Untrusted content (file text, web pages, document excerpts) is
@@ -85,6 +92,7 @@ from . import (
     gates,
     github,
     gmail,
+    google_calendar,
     gui,
     mcp_servers,
     media,
@@ -605,6 +613,40 @@ TOOL_SCHEMAS = [
                     "body": {"type": "string", "description": "Plain-text body."},
                 },
                 "required": ["to", "subject", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calendar_list_events",
+            "description": "List upcoming events on the user's Google Calendar (read-only), soonest first. Needs Google Calendar connected in the Connectors pane first — if it is not, the tool says so plainly instead of inventing events.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "days_ahead": {"type": "integer", "description": "How many days ahead to look (default 7, max 60)."},
+                    "query": {"type": "string", "description": "Optional search text, e.g. 'dentist'."},
+                    "max_results": {"type": "integer", "description": "How many events to return (default 25, max 50)."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calendar_create_event",
+            "description": "Create an event on the user's Google Calendar. A change — the user approves the exact event (title + when) on a card before it is created. Never create without that approval. No attendees: inviting people sends email and is not supported.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Event title, e.g. 'Dentist'."},
+                    "start": {"type": "string", "description": "ISO date-time like '2026-12-12T15:00:00' (local time), or a date like '2026-12-25' for an all-day event."},
+                    "end": {"type": "string", "description": "Optional ISO date-time (or date for all-day). Default: one hour after start (next day for all-day)."},
+                    "description": {"type": "string", "description": "Optional event notes."},
+                    "location": {"type": "string", "description": "Optional place, e.g. 'Clinic Road'."},
+                },
+                "required": ["title", "start"],
             },
         },
     },
@@ -1339,6 +1381,29 @@ def _gmail_send(db: Database, settings: Settings, args: dict) -> dict:
         str(args.get("body", "")))
 
 
+# --- Phase 4: Google Calendar ------------------------------------------------
+# Same lane-G shape as Gmail: the read runs at once inside a user
+# request; the create is a gated change (gates.MUTATING_TOOLS) and
+# is HELD in scheduled runs (SCHEDULE_HELD_TOOLS) — an unattended
+# run never writes to the user's real calendar.
+
+def _calendar_list_events(db: Database, settings: Settings,
+                          args: dict) -> dict:
+    return google_calendar.get_service(settings, db).list_events(
+        days_ahead=args.get("days_ahead") or 7,
+        query=str(args.get("query", "") or ""),
+        max_results=args.get("max_results") or 25)
+
+
+def _calendar_create_event(db: Database, settings: Settings,
+                           args: dict) -> dict:
+    return google_calendar.get_service(settings, db).create_event(
+        str(args.get("title", "")), str(args.get("start", "")),
+        end=str(args.get("end", "") or ""),
+        description=str(args.get("description", "") or ""),
+        location=str(args.get("location", "") or ""))
+
+
 # T5-read (dot-gaps gap 1/5a): GitHub READ tools. Reads run at once
 # inside a user request — no approval, no gate (they are not in
 # gates.MUTATING_TOOLS). The client returns "not connected" when no
@@ -1420,6 +1485,8 @@ _HANDLERS = {
     "gmail_read": _gmail_read,
     "gmail_draft": _gmail_draft,
     "gmail_send": _gmail_send,
+    "calendar_list_events": _calendar_list_events,
+    "calendar_create_event": _calendar_create_event,
     "github_list_repos": _github_list_repos,
     "github_get_repo": _github_get_repo,
     "github_set_repo_visibility": _github_set_repo_visibility,
@@ -1542,7 +1609,13 @@ SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill",
                        # it. It is held for review in the run's
                        # draft instead (the approval card is Teji's
                        # standing rule; no standing grant, ever).
-                       "github_set_repo_visibility"}
+                       "github_set_repo_visibility",
+                       # Phase 4 (connected apps): creating a
+                       # calendar event writes to the user's real
+                       # Google Calendar — an external change an
+                       # unattended run must never make. Held for
+                       # review, same rule as above.
+                       "calendar_create_event"}
 
 
 def run_tool(db: Database, settings: Settings, name: str, args: dict,

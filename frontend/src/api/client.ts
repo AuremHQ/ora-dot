@@ -563,6 +563,28 @@ export interface GmailStatus {
   setup_steps: string[];
 }
 
+// Phase 4 (connected apps): Google Calendar mirrors Gmail's shape.
+export interface CalendarStatus {
+  connector: string;
+  configured: boolean;
+  connected: boolean;
+  account: string | null;
+  scopes: string[];
+  token_expires_at: number | null;
+  setup_steps: string[];
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  all_day: boolean;
+  location: string;
+  description: string;
+  html_link: string;
+}
+
 export interface LocalWebhook {
   id: number;
   url: string;
@@ -2563,6 +2585,28 @@ export const api = {
       req<{ ok: boolean; needs_approval?: boolean; approval_id?: number; error?: string }>(
         "/api/connectors/gmail/send",
         { method: "POST", body: JSON.stringify({ to, subject, body }) },
+      ),
+    // Phase 4 (connected apps) — Google Calendar (8.2). Same Google
+    // sign-in as Gmail, calendar scopes. Creating an event happens
+    // through chat with an approval card; the pane only connects,
+    // shows upcoming events, and disconnects.
+    calendarStatus: () =>
+      req<CalendarStatus>("/api/connectors/google-calendar/status"),
+    calendarConnect: () =>
+      req<{ ok: boolean; auth_url?: string; error?: string; setup_steps?: string[] }>(
+        "/api/connectors/google-calendar/connect",
+      ),
+    calendarDisconnect: (confirm: boolean, confirm_again: boolean) =>
+      req<{ ok: boolean; error?: string }>(
+        "/api/connectors/google-calendar/disconnect",
+        {
+          method: "POST",
+          body: JSON.stringify({ confirm, confirm_again }),
+        },
+      ),
+    calendarEvents: (days_ahead = 7, max_results = 25) =>
+      req<{ ok: boolean; events?: CalendarEvent[]; error?: string }>(
+        `/api/connectors/google-calendar/events?days_ahead=${days_ahead}&max_results=${max_results}`,
       ),
   },
   // Lane G — Local API (8.12): other apps on this PC, same desktop

@@ -36,8 +36,10 @@ def test_loader_loads_all_starter_skills():
     # task across several agents, each working at senior level. The
     # Astryx UI skill joins as the 21st — it builds frontend UI with
     # Meta's Astryx design system via its CLI (React 19+ gate).
+    # Phase 4 (connected apps) adds calendar-assistant as the 22nd
+    # skill (Google Calendar tools), right after email-assistant.
     # Every other skill still has tools.
-    assert len(registry) == 21
+    assert len(registry) == 22
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()

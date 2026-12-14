@@ -133,6 +133,11 @@ MUTATING_TOOLS = {
     # unknown = mutating, so an MCP tool the user never marked
     # read-only goes through the gate too.
     "gmail_draft", "gmail_send",
+    # Phase 4 (connected apps): creating a calendar event writes
+    # to the user's real Google Calendar — a chat call opens an
+    # approval card naming the exact event first. Not grantable,
+    # and held in scheduled runs (tools.SCHEDULE_HELD_TOOLS).
+    "calendar_create_event",
     # T5-write (dot-gaps gap 5a): changing a repo's visibility is a
     # public, external change — a chat call opens an approval card
     # first, exactly like gmail_send. Not grantable (not in
@@ -824,6 +829,21 @@ def describe_tool_call(tool: str, args: dict,
                if tool == "gmail_send" else
                "You asked Dot to save this draft in Gmail.")
         return (what, why, [], "change")
+    if tool == "calendar_create_event":
+        # The card names the exact event: title + when + where —
+        # never the description body (it may hold something
+        # private) and never a token.
+        what = (f"Create calendar event '{args.get('title', '')}' "
+                f"at {args.get('start', '')}")
+        if args.get("end"):
+            what += f" to {args.get('end')}"
+        if args.get("location"):
+            what += f" — {args.get('location')}"
+        return (what,
+                ("You asked Dot to add this event to your Google "
+                 "Calendar. It is created only when you approve "
+                 "this exact event."),
+                [], "change")
     if tool == "github_set_repo_visibility":
         # The card names the exact repo + the new visibility. The
         # current visibility is NOT on the card: it is only known
