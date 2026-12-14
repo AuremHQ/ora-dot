@@ -189,6 +189,24 @@ Every chat turn writes a `skill` event to the audit log. Approval gates
 apply under permission model v2 (Nov 24): the model proposes, the user
 approves a change before it happens; the audit log is the record.
 
+## Voices per bot + team playbooks (Phase 6)
+
+Each bot can have **its own local Piper voice**: pick it in the bot
+editor in the sidebar (only voices downloaded into
+`<data_dir>/voices` are offered; empty means the reply-language
+default, as before). Every assistant message in chat has a
+**Read aloud** button that speaks in the active bot's voice —
+local Piper only, never a cloud voice, and a voice that is not
+downloaded fails honestly instead of falling back silently.
+
+**Team playbook:** Export playbook (Bots sidebar) downloads one
+Markdown file with the whole setup — bots, skills, automations.
+Import playbook previews exactly what will be created, skipped or
+conflicted, and applies only when you click Apply on that preview.
+Nothing is ever overwritten silently, imported automations land
+disabled, an imported webhook trigger gets a fresh secret shown
+once, and no secret, token or password ever travels in the file.
+
 ## Browser worker (Phase 4) + per-bot sandbox (Phase 5)
 
 The app does not drive a browser directly. It talks to an isolated

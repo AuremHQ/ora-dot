@@ -21,6 +21,7 @@ const BOTS: Bot[] = [
     job: "General assistant",
     instructions: "",
     model: "",
+    voice: "",
     skills: [],
     created_at: "2026-12-10T00:00:00Z",
     updated_at: "2026-12-10T00:00:00Z",
@@ -31,6 +32,7 @@ const BOTS: Bot[] = [
     job: "Code: write it, fix it, review it.",
     instructions: "You are the coding bot.",
     model: "qwen3:8b",
+    voice: "en_GB-alan-medium",
     skills: ["code-write", "general-assistant"],
     created_at: "2026-12-10T00:00:00Z",
     updated_at: "2026-12-10T00:00:00Z",
@@ -41,6 +43,7 @@ const BOTS: Bot[] = [
     job: "Public web research.",
     instructions: "",
     model: "",
+    voice: "",
     skills: [],
     created_at: "2026-12-10T00:00:00Z",
     updated_at: "2026-12-10T00:00:00Z",
@@ -151,5 +154,56 @@ describe("BotRoster", () => {
     expect(screen.queryByText("Coder")).toBeNull();
     expect(screen.getByLabelText("Coder")).toBeTruthy();
     expect(screen.getByLabelText("Researcher")).toBeTruthy();
+  });
+
+  it("shows the bot voice and offers downloaded Piper voices (Phase 6)", () => {
+    renderRoster({ voices: ["en_GB-alan-medium", "en_US-lessac-medium"] });
+    // Coder's own voice is visible in the roster row.
+    expect(screen.getByText("en_GB-alan-medium")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Edit Coder"));
+    const select = screen.getByLabelText(
+      /Voice/,
+    ) as HTMLSelectElement;
+    expect(select.value).toBe("en_GB-alan-medium");
+    const options = Array.from(select.options).map((o) => o.value);
+    expect(options).toContain("");
+    expect(options).toContain("en_US-lessac-medium");
+  });
+
+  it("playbook import previews first and applies only on Apply (Phase 6)", async () => {
+    const onPlaybookPreview = vi.fn().mockResolvedValue({
+      ok: true,
+      plan_hash: "abc123",
+      plan: {
+        bots: [{ name: "Narrator", action: "create" }],
+        skills: [],
+        automations: [{ name: "Brief", action: "create" }],
+        warnings: ["Imported automations land DISABLED."],
+      },
+    });
+    const onPlaybookApply = vi.fn().mockResolvedValue({
+      ok: true,
+      created: { bots: ["Narrator"], automations: ["Brief"] },
+      conflicts: [],
+      webhook_secrets: [],
+    });
+    renderRoster({
+      onPlaybookExport: vi.fn().mockResolvedValue({ ok: true }),
+      onPlaybookPreview,
+      onPlaybookApply,
+    });
+    const input = screen.getByLabelText("Playbook file");
+    const file = new File(["# Dot playbook"], "dot-playbook.md", {
+      type: "text/markdown",
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText(/Import preview/)).toBeTruthy();
+    expect(onPlaybookApply).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Apply import"));
+    expect(onPlaybookApply).toHaveBeenCalledWith(
+      "# Dot playbook",
+      "abc123",
+    );
+    expect(await screen.findByText(/Imported:/)).toBeTruthy();
   });
 });

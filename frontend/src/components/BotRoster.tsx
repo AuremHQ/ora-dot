@@ -17,8 +17,14 @@
 //   confirms) and never deletes the bot's chats — the server moves
 //   them to the main bot. The main bot cannot be deleted.
 
-import { useState } from "react";
-import type { Bot, ModelInfo, Skill } from "../api/client";
+import { useRef, useState } from "react";
+import type {
+  Bot,
+  ModelInfo,
+  PlaybookApplied,
+  PlaybookPreview,
+  Skill,
+} from "../api/client";
 
 export interface BotDraft {
   name: string;
@@ -26,6 +32,8 @@ export interface BotDraft {
   instructions: string;
   model: string;
   skills: string[];
+  // Phase 6: the bot's own local Piper voice id; "" = default.
+  voice: string;
 }
 
 interface RosterProps {
@@ -42,6 +50,20 @@ interface RosterProps {
     patch: Partial<BotDraft>,
   ) => Promise<{ ok: boolean; error?: string }>;
   onRemove: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  // Phase 6: downloaded local Piper voices for the voice picker,
+  // and the team-playbook export/import (one Markdown file).
+  voices?: string[];
+  onPlaybookExport?: () => Promise<{
+    ok: boolean;
+    filename?: string;
+    markdown?: string;
+    error?: string;
+  }>;
+  onPlaybookPreview?: (markdown: string) => Promise<PlaybookPreview>;
+  onPlaybookApply?: (
+    markdown: string,
+    planHash: string,
+  ) => Promise<PlaybookApplied>;
 }
 
 /** Chat-capable models only — the same rule as the server: exclude
@@ -66,6 +88,10 @@ export default function BotRoster({
   onCreate,
   onUpdate,
   onRemove,
+  voices = [],
+  onPlaybookExport,
+  onPlaybookPreview,
+  onPlaybookApply,
 }: RosterProps) {
   // Editing: null = no editor, "new" = creating, or a bot id.
   const [editing, setEditing] = useState<string | "new" | null>(null);
@@ -75,15 +101,30 @@ export default function BotRoster({
     instructions: "",
     model: "",
     skills: [],
+    voice: "",
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [deleteArm, setDeleteArm] = useState<string | null>(null);
+  // Phase 6 playbook import: file text + previewed plan wait here
+  // until the user clicks Apply — nothing applies on file pick.
+  const [playbookText, setPlaybookText] = useState("");
+  const [playbookPreview, setPlaybookPreview] =
+    useState<PlaybookPreview | null>(null);
+  const [playbookNote, setPlaybookNote] = useState("");
+  const playbookFile = useRef<HTMLInputElement>(null);
 
   const chatCapable = chatModels(models);
 
   function startNew() {
-    setDraft({ name: "", job: "", instructions: "", model: "", skills: [] });
+    setDraft({
+      name: "",
+      job: "",
+      instructions: "",
+      model: "",
+      skills: [],
+      voice: "",
+    });
     setError("");
     setDeleteArm(null);
     setEditing("new");
@@ -96,6 +137,7 @@ export default function BotRoster({
       instructions: bot.instructions,
       model: bot.model,
       skills: [...bot.skills],
+      voice: bot.voice || "",
     });
     setError("");
     setDeleteArm(null);
@@ -146,6 +188,71 @@ export default function BotRoster({
     setEditing(null);
   }
 
+  async function exportPlaybook() {
+    if (!onPlaybookExport) return;
+    setPlaybookNote("");
+    const result = await onPlaybookExport();
+    if (!result.ok || !result.markdown) {
+      setPlaybookNote(result.error || "Could not export the playbook.");
+      return;
+    }
+    const url = URL.createObjectURL(
+      new Blob([result.markdown], { type: "text/markdown" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = result.filename || "dot-playbook.md";
+    a.click();
+    URL.revokeObjectURL(url);
+    setPlaybookNote(
+      "Playbook downloaded — one Markdown file, no secrets in it.",
+    );
+  }
+
+  async function pickPlaybook(file: File) {
+    if (!onPlaybookPreview) return;
+    setPlaybookNote("");
+    setPlaybookPreview(null);
+    const text = await file.text();
+    setPlaybookText(text);
+    const preview = await onPlaybookPreview(text);
+    if (!preview.ok) {
+      setPlaybookNote(preview.error || "That file is not a playbook.");
+      return;
+    }
+    setPlaybookPreview(preview);
+  }
+
+  async function applyPlaybook() {
+    if (!onPlaybookApply || !playbookPreview?.plan_hash) return;
+    const result = await onPlaybookApply(
+      playbookText,
+      playbookPreview.plan_hash,
+    );
+    if (!result.ok) {
+      setPlaybookNote(result.error || "Import refused.");
+      return;
+    }
+    const created = [
+      ...(result.created?.bots ?? []).map((n) => `bot ${n}`),
+      ...(result.created?.automations ?? []).map(
+        (n) => `automation ${n} (disabled)`,
+      ),
+    ];
+    const secrets = (result.webhook_secrets ?? [])
+      .map((w) => `${w.name} webhook secret (shown once): ${w.secret}`)
+      .join(" ");
+    setPlaybookNote(
+      `Imported: ${created.length ? created.join(", ") : "nothing new"}.` +
+        (result.conflicts?.length
+          ? ` Conflicts skipped, never overwritten: ${result.conflicts.join(", ")}.`
+          : "") +
+        (secrets ? ` ${secrets}` : ""),
+    );
+    setPlaybookPreview(null);
+    setPlaybookText("");
+  }
+
   if (collapsed) {
     return (
       <div className="roster rail" aria-label="Bots">
@@ -193,6 +300,14 @@ export default function BotRoster({
             <span className="bot-model" title="Model this bot runs on">
               {b.model || `Default`}
             </span>
+            {b.voice && (
+              <span
+                className="bot-voice"
+                title="This bot's own local Piper voice"
+              >
+                {b.voice}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -208,6 +323,89 @@ export default function BotRoster({
       <button type="button" className="btn btn-sm bot-new" onClick={startNew}>
         + New bot
       </button>
+      {onPlaybookExport && onPlaybookPreview && onPlaybookApply && (
+        <div className="playbook">
+          <div className="playbook-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void exportPlaybook()}
+            >
+              Export playbook
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => playbookFile.current?.click()}
+            >
+              Import playbook
+            </button>
+            <input
+              ref={playbookFile}
+              type="file"
+              accept=".md,text/markdown"
+              hidden
+              aria-label="Playbook file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void pickPlaybook(file);
+              }}
+            />
+          </div>
+          {playbookPreview?.plan && (
+            <div className="playbook-preview">
+              <p>
+                <strong>Import preview</strong> — nothing applies
+                until you click Apply. Conflicts are skipped, never
+                overwritten. Automations land disabled.
+              </p>
+              {(["bots", "skills", "automations"] as const).map(
+                (group) => (
+                  <ul key={group}>
+                    {playbookPreview.plan![group].map((entry) => (
+                      <li key={`${group}-${entry.name}`}>
+                        {group.slice(0, -1)} {entry.name}:{" "}
+                        {entry.action}
+                        {entry.detail ? ` — ${entry.detail}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                ),
+              )}
+              {playbookPreview.plan.warnings.map((w) => (
+                <p key={w} className="playbook-warning">
+                  {w}
+                </p>
+              ))}
+              <div className="bot-editor-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm primary"
+                  onClick={() => void applyPlaybook()}
+                >
+                  Apply import
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setPlaybookPreview(null);
+                    setPlaybookText("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          {playbookNote && (
+            <p className="playbook-note" role="status">
+              {playbookNote}
+            </p>
+          )}
+        </div>
+      )}
       {editing !== null && (
         <div className="bot-editor">
           <label>
@@ -258,6 +456,27 @@ export default function BotRoster({
               {chatCapable.map((m) => (
                 <option key={m.name} value={m.name}>
                   {m.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Voice — this bot&apos;s own local Piper voice
+            <select
+              value={draft.voice}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, voice: e.target.value }))
+              }
+            >
+              <option value="">Default voice (reply language)</option>
+              {draft.voice && !voices.includes(draft.voice) && (
+                <option value={draft.voice}>
+                  {draft.voice} (not downloaded yet)
+                </option>
+              )}
+              {voices.map((v) => (
+                <option key={v} value={v}>
+                  {v}
                 </option>
               ))}
             </select>
