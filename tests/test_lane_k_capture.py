@@ -219,7 +219,7 @@ class _FakeScreenshotDriver:
 def test_browser_screenshot_tool_saves_file_not_blob(tmp_path, monkeypatch):
     db, settings = _setup(tmp_path)
     monkeypatch.setattr(browser, "get_worker",
-                        lambda s: _FakeScreenshotDriver())
+                        lambda s, bot_id=None: _FakeScreenshotDriver())
     # capture_page_screenshot goes through get_worker for playwright.
     r = run_tool(db, settings, "browser_screenshot", {},
                  gate=gates.Gate.chat())
@@ -235,7 +235,7 @@ def test_browser_screenshot_tool_saves_file_not_blob(tmp_path, monkeypatch):
 def test_open_page_carries_wall(tmp_path, monkeypatch):
     db, settings = _setup(tmp_path)
     monkeypatch.setattr(browser, "get_driver",
-                        lambda s: _FakeScreenshotDriver())
+                        lambda s, bot_id=None: _FakeScreenshotDriver())
     monkeypatch.setattr(browser, "_validate_public_url", lambda url: None)
     r = browser.open_page(db, settings, "https://example.com")
     assert r["ok"] is True
@@ -606,7 +606,7 @@ def test_api_rewind_endpoint(tmp_path):
 def test_api_screenshot_serves_png_and_refuses_traversal(tmp_path, monkeypatch):
     client, auth = _authed_client(tmp_path)
     monkeypatch.setattr(browser, "get_worker",
-                        lambda s: _FakeScreenshotDriver())
+                        lambda s, bot_id=None: _FakeScreenshotDriver())
     r = client.post("/api/browser/screenshot", headers=auth)
     assert r.status_code == 200, r.text
     name = r.json()["filename"]

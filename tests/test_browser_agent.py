@@ -117,7 +117,7 @@ def _text(content):
 
 def _install_fake(monkeypatch):
     fake = FakeDriver()
-    monkeypatch.setattr(browser, "get_driver", lambda settings: fake)
+    monkeypatch.setattr(browser, "get_driver", lambda settings, bot_id=None: fake)
     return fake
 
 

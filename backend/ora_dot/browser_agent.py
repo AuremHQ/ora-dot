@@ -403,7 +403,7 @@ def build_summary(db: Database, run_id: int, structured: dict | None,
 
 async def drive_run(db: Database, settings: Settings, adapter,
                     run_id: int, first_message: str,
-                    chat_run=None) -> dict:
+                    chat_run=None, bot_id: str | None = None) -> dict:
     """Drive turns until the run awaits approval, finishes, fails, or
     runs out of turns. Returns the updated run row."""
     row = db.query_one(
@@ -480,14 +480,28 @@ async def drive_run(db: Database, settings: Settings, adapter,
                 (run_id,))
             if current is None or current["status"] in TERMINAL_STATUSES:
                 break
-            gate = gates.Gate.chat(run_id=gate_run_id,
-                                   conversation_id=cid)
+            # Phase 5: the run drives its bot's own browser. The
+            # bot comes from the caller (API-validated) or, on
+            # resume, from the conversation row — never the model.
+            run_bot_id = bot_id
+            if not run_bot_id and cid:
+                conv = db.query_one(
+                    "SELECT bot_id FROM conversations WHERE id = ?",
+                    (cid,))
+                run_bot_id = conv["bot_id"] if conv is not None else None
+            from . import bots as _bots
+
+            run_bot = _bots.get_bot(db, run_bot_id) if run_bot_id else None
+            gate = gates.Gate.chat(
+                run_id=gate_run_id, conversation_id=cid,
+                bot_id=(run_bot or {}).get("id"))
             if chat_run is not None:
                 _LIVE_CHAT_RUN[run_id] = chat_run.id
             result = await run_chat_async(
                 db, settings, adapter, message,
                 conversation_id=cid, skill_name="browser-agent",
-                actor="browser-agent", run=chat_run, gate=gate)
+                actor="browser-agent", run=chat_run, gate=gate,
+                bot=run_bot)
             cid = result["conversation_id"]
             if row["conversation_id"] is None:
                 _set_run(db, run_id, conversation_id=cid)

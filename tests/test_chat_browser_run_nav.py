@@ -256,7 +256,7 @@ def test_from_chat_creates_and_starts_in_one_call(db, settings,
     driven = []
 
     async def fake_drive(db_, settings_, adapter, run_id, message,
-                         chat_run=None):
+                         chat_run=None, bot_id=None):
         driven.append((run_id, message))
         return browser_agent.get_run(db_, run_id)
 
@@ -299,7 +299,7 @@ def test_retry_failed_run_starts_new_run(db, settings, monkeypatch):
     from ora_dot.runs import RunRegistry
 
     async def fake_drive(db_, settings_, adapter, run_id, message,
-                         chat_run=None):
+                         chat_run=None, bot_id=None):
         return browser_agent.get_run(db_, run_id)
 
     monkeypatch.setattr(browser_agent, "drive_run", fake_drive)

@@ -1,4 +1,12 @@
-"""Browser — the parent side of the isolated browser worker.
+"""Browser — the parent side of the isolated browser workers.
+
+Phase 5 (per-bot computer/sandbox): every bot gets its OWN worker
+process with its OWN Chromium profile (cookies/logins/storage),
+downloads folder and log — one bot's browsing cannot see another's.
+The main bot keeps the legacy profile/downloads paths so existing
+logins and files are untouched. The bot for a call comes from
+server-side state (the gate, via bot_scope) — never from model args.
+Paid cloud desktops are NOT built; this is local only.
 
 ORA dot never drives a browser directly. It talks to ``browser_worker``
 (a separate process running Playwright/Chromium with its own profile)
@@ -33,10 +41,14 @@ the environment at start-up and are never logged anywhere.
 
 import base64
 import contextlib
+import contextvars
+import hashlib
 import ipaddress
 import json
 import os
 import queue
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -75,6 +87,71 @@ def _is_blocked_address(ip: ipaddress._BaseAddress) -> bool:
 
 class BrowserError(Exception):
     """The browser worker failed, refused, or could not be reached."""
+
+
+# --- Phase 5: per-bot sandbox -------------------------------------------
+# The current bot for this call, set by tools.run_tool from the gate.
+# A contextvar (not a global) so concurrent bot turns in threads
+# never cross into each other's browser.
+_CURRENT_BOT: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "ora_dot_browser_bot", default="main")
+
+_SAFE_BOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def _safe_bot_id(bot_id: str | None) -> str:
+    """A bot id safe to use as one path component. Real ids (main,
+    coder, bot-<hex>) pass through; anything else is hashed, so a
+    hostile id can never traverse out of the data dir."""
+    raw = str(bot_id or "main").strip() or "main"
+    if _SAFE_BOT_RE.match(raw):
+        return raw
+    return "bot-" + hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def resolve_bot_id(bot_id: str | None = None) -> str:
+    """The bot a browser call belongs to: explicit argument wins,
+    else the bot_scope context, else main."""
+    if bot_id:
+        return str(bot_id)
+    return _CURRENT_BOT.get() or "main"
+
+
+@contextlib.contextmanager
+def bot_scope(bot_id: str | None):
+    """Run browser calls as this bot (its own profile/worker)."""
+    token = _CURRENT_BOT.set(resolve_bot_id(bot_id))
+    try:
+        yield
+    finally:
+        _CURRENT_BOT.reset(token)
+
+
+def bot_profile_dir(settings: Settings, bot_id: str | None = None) -> Path:
+    """This bot's Chromium profile. Main keeps the legacy path."""
+    bot = resolve_bot_id(bot_id)
+    if bot == "main":
+        return settings.browser_profile_dir
+    return settings.data_dir / "browser-profiles" / _safe_bot_id(bot)
+
+
+def bot_downloads_dir(settings: Settings,
+                      bot_id: str | None = None) -> Path:
+    """This bot's downloads folder. Main keeps the legacy path."""
+    bot = resolve_bot_id(bot_id)
+    if bot == "main":
+        return settings.downloads_dir
+    return settings.downloads_dir / _safe_bot_id(bot)
+
+
+def _annotate(result: dict, bot_id: str) -> dict:
+    """Tag a browser result with its bot, so the chat thread (and
+    the model) can see whose computer did this. Copy, never mutate
+    a worker's dict in place."""
+    if isinstance(result, dict):
+        result = dict(result)
+        result.setdefault("bot_id", bot_id)
+    return result
 
 
 def _validate_public_url(url: str) -> None:
@@ -143,8 +220,11 @@ class BrowserWorker:
     ``select`` does not work on pipes on Windows).
     """
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, bot_id: str = "main"):
         self.settings = settings
+        self.bot_id = resolve_bot_id(bot_id)
+        self.profile_dir = bot_profile_dir(settings, self.bot_id)
+        self.downloads_dir = bot_downloads_dir(settings, self.bot_id)
         self.proc: subprocess.Popen | None = None
         self._replies: queue.Queue = queue.Queue()
         self._reader: threading.Thread | None = None
@@ -179,12 +259,15 @@ class BrowserWorker:
             env = dict(os.environ)
             env["PYTHONPATH"] = backend_dir + os.pathsep + env.get("PYTHONPATH", "")
             self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+            self.profile_dir.parent.mkdir(parents=True, exist_ok=True)
+            log_name = ("browser-worker.log" if self.bot_id == "main"
+                        else f"browser-worker-{_safe_bot_id(self.bot_id)}.log")
             # Opened with a context manager: Popen duplicates the
             # handle into the child, so the parent copy may close
             # as soon as the worker is spawned — the child keeps
             # writing to the log through its own duplicate.
             with open(
-                self.settings.data_dir / "browser-worker.log", "ab"
+                self.settings.data_dir / log_name, "ab"
             ) as log_file:
                 self.proc = subprocess.Popen(
                     [sys.executable, "-m", "ora_dot.browser_worker"],
@@ -209,7 +292,7 @@ class BrowserWorker:
                 reply = self._send_locked(
                     {
                         "cmd": "start",
-                        "profile_dir": str(self.settings.browser_profile_dir),
+                        "profile_dir": str(self.profile_dir),
                         "proxy": _proxy_config(),
                         "ignore_https_errors": _ignore_https_errors(),
                         "headed": bool(headed) if headed is not None else False,
@@ -337,34 +420,60 @@ class BrowserWorker:
         return result
 
 
-_WORKER: BrowserWorker | None = None
+_WORKER: BrowserWorker | None = None  # main bot's worker (legacy alias)
+_WORKERS: dict[str, BrowserWorker] = {}
 _WORKER_LOCK = threading.Lock()
 
 
-def get_worker(settings: Settings) -> BrowserWorker:
-    """The app's one worker, started on first use."""
+def _register(worker: BrowserWorker) -> BrowserWorker:
     global _WORKER
+    bot = getattr(worker, "bot_id", None) or "main"
+    worker.bot_id = bot
+    _WORKERS[bot] = worker
+    if bot == "main":
+        _WORKER = worker
+    return worker
+
+
+def get_worker(settings: Settings,
+               bot_id: str | None = None) -> BrowserWorker:
+    """This bot's worker, started on first use. Each bot has its
+    own process + profile; bots never share a browser."""
+    bot = resolve_bot_id(bot_id)
     with _WORKER_LOCK:
-        if _WORKER is None:
-            _WORKER = BrowserWorker(settings)
-        if not _WORKER.running:
-            _WORKER.start()
+        worker = _WORKERS.get(bot)
+        if bot == "main" and _WORKER is not None and _WORKER is not worker:
+            # Legacy alias wins for main (injected/replaced worker).
+            worker = _register(_WORKER)
+        if worker is None:
+            worker = _register(BrowserWorker(settings, bot))
+        if not worker.running:
+            worker.start()
+        return worker
+
+
+def _peek_worker(bot_id: str | None = None) -> BrowserWorker | None:
+    """This bot's worker if one exists — never starts one."""
+    bot = resolve_bot_id(bot_id)
+    if bot == "main" and _WORKER is not None:
         return _WORKER
+    return _WORKERS.get(bot)
 
 
-def ensure_headed(settings: Settings, headed: bool) -> dict:
-    """Lane K (5.3, watchable browser): make the worker headed (a
-    visible Chromium window the user can watch) or headless again.
-    A running worker restarts when its mode must change — the open
-    page is lost, and the reply says so. On a machine with no
-    desktop (this Linux VM) a headed start fails, and the error is
-    returned honestly."""
-    global _WORKER
+def ensure_headed(settings: Settings, headed: bool,
+                  bot_id: str | None = None) -> dict:
+    """Lane K (5.3, watchable browser): make THIS bot's browser
+    headed (a visible Chromium window the user can watch) or
+    headless again. A running worker restarts when its mode must
+    change — the open page is lost, and the reply says so. Other
+    bots' browsers are untouched."""
+    bot = resolve_bot_id(bot_id)
     with _WORKER_LOCK:
-        if _WORKER is None:
-            _WORKER = BrowserWorker(settings)
-        was_running = _WORKER.running
-        was_headed = _WORKER.headed
+        worker = _peek_worker(bot)
+        if worker is None:
+            worker = _register(BrowserWorker(settings, bot))
+        was_running = worker.running
+        was_headed = worker.headed
         restarted = bool(was_running and was_headed != bool(headed))
         # A headed/headless flip restarts the worker; capture the
         # open page first so it can be restored instead of lost
@@ -373,18 +482,18 @@ def ensure_headed(settings: Settings, headed: bool) -> dict:
         restore_url = None
         if restarted:
             with contextlib.suppress(Exception):
-                url = (_WORKER.status() or {}).get("url") or ""
+                url = (worker.status() or {}).get("url") or ""
                 if url.startswith(("http://", "https://")):
                     restore_url = url
         try:
-            _WORKER.start(headed=bool(headed))
+            worker.start(headed=bool(headed))
         except BrowserError as e:
-            return {"ok": False, "error": str(e),
+            return {"ok": False, "error": str(e), "bot_id": bot,
                     "headed": was_headed if was_running else False}
         restored = False
         if restarted and restore_url:
             with contextlib.suppress(Exception):
-                reply = _WORKER.open(restore_url)
+                reply = worker.open(restore_url)
                 restored = bool(reply.get("ok"))
         if restarted and restore_url and restored:
             note = "browser restarted — your page was restored"
@@ -397,34 +506,80 @@ def ensure_headed(settings: Settings, headed: bool) -> dict:
             note = "browser is now visible"
         else:
             note = "browser is headless again"
-        return {"ok": True, "headed": _WORKER.headed,
+        return {"ok": True, "headed": worker.headed, "bot_id": bot,
                 "restarted": restarted, "restored_url": restore_url
                 if restored else None, "note": note}
 
 
-def capture_page_screenshot(settings: Settings) -> dict:
-    """Screenshot the open page via the active driver. The Playwright
-    worker captures real pixels; the browser-use driver has no
-    screenshot yet and says so (no fake image). Returns the worker
-    reply with png_bytes decoded, or {ok: False, error}."""
+def capture_page_screenshot(settings: Settings,
+                            bot_id: str | None = None) -> dict:
+    """Screenshot the page open in this bot's browser. The
+    Playwright worker captures real pixels; the browser-use driver
+    has no screenshot yet and says so (no fake image)."""
+    bot = resolve_bot_id(bot_id)
     if _is_browser_use(settings):
-        return {"ok": False,
+        return {"ok": False, "bot_id": bot,
                 "error": "the browser-use driver cannot take screenshots yet — "
                          "switch the browser driver to playwright"}
     try:
-        return get_worker(settings).screenshot()
+        return _annotate(get_worker(settings, bot).screenshot(), bot)
     except BrowserError as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": str(e), "bot_id": bot}
 
 
-def close_worker() -> None:
-    """Stop the app's worker (called on app shutdown)."""
+def close_worker(bot_id: str | None = None) -> None:
+    """Stop one bot's worker (bot_id given), or ALL workers and
+    drivers (bot_id None — app shutdown)."""
     global _WORKER
+    if bot_id is not None:
+        bot = resolve_bot_id(bot_id)
+        with _WORKER_LOCK:
+            worker = _WORKERS.pop(bot, None)
+            if bot == "main":
+                worker = _WORKER or worker
+                _WORKER = None
+        if worker is not None:
+            worker.stop()
+        return
     with _WORKER_LOCK:
-        worker, _WORKER = _WORKER, None
-    if worker is not None:
+        workers = list(_WORKERS.values())
+        _WORKERS.clear()
+        if _WORKER is not None and _WORKER not in workers:
+            workers.append(_WORKER)
+        _WORKER = None
+    for worker in workers:
         worker.stop()
     close_browser_use_driver()
+
+
+def delete_bot_sandbox(settings: Settings, bot_id: str) -> dict:
+    """Delete one bot's sandbox: stop its worker/driver and remove
+    ONLY its profile + downloads. Main is refused (its profile is
+    the legacy one). Containment-checked — a path that does not
+    resolve inside the data dir is never removed."""
+    bot = resolve_bot_id(bot_id)
+    if bot == "main":
+        return {"ok": False, "bot_id": bot,
+                "error": "the main bot's browser profile is never deleted"}
+    close_worker(bot_id=bot)
+    close_browser_use_driver(bot_id=bot)
+    removed = []
+    for path in (bot_profile_dir(settings, bot),
+                 bot_downloads_dir(settings, bot),
+                 settings.data_dir / "browser-use-profiles"
+                 / _safe_bot_id(bot),
+                 settings.data_dir / "browser-use-workspaces"
+                 / _safe_bot_id(bot)):
+        try:
+            inside = path.resolve().is_relative_to(
+                settings.data_dir.resolve())
+        except ValueError:
+            inside = False
+        if inside and path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+            if not path.exists():
+                removed.append(str(path))
+    return {"ok": True, "bot_id": bot, "removed": removed}
 
 
 # --- driver switch ---------------------------------------------------------
@@ -435,60 +590,92 @@ def close_worker() -> None:
 # and the audit events do not change. The browser-use driver stays
 # behind this switch until it proves out live on a real PC.
 
-_BU_DRIVER = None
-_BU_CONFIG: dict = {}
+_BU_DRIVER = None  # main bot's driver (legacy alias)
+_BU_CONFIG: dict = {}  # main bot's config (legacy alias)
+_BU_DRIVERS: dict[str, object] = {}
+_BU_CONFIGS: dict[str, dict] = {}
 
 
 def configure_browser_use_driver(settings: Settings, allowed_domains=None,
                                  secrets=None, kind: str = "chromium",
-                                 headless: bool = True) -> None:
-    """Set the browser-use driver's config for the next run, stopping
-    any driver that is running with an older config. ``secrets`` lives
-    in memory only — it is never written to disk or the database."""
-    close_browser_use_driver()
-    _BU_CONFIG.clear()
-    _BU_CONFIG.update({
+                                 headless: bool = True,
+                                 bot_id: str | None = None) -> None:
+    """Set THIS bot's browser-use config for its next run, stopping
+    only its driver. ``secrets`` lives in memory only — never on
+    disk, and never visible to another bot's driver."""
+    global _BU_CONFIG
+    bot = resolve_bot_id(bot_id)
+    close_browser_use_driver(bot_id=bot)
+    cfg = {
         "settings": settings,
         "allowed_domains": list(allowed_domains or []),
         "secrets": dict(secrets or {}),
         "kind": kind,
         "headless": headless,
-    })
+    }
+    _BU_CONFIGS[bot] = cfg
+    if bot == "main":
+        _BU_CONFIG = cfg
 
 
-def get_browser_use_driver(settings: Settings):
-    """The browser-use driver singleton for this config."""
+def get_browser_use_driver(settings: Settings,
+                           bot_id: str | None = None):
+    """This bot's browser-use driver (own profile + workspace)."""
     global _BU_DRIVER
+    bot = resolve_bot_id(bot_id)
     with _WORKER_LOCK:
-        if _BU_DRIVER is None:
+        driver = _BU_DRIVERS.get(bot)
+        if bot == "main" and _BU_DRIVER is not None and _BU_DRIVER is not driver:
+            driver = _BU_DRIVER
+            _BU_DRIVERS[bot] = driver
+        if driver is None:
             from .browser_use_driver import BrowserUseDriver
 
-            cfg = _BU_CONFIG or {}
-            _BU_DRIVER = BrowserUseDriver(
+            cfg = _BU_CONFIGS.get(bot) or {}
+            driver = BrowserUseDriver(
                 cfg.get("settings", settings),
                 allowed_domains=cfg.get("allowed_domains"),
                 secrets=cfg.get("secrets"),
                 kind=cfg.get("kind", "chromium"),
                 headless=cfg.get("headless", True),
+                bot_id=bot,
             )
-        return _BU_DRIVER
+            _BU_DRIVERS[bot] = driver
+            if bot == "main":
+                _BU_DRIVER = driver
+        return driver
 
 
-def close_browser_use_driver() -> None:
-    """Stop the browser-use driver, if one is running."""
+def close_browser_use_driver(bot_id: str | None = None) -> None:
+    """Stop one bot's browser-use driver, or all (bot_id None)."""
     global _BU_DRIVER
+    if bot_id is not None:
+        bot = resolve_bot_id(bot_id)
+        with _WORKER_LOCK:
+            driver = _BU_DRIVERS.pop(bot, None)
+            if bot == "main":
+                driver = _BU_DRIVER or driver
+                _BU_DRIVER = None
+        if driver is not None:
+            driver.stop()
+        return
     with _WORKER_LOCK:
-        driver, _BU_DRIVER = _BU_DRIVER, None
-    if driver is not None:
+        drivers = list(_BU_DRIVERS.values())
+        _BU_DRIVERS.clear()
+        if _BU_DRIVER is not None and _BU_DRIVER not in drivers:
+            drivers.append(_BU_DRIVER)
+        _BU_DRIVER = None
+    for driver in drivers:
         driver.stop()
 
 
-def get_driver(settings: Settings):
-    """The active browser driver: Playwright worker by default,
+def get_driver(settings: Settings, bot_id: str | None = None):
+    """This bot's active driver: Playwright worker by default,
     browser-use driver when the switch says so."""
+    bot = resolve_bot_id(bot_id)
     if str(getattr(settings, "browser_driver", "playwright")).lower() == "browser-use":
-        return get_browser_use_driver(settings)
-    return get_worker(settings)
+        return get_browser_use_driver(settings, bot_id=bot)
+    return get_worker(settings, bot_id=bot)
 
 
 def _is_browser_use(settings: Settings) -> bool:
@@ -496,7 +683,7 @@ def _is_browser_use(settings: Settings) -> bool:
 
 
 def _audit(db: Database, action: str, target: str, result: dict,
-           timer: audit.Timer) -> None:
+           timer: audit.Timer, bot_id: str = "main") -> None:
     """One browser audit event. The detail carries the outcome only —
     never page text, never a filled-in value.
 
@@ -507,94 +694,105 @@ def _audit(db: Database, action: str, target: str, result: dict,
     if audit.audit_suppressed():
         return
     if result.get("ok"):
-        detail = f"url={result.get('url', '')}"
+        detail = f"bot={bot_id} url={result.get('url', '')}"
         if result.get("title"):
             detail += f" title={result['title']!r}"
         if result.get("filename"):
             detail += (f" file={result['filename']} "
                        f"({result.get('bytes', 0)} bytes)")
     else:
-        detail = f"error: {result.get('error', 'unknown error')}"
+        detail = f"bot={bot_id} error: {result.get('error', 'unknown error')}"
     audit.log_event(db, actor="ora-dot", kind="browser", action=action,
                     target=target[:500], detail=detail[:1000],
                     status="ok" if result.get("ok") else "failed",
                     duration_ms=timer.ms())
 
 
-def open_page(db: Database, settings: Settings, url: str) -> dict:
+def open_page(db: Database, settings: Settings, url: str,
+              bot_id: str | None = None) -> dict:
     """Open a page in the active driver; returns title, url, text.
 
     Playwright: public URLs only (existing rule). browser-use: the
     driver enforces its own rules — public URLs, or the demo portal
     on loopback, inside the run's allowed domains."""
+    bot = resolve_bot_id(bot_id)
     timer = audit.Timer()
     try:
         if not _is_browser_use(settings):
             _validate_public_url(url)
-        result = get_driver(settings).open(url)
+        result = get_driver(settings, bot).open(url)
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
-    _audit(db, "open", url, result, timer)
-    return result
+    _audit(db, "open", url, result, timer, bot_id=bot)
+    return _annotate(result, bot)
 
 
-def read_page(db: Database, settings: Settings) -> dict:
+def read_page(db: Database, settings: Settings,
+              bot_id: str | None = None) -> dict:
     """Read the text of the page currently open in the driver."""
+    bot = resolve_bot_id(bot_id)
     timer = audit.Timer()
     try:
-        result = get_driver(settings).read()
+        result = get_driver(settings, bot).read()
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
-    _audit(db, "read", result.get("url", ""), result, timer)
-    return result
+    _audit(db, "read", result.get("url", ""), result, timer, bot_id=bot)
+    return _annotate(result, bot)
 
 
-def click_element(db: Database, settings: Settings, selector: str) -> dict:
+def click_element(db: Database, settings: Settings, selector: str,
+                  bot_id: str | None = None) -> dict:
     """Click an element on the current page."""
+    bot = resolve_bot_id(bot_id)
     timer = audit.Timer()
     if not str(selector or "").strip():
         result = {"ok": False, "error": "selector is empty"}
     else:
         try:
-            result = get_driver(settings).click(selector)
+            result = get_driver(settings, bot).click(selector)
         except BrowserError as e:
             result = {"ok": False, "error": str(e)}
-    _audit(db, "click", selector, result, timer)
-    return result
+    _audit(db, "click", selector, result, timer, bot_id=bot)
+    return _annotate(result, bot)
 
 
 def fill_field(db: Database, settings: Settings, selector: str,
-               value: str, allow_credentials: bool = False) -> dict:
+               value: str, allow_credentials: bool = False,
+               bot_id: str | None = None) -> dict:
     """Fill a form field. Credential fields need ``allow_credentials``
     — the user must have explicitly asked for a login to be entered."""
+    bot = resolve_bot_id(bot_id)
     timer = audit.Timer()
     if not str(selector or "").strip():
         result = {"ok": False, "error": "selector is empty"}
     else:
         try:
-            result = get_driver(settings).fill(
+            result = get_driver(settings, bot).fill(
                 selector, value, allow_credentials)
         except BrowserError as e:
             result = {"ok": False, "error": str(e)}
-    _audit(db, "fill", selector, result, timer)
-    return result
+    _audit(db, "fill", selector, result, timer, bot_id=bot)
+    return _annotate(result, bot)
 
 
-def download_file(db: Database, settings: Settings, url: str) -> dict:
+def download_file(db: Database, settings: Settings, url: str,
+                  bot_id: str | None = None) -> dict:
     """Download a file into the app's downloads folder."""
+    bot = resolve_bot_id(bot_id)
+    downloads = bot_downloads_dir(settings, bot)
     timer = audit.Timer()
     try:
         if not _is_browser_use(settings):
             _validate_public_url(url)
-        settings.downloads_dir.mkdir(parents=True, exist_ok=True)
-        result = get_driver(settings).download(url, settings.downloads_dir)
+        downloads.mkdir(parents=True, exist_ok=True)
+        result = get_driver(settings, bot).download(url, downloads)
         if result.get("ok"):
             # Belt and braces: the file must really be inside the
             # downloads folder, whatever the driver reported.
             path = Path(str(result.get("path", "")))
             try:
                 inside = path.resolve().is_relative_to(
-                    settings.downloads_dir.resolve())
+                    downloads.resolve())
             except ValueError:
                 inside = False
             if not inside or not path.is_file():
@@ -603,11 +801,12 @@ def download_file(db: Database, settings: Settings, url: str) -> dict:
                                    "downloads folder"}
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
-    _audit(db, "download", url, result, timer)
-    return result
+    _audit(db, "download", url, result, timer, bot_id=bot)
+    return _annotate(result, bot)
 
 
-def describe_element(settings: Settings, selector: str) -> dict | None:
+def describe_element(settings: Settings, selector: str,
+                     bot_id: str | None = None) -> dict | None:
     """Browser-observed metadata for one element (tag, visible text,
     aria-label, page URL/title) — for the approval card. Returns None
     when the driver cannot observe it (no browser running, driver
@@ -618,7 +817,7 @@ def describe_element(settings: Settings, selector: str) -> dict | None:
     if not str(selector or "").strip():
         return None
     try:
-        driver = get_driver(settings)
+        driver = get_driver(settings, resolve_bot_id(bot_id))
         describe = getattr(driver, "describe", None)
         if describe is None:
             return None
@@ -638,11 +837,12 @@ def describe_element(settings: Settings, selector: str) -> dict | None:
     }
 
 
-def current_page(settings: Settings) -> dict | None:
+def current_page(settings: Settings,
+                 bot_id: str | None = None) -> dict | None:
     """The open page's URL/title, if a browser is running — page
     context for a download approval. None when nothing is open."""
     try:
-        status = browser_status(settings)
+        status = browser_status(settings, bot_id=bot_id)
     except Exception:  # noqa: BLE001 — no page context is a fallback
         return None
     if not status.get("running") or not status.get("url"):
@@ -651,55 +851,67 @@ def current_page(settings: Settings) -> dict | None:
             "title": str(status.get("title") or "")}
 
 
-def close_browser(db: Database, settings: Settings) -> dict:
-    """Close the active browser driver."""
+def close_browser(db: Database, settings: Settings,
+                  bot_id: str | None = None) -> dict:
+    """Close THIS bot's browser only — other bots keep browsing."""
+    bot = resolve_bot_id(bot_id)
     timer = audit.Timer()
-    was_running = False
     if _is_browser_use(settings):
-        was_running = _BU_DRIVER is not None and _BU_DRIVER.running
-        close_browser_use_driver()
+        driver = _BU_DRIVERS.get(bot)
+        if driver is None and bot == "main":
+            driver = _BU_DRIVER
+        was_running = driver is not None and driver.running
+        close_browser_use_driver(bot_id=bot)
     else:
-        was_running = _WORKER is not None and _WORKER.running
-        close_worker()
-    result = {"ok": True, "closed": bool(was_running),
+        worker = _peek_worker(bot)
+        was_running = worker is not None and worker.running
+        close_worker(bot_id=bot)
+    result = {"ok": True, "closed": bool(was_running), "bot_id": bot,
               "note": "browser closed" if was_running
                       else "browser was not running"}
-    _audit(db, "close", "", result, timer)
+    _audit(db, "close", "", result, timer, bot_id=bot)
     return result
 
 
-def browser_status(settings: Settings) -> dict:
-    """Is the driver running, and what page is open? (Read-only.)
-    ``headed`` says whether the browser window is visible to the
-    user (lane K, 5.3)."""
+def browser_status(settings: Settings,
+                   bot_id: str | None = None) -> dict:
+    """Is THIS bot's browser running, and what page is open?
+    (Read-only.) ``headed`` says whether its window is visible."""
+    bot = resolve_bot_id(bot_id)
     driver_name = "browser-use" if _is_browser_use(settings) else "playwright"
+    downloads = str(bot_downloads_dir(settings, bot))
     if _is_browser_use(settings):
-        driver = _BU_DRIVER
+        driver = _BU_DRIVERS.get(bot)
+        if driver is None and bot == "main":
+            driver = _BU_DRIVER
         if driver is None or not driver.running:
             return {"ok": True, "running": False, "url": None,
                     "title": None, "driver": driver_name, "headed": False,
-                    "downloads_dir": str(settings.downloads_dir)}
+                    "bot_id": bot, "downloads_dir": downloads}
         try:
             result = driver.status()
         except BrowserError as e:
             return {"ok": False, "running": False, "url": None,
                     "title": None, "error": str(e), "driver": driver_name,
-                    "headed": False,
-                    "downloads_dir": str(settings.downloads_dir)}
+                    "headed": False, "bot_id": bot,
+                    "downloads_dir": downloads}
         result["driver"] = driver_name
         result["headed"] = False
-        result["downloads_dir"] = str(settings.downloads_dir)
+        result["bot_id"] = bot
+        result["downloads_dir"] = downloads
         return result
-    if _WORKER is None or not _WORKER.running:
+    worker = _peek_worker(bot)
+    if worker is None or not worker.running:
         return {"ok": True, "running": False, "url": None, "title": None,
-                "driver": driver_name, "headed": False,
-                "downloads_dir": str(settings.downloads_dir)}
+                "driver": driver_name, "headed": False, "bot_id": bot,
+                "downloads_dir": downloads}
     try:
-        result = _WORKER.status()
+        result = worker.status()
     except BrowserError as e:
         return {"ok": False, "running": False, "url": None, "title": None,
                 "error": str(e), "driver": driver_name, "headed": False,
-                "downloads_dir": str(settings.downloads_dir)}
+                "bot_id": bot, "downloads_dir": downloads}
     result["driver"] = driver_name
-    result["downloads_dir"] = str(settings.downloads_dir)
+    result["bot_id"] = bot
+    result["downloads_dir"] = downloads
     return result

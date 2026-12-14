@@ -247,7 +247,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_open",
-            "description": "Open a public web page in the isolated browser worker and return its title and text. Use it to fetch a page you want to read or research. The page opens in a hidden worker — the user cannot see it. Never tell the user you opened a page for them to look at; report only the title and text the tool returned, with the link.",
+            "description": "Open a public web page in this bot's own isolated browser (its own profile, cookies and logins — separate from every other bot) and return its title and text. Use it to fetch a page you want to read or research. The page opens in a hidden worker — the user cannot see it. Never tell the user you opened a page for them to look at; report only the title and text the tool returned, with the link.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -261,7 +261,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_read",
-            "description": "Read the text of the page currently open in the browser worker.",
+            "description": "Read the text of the page currently open in this bot's own browser.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -316,7 +316,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_close",
-            "description": "Close the browser worker. A change — the user approves the exact action on a card before it runs.",
+            "description": "Close this bot's own browser (other bots keep browsing). A change — the user approves the exact action on a card before it runs.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -1621,6 +1621,20 @@ SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill",
 def run_tool(db: Database, settings: Settings, name: str, args: dict,
              actor: str = "ora-dot", gate=None,
              skill: str | None = None, audit_events: bool = True) -> dict:
+    """Phase 5 wrapper: the whole dispatch runs inside the gate
+    bot's browser sandbox. The bot comes from the gate (server-side
+    state), never from model args — a bot cannot name another bot
+    to reach its browser."""
+    with browser.bot_scope(getattr(gate, "bot_id", None)):
+        return _run_tool_dispatch(
+            db, settings, name, args, actor=actor, gate=gate,
+            skill=skill, audit_events=audit_events)
+
+
+def _run_tool_dispatch(db: Database, settings: Settings, name: str,
+                       args: dict, actor: str = "ora-dot", gate=None,
+                       skill: str | None = None,
+                       audit_events: bool = True) -> dict:
     """Run one tool, audit the call, return its result.
 
     ``actor`` is the audit actor — "ora-dot" for the desktop, and

@@ -798,11 +798,19 @@ async def run_task(db: Database, settings, adapter, task: dict,
         # scheduled run uses general-assistant explicitly — its
         # user-facing tools are exactly the standing-approval set.
         # Publish attempts are still HELD by the gate (7.10).
+        # Phase 5: the task's bot runs the turn (its persona/skills
+        # and its own browser sandbox). A deleted bot falls back to
+        # main, like its chats did.
+        from . import bots as _bots
+
+        task_bot = _bots.get_bot(db, task.get("bot_id") or "main")
         result = await agent.run_chat_async(
             db, settings, adapter, task["instruction"],
             skill_name="general-assistant",
             skill_registry=skill_registry, actor=actor,
-            gate=Gate.schedule(task_id),
+            gate=Gate.schedule(task_id,
+                               bot_id=(task_bot or {}).get("id")),
+            bot=task_bot,
         )
         status = result.get("status", "ok")
         detail = (result.get("reply") or "")[:200]
