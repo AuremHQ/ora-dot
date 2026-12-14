@@ -136,6 +136,23 @@ def _wall(page) -> dict | None:
     return detect_wall(text, title, url)
 
 
+def _initial_page(context):
+    """The page to drive after launch. A persistent profile restores
+    its previous tabs — adding new_page() on top left the user
+    staring at two about:blank tabs (Dec 13 video). Reuse the first
+    restored page and close extra blank tabs; only create a page
+    when the context has none."""
+    pages = list(getattr(context, "pages", None) or [])
+    if not pages:
+        return context.new_page()
+    page = pages[0]
+    for extra in pages[1:]:
+        if (getattr(extra, "url", "") or "") in ("about:blank", ""):
+            with contextlib.suppress(Exception):
+                extra.close()
+    return page
+
+
 def _reply(obj: dict) -> None:
     sys.stdout.write(json.dumps(obj, default=str) + "\n")
     sys.stdout.flush()
@@ -187,7 +204,7 @@ def main() -> int:
                         proxy=proxy,
                         ignore_https_errors=ignore_https_errors,
                     )
-                    page = context.new_page()
+                    page = _initial_page(context)
                     _reply({"ok": True, "started": True, "headed": headed})
                 elif name == "open":
                     page.goto(str(cmd.get("url", "")),

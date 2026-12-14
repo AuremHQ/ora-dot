@@ -57,6 +57,10 @@ export interface ChatMessage {
   // confirmed handoff started. Set by App from the run result.
   browser_agent_offer?: { task: string } | null;
   browser_agent_run_id?: number | null;
+  // Dec 13 2026 (inline chat card): the task behind a confirmed
+  // handoff run, so the card in the thread can name it before its
+  // first poll returns.
+  browser_agent_task?: string | null;
   // Dec 2026: services this turn found not connected -> one button each.
   needs_setup?: NeedsSetup[];
   // Lane A (10.1): measured reply timing, set by App from the run
@@ -1144,11 +1148,14 @@ export interface BrowserAgentRun {
   task: string;
   driver: string;
   status:
+    | "queued"
+    | "pending"
     | "running"
     | "awaiting_approval"
     | "done"
     | "stopped"
     | "failed"
+    | "error"
     | "needs_user";
   conversation_id: string | null;
   pending_approval_id: number | null;
@@ -1166,6 +1173,16 @@ export interface BrowserAgentRun {
   // Lane K (5.4): the honest hand-off line when the run stopped at
   // a wall (status "needs_user").
   detail: string;
+  // Dec 13 2026 (inline chat card): live progress fields the run
+  // API may carry. All optional — older backends omit them and the
+  // card derives turn/current URL from `steps` instead. `progress`
+  // is a plain-language line, or a number (0..1 fraction or 0..100).
+  turn?: number | null;
+  current_url?: string | null;
+  progress?: string | number | null;
+  error?: string | null;
+  screenshot_url?: string | null;
+  result?: string | null;
 }
 
 // Lane K — capture + watch + docs-watch types.

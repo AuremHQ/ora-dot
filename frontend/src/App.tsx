@@ -28,6 +28,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
+import BrowserChatCard from "./components/BrowserChatCard";
 import ChatExportMenu from "./components/ChatExportMenu";
 import ChatHistoryPanel from "./components/ChatHistoryPanel";
 import CitedSourcesPane from "./components/CitedSourcesPane";
@@ -152,9 +153,23 @@ export default function App() {
   // below; only messages loaded from the server carry an id.
   const [histOpen, setHistOpen] = useState(false);
   const [branchBusy, setBranchBusy] = useState(false);
-  // Browser Agent prefill from a chat handoff offer.
-  const [browserAgentTask, setBrowserAgentTask] = useState("");
-  const [browserAgentRunId, setBrowserAgentRunId] = useState<number | null>(null);
+  // Inline browser-task cards in the chat thread (Dec 13 2026):
+  // run ids whose approval prompt is shown inside the thread card,
+  // so the bottom dock never shows the same prompt twice. Cards
+  // register on mount and unregister on unmount (dock fallback).
+  const [inlineBrowserRunIds, setInlineBrowserRunIds] = useState<number[]>([]);
+  const handleInlineBrowserRun = useCallback(
+    (runId: number, active: boolean) => {
+      setInlineBrowserRunIds((prev) =>
+        active
+          ? prev.includes(runId)
+            ? prev
+            : [...prev, runId]
+          : prev.filter((id) => id !== runId),
+      );
+    },
+    [],
+  );
   // Lane A (streaming + context): the live streamed text for this
   // turn (from the SSE stream — faster than the 700 ms poll), the
   // context usage of the current conversation (the meter), the GPU
@@ -336,7 +351,6 @@ export default function App() {
     // Explicit user action only — nothing ever clears a chat on its own.
     setChat([]);
     setConversationId(null);
-    setBrowserAgentRunId(null);
   }
 
   const loadAudit = useCallback(() => {
@@ -754,6 +768,7 @@ export default function App() {
                   browser_agent_offer: s.result!.browser_agent_offer ?? null,
                   needs_setup: s.result!.needs_setup ?? [],
                   browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
+                  browser_agent_task: s.result!.browser_agent_task ?? null,
                   received_at: new Date().toISOString(),
                   run_id: s.run_id,
                   // Lane A (10.1): measured timing, from the run itself.
@@ -1954,8 +1969,10 @@ export default function App() {
   // run id when the run finished, or the turn still running. A
   // pending chat approval with no matching turn (reloaded chat,
   // cancelled run) falls back to the end of the thread. Everything
-  // else — browser-agent steps, scheduled runs, other conversations
-  // — stays in the bottom dock (firstWaiting below).
+  // else — scheduled runs, other conversations, and browser-agent
+  // steps with no inline card in this thread — stays in the bottom
+  // dock (firstWaiting below). Browser steps for a run shown in a
+  // BrowserChatCard render inside that card instead.
   const turnRunIds = new Set(
     chat.map((m) => m.run_id).filter((id): id is string => Boolean(id)),
   );
@@ -1984,10 +2001,20 @@ export default function App() {
       .map((a) => a.id),
     ...fallbackInThread.map((a) => a.id),
   ]);
+  const inlineBrowserIds = new Set([
+    ...inlineBrowserRunIds,
+    ...chat
+      .map((m) => m.browser_agent_run_id)
+      .filter((id): id is number => typeof id === "number"),
+  ]);
   const firstWaiting = approvals.find(
     (a) =>
       (a.status === "pending" || a.status === "awaiting_second") &&
-      !inThreadIds.has(a.id),
+      !inThreadIds.has(a.id) &&
+      !(
+        a.run_id?.startsWith("browser-agent-") &&
+        inlineBrowserIds.has(Number(a.run_id.replace("browser-agent-", "")))
+      ),
   );
   const headerTitle =
     SECTIONS.find((s) => s.id === section)?.label ??
@@ -2503,34 +2530,28 @@ export default function App() {
                         items={m.needs_setup}
                         onOpen={(s) => setSection(s as SectionId)}
                       />
-                      {m.browser_agent_offer && (
-                        <div className="actions">
-                          <button
-                            type="button"
-                            className="btn primary"
-                            onClick={() => {
-                              setBrowserAgentTask(m.browser_agent_offer!.task);
-                              setBrowserAgentRunId(null);
-                              setSection("browser-agent");
-                            }}
-                          >
-                            Open in Browser Agent
-                          </button>
-                        </div>
-                      )}
-                      {m.browser_agent_run_id && (
-                        <div className="actions">
-                          <button
-                            type="button"
-                            className="btn primary"
-                            onClick={() => {
-                              setBrowserAgentRunId(m.browser_agent_run_id ?? null);
-                              setSection("browser-agent");
-                            }}
-                          >
-                            Open Browser Agent run #{m.browser_agent_run_id}
-                          </button>
-                        </div>
+                      {/* Dec 13 2026: browser tasks stay in THIS
+                          chat window — one inline card with
+                          start/stop/take-control/watch/screenshot/
+                          status/progress/result/approval. No
+                          navigation to the Browser Agent page, no
+                          second Start press there. */}
+                      {(m.browser_agent_offer || m.browser_agent_run_id) && (
+                        <BrowserChatCard
+                          task={
+                            m.browser_agent_offer?.task ??
+                            m.browser_agent_task ??
+                            null
+                          }
+                          initialRunId={m.browser_agent_run_id ?? null}
+                          approvals={approvals}
+                          onApprove={handleApprove}
+                          onReject={handleReject}
+                          onUndo={handleUndo}
+                          helloRequired={helloStatus?.hello_approvals ?? false}
+                          onSaveSecret={handleSaveSecret}
+                          onRunActiveChange={handleInlineBrowserRun}
+                        />
                       )}
                       {m.ran && (
                         <p className="ran-note">
@@ -3155,9 +3176,6 @@ export default function App() {
             onReject={handleReject}
             onUndo={handleUndo}
             helloRequired={helloStatus?.hello_approvals ?? false}
-            initialTask={browserAgentTask}
-            initialRunId={browserAgentRunId}
-            onTaskConsumed={() => setBrowserAgentTask("")}
           />
         ) : section === "approvals" ? (
           <div className="section">

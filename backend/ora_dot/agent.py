@@ -20,6 +20,7 @@ nothing is called an "undo".
 import asyncio
 import contextlib
 import json
+import re
 import sqlite3
 import uuid
 
@@ -600,13 +601,257 @@ def _web_search_failure_note(result: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Reply leak sanitizer (L3, Dec 13): the user-visible reply is clean
+# natural text, never internal reasoning / tool JSON / the structured
+# envelope. Root cause of the video leak ("{I searched the web but
+# could not verify... What actually ran: web_search}"): every skill
+# prompt asks the model for ONE JSON object
+# (skills.structured_instruction), and the final reply was that raw
+# model text saved/returned verbatim — sync_reply_to_structured even
+# rewrites the JSON back into it. Tool details belong in the
+# `structured` / `actions` metadata, the audit log, and cards; the
+# reply text keeps only the prose, including the honesty content
+# (could-not-verify, approval waiting, sources, unverified notes).
+# Naming a tool in plain prose ("I can write with write_file") is
+# user-facing capability text, not a leak, and is kept.
+# ---------------------------------------------------------------------------
+
+# Structured fields that are internal bookkeeping, never reply prose.
+_INTERNAL_REPLY_KEYS = {
+    "actions_taken", "tool_calls", "tools_used", "tools",
+    "function_call", "reasoning", "thinking", "internal", "debug",
+    "trace", "files_read", "model_said",
+}
+# Every skill output field (backend/ora_dot/skills/*.json) plus the
+# internal keys: a JSON object carrying any of these is the skill
+# envelope, not content the user asked for. A JSON object with none
+# of them ({"name": "spg", "rooms": 12}) is left untouched.
+_ENVELOPE_KEYS = _INTERNAL_REPLY_KEYS | {
+    "answer", "summary", "diagnosis", "verdict", "confirmation",
+    "file", "key_points", "notes", "sources", "unverified",
+    "outstanding", "downloads", "files_written", "components_used",
+    "issues", "suggestions", "changes", "verification",
+    "differences", "open_questions", "tasks", "files_changed",
+    "checks", "moves", "schedule", "findings", "numbers", "steps",
+    "unknowns", "test_results",
+}
+_PROSE_SALVAGE_KEYS = ("answer", "summary", "diagnosis", "verdict",
+                       "confirmation")
+_THINK_BLOCK_RE = re.compile(
+    r"<(think|thinking|reasoning)>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_THINK_OPEN_RE = re.compile(
+    r"<(think|thinking|reasoning)>.*\Z", re.IGNORECASE | re.DOTALL)
+# Internal summary sections the model appends ("What actually ran:
+# web_search" in the video). Dropped as a paragraph, wherever they
+# start; surrounding prose paragraphs survive.
+_INTERNAL_SECTION_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*#>]+[ \t]*)?"
+    r"(?:what actually ran|tools used|tool calls?|actions taken|"
+    r"internal reasoning|reasoning|thinking|internal note|debug)"
+    r"[ \t]*:.*?(?:\n[ \t]*\n|\Z)",
+    re.DOTALL)
+_INTERNAL_INLINE_RE = re.compile(
+    r"(?i)[ \t]+(?:what actually ran|tools used|tool calls?|"
+    r"actions taken)[ \t]*:.*?(?=\n[ \t]*\n|\Z)",
+    re.DOTALL)
+_FENCED_JSON_RE = re.compile(
+    r"```(?:json)?[ \t]*\n(\{.*?\})[ \t]*\n```", re.DOTALL)
+_LEAK_HINT_RE = re.compile(
+    r"[{<]|what actually ran|tools used|tool calls?|actions taken|"
+    r"^\s*(?:reasoning|thinking|internal note|debug)\s*:",
+    re.IGNORECASE | re.MULTILINE)
+
+
+def _is_tool_json(obj: dict) -> bool:
+    """A tool-call / tool-result blob, not user content."""
+    keys = set(obj)
+    if keys & {"tool", "tool_calls", "function_call", "function"}:
+        return True
+    # Tool-result shape: {"ok": ..., "results"/"error"/"approval": ...}
+    return "ok" in keys and bool(
+        keys & {"results", "error", "approval", "backend_errors"})
+
+
+def _render_structured_prose(structured: dict) -> str:
+    """Clean prose from the verified structured fields: string fields
+    as paragraphs, string lists as bullets, internal fields dropped
+    (they stay in the `structured` metadata for cards/audit)."""
+    parts: list[str] = []
+    for key, value in (structured or {}).items():
+        if key in _INTERNAL_REPLY_KEYS or value in ("", [], None):
+            continue
+        if isinstance(value, str):
+            text = _strip_internal_text(value).strip()
+            if text:
+                parts.append(text)
+        elif isinstance(value, list):
+            items = []
+            for item in value:
+                if isinstance(item, (str, int, float)) \
+                        and str(item).strip():
+                    cleaned = _strip_internal_text(str(item)).strip()
+                    if cleaned:
+                        items.append(f"- {cleaned}")
+            if items:
+                parts.append("\n".join(items))
+    return "\n\n".join(parts)
+
+
+def _salvage_malformed_envelope(text: str) -> str | None:
+    """Prose from a truncated/malformed envelope the JSON parser
+    rejected, e.g. '{"answer": "...", "actions_taken": ["web_search'
+    or the video shape '{I searched ... What actually ran: ...}'.
+    None when the text is not envelope-shaped at all."""
+    stripped = text.lstrip()
+    if not stripped.startswith("{"):
+        return None
+    # A balanced JSON object with no envelope keys is content the
+    # user asked for — never salvage/unwrap it.
+    raw = skills._find_json_object(stripped)
+    if raw is not None:
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and not (set(obj) & _ENVELOPE_KEYS):
+            return None
+    for key in _PROSE_SALVAGE_KEYS:
+        m = re.search(rf'"{key}"\s*:\s*"((?:\\.|[^"\\])*)', text)
+        if m:
+            raw = m.group(1)
+            try:
+                return json.loads(f'"{raw}"')
+            except ValueError:
+                return raw.replace('\\"', '"').replace("\\n", "\n")
+    if re.search(r'"(?:' + "|".join(sorted(_ENVELOPE_KEYS)) + r')"\s*:',
+                 text):
+        # Envelope keys but no salvageable prose field: the rest is
+        # internal bookkeeping, not an answer.
+        return ""
+    # "{<prose> ...}" — a brace wrapped around plain words.
+    inner = stripped[1:].strip()
+    if inner.endswith("}"):
+        inner = inner[:-1].strip()
+    return inner
+
+
+def _strip_internal_text(text: str) -> str:
+    """Remove reasoning blocks, tool JSON, envelope JSON, and
+    internal summary sections from model text; keep the prose."""
+    if not text or not _LEAK_HINT_RE.search(text):
+        # Plain prose is returned byte-for-byte (streamed partials
+        # keep their trailing space; existing stop tests assert it).
+        return text or ""
+    out = _THINK_BLOCK_RE.sub("", text)
+    out = _THINK_OPEN_RE.sub("", out)
+
+    def _fence(m: re.Match) -> str:
+        try:
+            obj = json.loads(m.group(1))
+        except ValueError:
+            return m.group(0)
+        if isinstance(obj, dict) and _is_tool_json(obj):
+            return ""
+        if isinstance(obj, dict) and set(obj) & _ENVELOPE_KEYS:
+            return _render_structured_prose(obj)
+        return m.group(0)
+
+    out = _FENCED_JSON_RE.sub(_fence, out)
+    # Embedded JSON objects: envelope -> its prose, tool blob -> gone,
+    # any other JSON (content the user asked for) -> untouched.
+    pos = 0
+    while True:
+        start = out.find("{", pos)
+        if start < 0:
+            break
+        raw = skills._find_json_object(out[start:])
+        if raw is None:
+            break  # unbalanced: malformed-envelope salvage below
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            pos = start + len(raw)
+            continue
+        if isinstance(obj, dict) and _is_tool_json(obj):
+            replacement = ""
+        elif isinstance(obj, dict) and set(obj) & _ENVELOPE_KEYS:
+            replacement = _render_structured_prose(obj)
+        else:
+            pos = start + len(raw)
+            continue
+        out = out[:start] + replacement + out[start + len(raw):]
+        pos = start + len(replacement)
+    salvaged = _salvage_malformed_envelope(out.strip()) \
+        if out.strip().startswith("{") else None
+    if salvaged is not None:
+        out = salvaged
+    # Approval gates stay visible: if a dropped internal section was
+    # carrying the approval-waiting meaning, keep that meaning in
+    # clean words (the card itself rides in pending_approvals).
+    dropped = " ".join(_INTERNAL_SECTION_RE.findall(out)
+                       + _INTERNAL_INLINE_RE.findall(out))
+    out = _INTERNAL_SECTION_RE.sub("", out)
+    out = _INTERNAL_INLINE_RE.sub("", out)
+    if "approval" in dropped.lower() and "approval" not in out.lower():
+        out = (out.rstrip() + "\n\nNothing has run yet — the step is "
+               "waiting for your approval on its card.").strip()
+    out = re.sub(r"[ \t]*\{\s*\Z", "", out)  # trailing lone brace
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip().strip("{}").strip() \
+        if out.strip() in ("{", "}", "{}") else out.strip()
+
+
+def sanitize_user_reply(reply, structured=None, *, fallback=True) -> str:
+    """The final-reply boundary: clean natural text for the user.
+
+    With verified `structured` fields, the reply is rendered from
+    them (prose around the envelope — e.g. the deterministic Browser
+    Agent offer appended after it — is kept, cleaned). Without, the
+    model text itself is stripped of reasoning/tool/envelope leaks.
+    Honesty content survives: a reply that was ONLY internal text
+    falls back to the could-not-verify wording when that was its
+    meaning, else a plain no-clean-answer line — never the leak,
+    never an empty bubble. fallback=False (streamed/cancelled
+    partials) returns "" instead so no placeholder flashes."""
+    if not isinstance(reply, str) or not reply.strip():
+        return reply if isinstance(reply, str) else ""
+    if isinstance(structured, dict) and structured:
+        rendered = _render_structured_prose(structured)
+        raw = skills._find_json_object(reply)
+        head = tail = ""
+        if raw and raw in reply:
+            i = reply.index(raw)
+            head = _strip_internal_text(reply[:i]).strip()
+            tail = _strip_internal_text(reply[i + len(raw):]).strip()
+        parts = [p for p in (head, rendered, tail) if p]
+        # Head/tail that merely repeat the rendered prose add nothing.
+        if rendered and head and head in rendered:
+            parts.remove(head)
+        cleaned = "\n\n".join(parts)
+        if cleaned:
+            return cleaned
+    else:
+        cleaned = _strip_internal_text(reply)
+        if cleaned:
+            return cleaned
+    if not fallback:
+        return ""
+    if "could not verify" in reply.lower():
+        return citations.COULD_NOT_VERIFY_TEXT
+    return ("I don't have a clean answer for that yet — "
+            "please ask me again.")
+
+
 def cancel_note(partial: str) -> str:
     """History text for a stopped run (lane A, 1.15: Stop keeps the
     partial reply). The streamed text so far is kept, followed by the
     cancellation marker — so the partial is readable but never looks
     like a finished answer. With no streamed text, the marker alone
     is saved, exactly as before (existing stop tests assert that)."""
-    text = (partial or "").strip()
+    # L3: a stopped partial gets the same leak sanitizer — history
+    # never keeps reasoning/tool/envelope text either.
+    text = sanitize_user_reply(partial or "", fallback=False).strip()
     if not text:
         return CANCELLED_MARKER
     return text + "\n\n" + CANCELLED_MARKER
@@ -681,7 +926,10 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
             async for chunk in stream:
                 msg = chunk
                 if run is not None and chunk.get("content"):
-                    run.set_partial(str(chunk.get("content") or ""))
+                    # L3: streamed partial is user-visible too —
+                    # never show reasoning/tool/envelope text live.
+                    run.set_partial(sanitize_user_reply(
+                        str(chunk.get("content") or ""), fallback=False))
                 # G23 (Part E): Stop must REALLY abort the generate,
                 # not just hide the UI. The stop endpoint cancels the
                 # worker task, which normally throws into this loop
@@ -1378,7 +1626,8 @@ async def run_chat_async(
                 "model_fallback": model_fallback,
                 "failure": None}
     except OllamaError as e:
-        reply = f"I could not reach the local model: {e}"
+        reply = sanitize_user_reply(
+            f"I could not reach the local model: {e}")
         if persist:
             audit.log_event(db, actor=actor, kind="chat", action="reply",
                             target=cid, detail=reply, status="failed",
@@ -1737,6 +1986,10 @@ async def run_chat_async(
     # write behind it is dropped, not reported).
     structured = claim_guard.verify_structured(structured, actions)
     reply = claim_guard.sync_reply_to_structured(reply, structured)
+    # L3 leak sanitizer at the final-reply boundary: structured /
+    # actions / audit keep the tool details as metadata; the saved
+    # and returned reply is clean natural text only.
+    reply = sanitize_user_reply(reply, structured)
     if persist:
         save_message(db, cid, "assistant", reply)
         audit.log_event(db, actor=actor, kind="skill", action=skill.name,
