@@ -120,10 +120,12 @@ __all__ = [
     "UnavailableEngine",
     "VoiceError",
     "VoiceFailure",
+    "available_voices",
     "detect_engines",
     "get_registry",
     "measure_echo_false_turns",
     "pcm16_to_wav",
+    "resolve_bot_voice",
     "resolve_stt_language",
     "resolve_tts_voice",
     "wav_to_pcm16",
@@ -315,6 +317,33 @@ def resolve_tts_voice(reply_language: str) -> str:
                  "added.",
             retryable=False)
     return voice
+
+
+def resolve_bot_voice(bot_voice: str | None,
+                      reply_language: str) -> str:
+    """The Piper voice a bot speaks with (Phase 6): the bot's own
+    voice when it picked one, else today's reply-language default.
+    The bot voice was format-validated at save time (bots.py); a
+    voice that is not downloaded fails honestly in PiperEngine,
+    never a cloud fallback."""
+    voice = (bot_voice or "").strip()
+    if voice:
+        return voice
+    return resolve_tts_voice(reply_language)
+
+
+def available_voices(data_dir: str | Path) -> list[str]:
+    """Downloaded Piper voices on this PC: ``<id>.onnx`` +
+    ``<id>.onnx.json`` pairs in ``<data_dir>/voices``. A half
+    download (model without config) is not offered."""
+    voices_dir = Path(data_dir) / "voices"
+    if not voices_dir.is_dir():
+        return []
+    out = []
+    for model in sorted(voices_dir.glob("*.onnx")):
+        if (voices_dir / f"{model.name}.json").exists():
+            out.append(model.name[: -len(".onnx")])
+    return out
 
 
 # --- engine protocols -----------------------------------------------------
@@ -625,6 +654,7 @@ def detect_engines(data_dir: str | Path) -> dict:
                        "docs/local-voice-setup.md.")
     tts = {
         "engine": "piper",
+        "available_voices": available_voices(data_dir),
         "installed": bool(piper_bin) and any(
             v["downloaded"] for v in voices.values()),
         "binary": bool(piper_bin),

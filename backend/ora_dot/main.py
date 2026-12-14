@@ -43,6 +43,7 @@ from .api import (
     notifications_router,
     pairing_router,
     permissions_router,
+    playbook_router,
     plugins_router,
     profile_router,
     projects_router,
@@ -163,6 +164,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(chat_router)
     app.include_router(bots_router)
+    app.include_router(playbook_router)
     app.include_router(projects_router)
     app.include_router(prompts_router)
     app.include_router(citations_router)

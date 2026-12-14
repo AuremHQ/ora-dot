@@ -44,6 +44,7 @@ from .. import (
     notes,
     pairing,
     permissions,
+    playbook,
     plugin_loader,
     profile,
     projects,
@@ -965,6 +966,9 @@ class BotCreate(BaseModel):
     instructions: str = ""
     model: str = ""
     skills: list[str] | None = None
+    # Phase 6: the bot's own local Piper voice id; "" = the
+    # reply-language default voice.
+    voice: str = ""
 
 
 class BotUpdate(BaseModel):
@@ -973,6 +977,7 @@ class BotUpdate(BaseModel):
     instructions: str | None = None
     model: str | None = None
     skills: list[str] | None = None
+    voice: str | None = None
 
 
 class BotDeleteRequest(BaseModel):
@@ -1013,7 +1018,7 @@ def create_bot_endpoint(body: BotCreate, request: Request):
     result = bots.create_bot(
         db, body.name, job=body.job, instructions=body.instructions,
         model=model, skills=body.skills,
-        skill_names=_skill_names(request))
+        skill_names=_skill_names(request), voice=body.voice)
     if not result.get("ok"):
         return JSONResponse({"error": result["error"]}, status_code=400)
     return result
@@ -1031,7 +1036,8 @@ def update_bot_endpoint(bot_id: str, body: BotUpdate, request: Request):
     result = bots.update_bot(
         db, bot_id, name=body.name, job=body.job,
         instructions=body.instructions, model=model,
-        skills=body.skills, skill_names=_skill_names(request))
+        skills=body.skills, skill_names=_skill_names(request),
+        voice=body.voice)
     if not result.get("ok"):
         code = 404 if "not found" in result["error"] else 400
         return JSONResponse({"error": result["error"]}, status_code=code)
@@ -1059,6 +1065,69 @@ def delete_bot_endpoint(bot_id: str, body: BotDeleteRequest,
     result["sandbox"] = browser.delete_bot_sandbox(
         _settings(request), bot_id)
     return result
+
+
+# --- Phase 6: team playbooks (one Markdown file) ---------------------------
+# Export the whole setup (bots + skills + automations) as one
+# Markdown file; import is preview -> confirm + plan_hash -> apply.
+# Nothing overwrites silently, automations land disabled, and no
+# secret ever travels in the file (see playbook.py).
+
+playbook_router = APIRouter()
+
+
+class PlaybookImport(BaseModel):
+    markdown: str
+    plan_hash: str = ""
+    confirm: bool = False
+
+
+def _playbook_context(request: Request):
+    """(installed model names or None, downloaded voice ids).
+    Ollama unreachable = None: models are then kept as written,
+    never cleared on a guess."""
+    try:
+        installed = {m.get("name", "")
+                     for m in _adapter(request).list_models()
+                     if isinstance(m, dict)}
+        installed.discard("")
+    except Exception:  # noqa: BLE001 — Ollama down is normal
+        installed = None
+    voices = set(local_voice.available_voices(
+        _settings(request).data_dir))
+    return installed, voices
+
+
+@playbook_router.get("/api/playbook/export")
+def export_playbook_endpoint(request: Request):
+    markdown = playbook.export_playbook(
+        _db(request), request.app.state.skills)
+    audit.log_event(_db(request), actor=access.request_actor(request),
+                    kind="playbook", action="export",
+                    target="dot-playbook", detail="", status="ok")
+    return {"ok": True, "filename": "dot-playbook.md",
+            "markdown": markdown}
+
+
+@playbook_router.post("/api/playbook/preview")
+def preview_playbook_endpoint(body: PlaybookImport, request: Request):
+    installed, voices = _playbook_context(request)
+    return playbook.preview_import(
+        _db(request), body.markdown, request.app.state.skills,
+        installed_models=installed, downloaded_voices=voices)
+
+
+@playbook_router.post("/api/playbook/apply")
+def apply_playbook_endpoint(body: PlaybookImport, request: Request):
+    if not body.confirm:
+        return {"ok": False,
+                "error": "preview first, then confirm the apply — "
+                         "nothing imports without your approval"}
+    installed, voices = _playbook_context(request)
+    return playbook.apply_import(
+        _db(request), body.markdown, body.plan_hash,
+        request.app.state.skills,
+        installed_models=installed, downloaded_voices=voices)
 
 
 class ToolRequest(BaseModel):
@@ -3357,9 +3426,23 @@ def get_voice_echo(request: Request):
     return local_voice.measure_echo_false_turns()
 
 
+@voice_router.get("/api/voice/voices")
+def list_voices_endpoint(request: Request):
+    """Downloaded local Piper voices + the reply-language defaults
+    (Phase 6: the per-bot voice picker offers only real voices)."""
+    return {
+        "voices": local_voice.available_voices(
+            _settings(request).data_dir),
+        "defaults": dict(local_voice.REPLY_TO_PIPER_VOICE),
+    }
+
+
 class VoiceSpeakRequest(BaseModel):
     text: str
     reply_language: str | None = None
+    # Phase 6: speak in this bot's own voice. Empty = the
+    # reply-language default, exactly as before.
+    bot_id: str | None = None
 
 
 @voice_router.post("/api/voice/speak")
@@ -3385,8 +3468,19 @@ def speak_voice(body: VoiceSpeakRequest, request: Request):
                 "retryable": False}
     stored = voice_settings.get_voice_settings(db)
     reply_language = body.reply_language or stored["reply_language"]
+    bot_voice = ""
+    if body.bot_id:
+        bot = bots.get_bot(db, body.bot_id)
+        if bot is None:
+            return {"ok": False,
+                    "error": f"bot {body.bot_id} not found",
+                    "hint": "Pick a bot from the roster, then read "
+                            "aloud again.",
+                    "retryable": False, "text_to_read": text}
+        bot_voice = bot.get("voice") or ""
     try:
-        voice_id = local_voice.resolve_tts_voice(reply_language)
+        voice_id = local_voice.resolve_bot_voice(
+            bot_voice, reply_language)
         registry = local_voice.get_registry(settings.data_dir)
         wav = registry.tts.synthesize(text, voice_id)
     except local_voice.VoiceError as exc:
@@ -3399,7 +3493,9 @@ def speak_voice(body: VoiceSpeakRequest, request: Request):
         return result
     audit.log_event(db, actor=access.request_actor(request),
                     kind="voice", action="speak", target=reply_language,
-                    detail=f"voice={voice_id} chars={len(text)}",
+                    detail=(f"voice={voice_id} chars={len(text)}"
+                            + (f" bot={body.bot_id}"
+                               if body.bot_id else "")),
                     status="ok")
     return Response(content=wav, media_type="audio/wav",
                     headers={"Content-Disposition":

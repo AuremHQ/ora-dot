@@ -70,6 +70,8 @@
   skill subset); conversations.bot_id says which bot a thread
   belongs to ('main' = the one assistant Dot has always been).
   Deleting a bot moves its chats to main; chats are never deleted.
+- bots.voice (v24): per-bot Piper voice id (Phase 6); '' means the
+  reply-language default voice, exactly as before.
 Plain sqlite3, one connection per operation, guarded by a lock.
 """
 
@@ -77,7 +79,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -893,6 +895,9 @@ CREATE TABLE IF NOT EXISTS bots (
     job TEXT NOT NULL DEFAULT '',
     instructions TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',
+    -- voice arrived in v24; it is in the CREATE too so a bots
+    -- table recreated by v21 (record deleted) is never missing it.
+    voice TEXT NOT NULL DEFAULT '',
     skills_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -994,6 +999,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_reminders_seen
     ON calendar_reminders(event_id, event_start);
 """)
 
+    @staticmethod
+    def _migrate_v24(conn: sqlite3.Connection) -> None:
+        """Idempotent v24 migration: per-bot Piper voice (Phase 6,
+        voices + playbooks).
+
+        bots.voice is the bot's own local Piper voice id; '' means
+        the reply-language default, exactly the pre-Phase-6
+        behaviour. ALTER TABLE ... ADD COLUMN only when missing.
+        On a fresh database the bots table is created by v21 in the
+        same init, so the column check works there too.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(bots)")}
+        if existing and "voice" not in existing:
+            conn.execute(
+                "ALTER TABLE bots ADD COLUMN voice "
+                "TEXT NOT NULL DEFAULT ''")
+
 
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
@@ -1025,6 +1048,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_reminders_seen
 #   v22 is Phase 2 (triggers: scheduled_tasks trigger columns +
 #   trigger_events).
 #   v23 is Phase 4 (connected apps: calendar_reminders seen-set).
+#   v24 is Phase 6 (voices + playbooks: bots.voice).
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
@@ -1042,6 +1066,7 @@ MIGRATIONS = [
     (21, Database._migrate_v21),
     (22, Database._migrate_v22),
     (23, Database._migrate_v23),
+    (24, Database._migrate_v24),
 ]
 
 
