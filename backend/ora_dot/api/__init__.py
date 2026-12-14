@@ -122,7 +122,8 @@ def diagnostics_endpoint(request: Request):
     """Self-diagnostics: why Dot will not start / is stuck, in
     plain words with a fix hint per problem (port, Ollama, model,
     data folder, database lock, disk, frontend)."""
-    return diagnostics.run_diagnostics(_settings(request))
+    return diagnostics.run_diagnostics(_settings(request),
+                                       self_running=True)
 
 
 @health_router.get("/api/models")

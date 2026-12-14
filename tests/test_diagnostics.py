@@ -79,3 +79,14 @@ def test_real_port_probe_sees_listener():
     finally:
         sock.close()
     assert diagnostics.port_in_use("127.0.0.1", port) is False
+
+
+def test_port_check_ok_when_dot_itself_running(tmp_path):
+    report = diagnostics.run_diagnostics(
+        _settings(tmp_path),
+        ollama_probe=lambda url: (True, ["qwen3:8b"]),
+        port_probe=lambda host, port: True,
+        self_running=True)
+    check = _by_id(report)["port"]
+    assert check["status"] == "ok"
+    assert "running" in check["message"]
