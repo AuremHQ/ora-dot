@@ -63,6 +63,10 @@ KNOWN_TOOLS = {
     # Lane G (connectors): Gmail tools. Reads run at once; draft and
     # send are gated changes (see gates.MUTATING_TOOLS).
     "gmail_search", "gmail_read", "gmail_draft", "gmail_send",
+    # Phase 4 (connected apps): Google Calendar tools. The read
+    # runs at once; the create is a gated change (see
+    # gates.MUTATING_TOOLS) and is held in scheduled runs.
+    "calendar_list_events", "calendar_create_event",
     # T5-read (dot-gaps gap 1/5a): GitHub READ tools. Reads run at
     # once. T5-write adds the visibility-change tool below — a
     # change, gated (see gates.MUTATING_TOOLS).
@@ -95,7 +99,7 @@ BROWSER_ACTION_VERBS = (
 
 FALLBACK_SKILL = "general-assistant"
 
-# The 21-skill starter pack, in order. Order is the tie-breaker when two
+# The 22-skill starter pack, in order. Order is the tie-breaker when two
 # skills match the same number of keywords. casual-chat is LAST on
 # purpose: its greeting keywords ("hello", "hey") are substrings of
 # ordinary words ("they"), so any other skill that scores at all wins
@@ -129,6 +133,12 @@ STARTER_SKILLS = [
     "schedule-task",
     "browser-agent",
     "email-assistant",
+    # Phase 4 (connected apps): calendar-assistant joins as the
+    # 22nd skill, right after email-assistant — the two Google
+    # connectors sit together. Its keywords (calendar, meeting,
+    # appointment, event) never steal schedule-task's words
+    # ("schedule", "remind me"), so placement here is safe.
+    "calendar-assistant",
     # House rule (human talk): a 0-tool skill for open-ended human
     # conversation — feelings, jokes, "how are you". It sits just
     # before casual-chat so a greeting still wins its own tie, and

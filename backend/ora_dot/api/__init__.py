@@ -31,6 +31,7 @@ from .. import (
     dpapi,
     gates,
     gmail,
+    google_calendar,
     gui,
     hello,
     live_voice,
@@ -3873,6 +3874,120 @@ def gmail_send_endpoint(body: GmailCompose, request: Request):
         return denied
     return _gmail_gated(request, "gmail_send", {
         "to": body.to, "subject": body.subject, "body": body.body})
+
+
+# --- Google Calendar (Phase 4, item 8.2) -------------------------------------
+# Same shape as Gmail above: connect opens Google's own sign-in
+# (same desktop OAuth client, calendar scopes), reads run at once,
+# and a create opens the approval card instead of executing.
+
+@connectors_router.get("/api/connectors/google-calendar/status")
+def calendar_status_endpoint(request: Request):
+    return google_calendar.status(_settings(request), _db(request))
+
+
+@connectors_router.get("/api/connectors/google-calendar/connect")
+def calendar_connect_endpoint(request: Request):
+    denied = _local_only(request, "Google Calendar connect")
+    if denied is not None:
+        return denied
+    return google_calendar.start_connect(_settings(request))
+
+
+@connectors_router.get("/api/connectors/google-calendar/callback")
+def calendar_callback_endpoint(request: Request, code: str = "",
+                               state: str = ""):
+    # Google redirects the user's own browser here after sign-in,
+    # exactly like the Gmail callback.
+    result = google_calendar.finish_connect(
+        _settings(request), _db(request), code, state)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="connector",
+                        action="google_calendar_connect",
+                        target=result.get("account") or "", detail="",
+                        status="ok")
+        body = ("<h1>Google Calendar connected</h1><p>Dot can now "
+                "see your upcoming events and, with your approval "
+                "each time, add new ones as "
+                f"{result.get('account') or 'your account'}. "
+                "Upcoming events will also appear in Dot's chat "
+                "before they start.</p>"
+                "<p>You can close this tab and go back to Dot.</p>")
+    else:
+        body = (f"<h1>Google Calendar sign-in failed</h1>"
+                f"<p>{result.get('error', '')}</p>"
+                "<p>Go back to Dot's Connectors pane and press "
+                "Connect again.</p>")
+    return HTMLResponse(
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>ORA dot — Google Calendar</title></head><body "
+        "style='font-family:sans-serif;max-width:560px;margin:60px auto'>"
+        f"{body}</body></html>")
+
+
+class CalendarDisconnect(BaseModel):
+    confirm: bool = False
+    confirm_again: bool = False
+
+
+@connectors_router.post("/api/connectors/google-calendar/disconnect")
+def calendar_disconnect_endpoint(body: CalendarDisconnect,
+                                 request: Request):
+    denied = _local_only(request, "Google Calendar disconnect")
+    if denied is not None:
+        return denied
+    result = google_calendar.disconnect(
+        _settings(request), _db(request),
+        confirm=body.confirm, confirm_again=body.confirm_again)
+    if result.get("ok"):
+        audit.log_event(_db(request), actor="user", kind="connector",
+                        action="google_calendar_disconnect",
+                        target="google-calendar", detail="", status="ok")
+    return result
+
+
+@connectors_router.get("/api/connectors/google-calendar/events")
+def calendar_events_endpoint(request: Request, days_ahead: int = 7,
+                             q: str = "", max_results: int = 25):
+    return google_calendar.get_service(
+        _settings(request), _db(request)).list_events(
+            days_ahead=days_ahead, query=q, max_results=max_results)
+
+
+class CalendarCreate(BaseModel):
+    title: str
+    start: str
+    end: str = ""
+    description: str = ""
+    location: str = ""
+
+
+@connectors_router.post("/api/connectors/google-calendar/events")
+def calendar_create_endpoint(body: CalendarCreate, request: Request):
+    """Create an event from the API: open the approval card, do NOT
+    execute. The user approves it in Approvals, which runs it
+    through tools.run_tool — same rule as a Gmail send."""
+    denied = _local_only(request, "Google Calendar create")
+    if denied is not None:
+        return denied
+    db = _db(request)
+    args = {"title": body.title, "start": body.start, "end": body.end,
+            "description": body.description, "location": body.location}
+    what, why, files, kind = gates.describe_tool_call(
+        "calendar_create_event", args)
+    approval = gates.create_approval(
+        db, tool="calendar_create_event", args=args, what=what,
+        why=why, files=files, kind=kind, source="api", run_id=None,
+        conversation_id=None)
+    audit.log_event(db, actor=access.request_actor(request),
+                    kind="connector",
+                    action="calendar_create_event_needs_approval",
+                    target=str(body.title)[:200], detail="",
+                    status="pending")
+    return {"ok": False, "needs_approval": True,
+            "approval_id": approval["id"], "approval": approval,
+            "error": "needs approval — approve this exact event in "
+                     "Approvals before anything is created"}
 
 
 # --- Local API (other apps on this PC) --------------------------------------

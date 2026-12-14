@@ -75,6 +75,8 @@ Then open http://127.0.0.1:8898 — chat on the left, audit log on the right.
 | `ORA_DOT_PORT` | `8898` | Backend port (loopback only) |
 | `ORA_DOT_BROWSER_TIMEOUT` | `60` | Seconds to wait for one browser action |
 | `ORA_DOT_PUBLIC_URL` | *(empty)* | The address the phone reaches the app at — a tunnel URL (like the harness mobile link) or a LAN address. Empty means the pairing QR shows the loopback URL, which works for on-device testing but not for a real phone. |
+| `ORA_DOT_CALENDAR_POLL_SECONDS` | `300` | How often Dot checks Google Calendar for upcoming events (min 60). Only matters while Dot is open and Calendar is connected. |
+| `ORA_DOT_CALENDAR_REMINDER_LEAD_MINUTES` | `60` | How far ahead of an event's start the reminder line lands in chat (5–1440). |
 
 ## API
 
@@ -105,6 +107,26 @@ block (command `python`, args `-m ora_dot.mcp_server`, working
 directory `backend/`); the server reads Dot's desktop token from
 its data dir (`ORA_DOT_DATA_DIR` when that is not the default)
 and talks to Dot on loopback only.
+
+## Connectors (Gmail + Google Calendar)
+
+Gmail and Google Calendar connect from the Connectors pane with
+your own Google sign-in — same Google account and same desktop
+OAuth client for both (enable the Gmail API and the Google
+Calendar API on the one Google Cloud project; the pane lists the
+steps). Dot never sees your Google password, and tokens are stored
+vault-encrypted on this PC only.
+
+Everything surfaces in chat: ask Dot what is on your calendar, or
+ask it to add an event — creating an event always opens an
+approval card naming the exact title and time first, and an
+unattended scheduled run never writes to your calendar. Upcoming
+events also appear in chat on their own before they start
+(reminder lead + poll cadence are the two `ORA_DOT_CALENDAR_*`
+settings above). Reads run at once; a Gmail draft or send is
+approval-gated the same way. No attendees and no event delete yet
+— inviting people sends email, so that is a deliberate decision
+still to take.
 
 Tools the model can call: `shell`, `read_file`, `write_file`, `list_dir`,
 `remember`, `search_documents`, `save_document`, `search_notes`,
