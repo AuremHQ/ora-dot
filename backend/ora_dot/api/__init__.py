@@ -27,6 +27,7 @@ from .. import (
     citations,
     connectors,
     context,
+    diagnostics,
     documents,
     dpapi,
     gates,
@@ -114,6 +115,14 @@ def health(request: Request):
         "num_ctx": settings.num_ctx_for(settings.model),
         "num_gpu": settings.num_gpu,
     }
+
+
+@health_router.get("/api/diagnostics")
+def diagnostics_endpoint(request: Request):
+    """Self-diagnostics: why Dot will not start / is stuck, in
+    plain words with a fix hint per problem (port, Ollama, model,
+    data folder, database lock, disk, frontend)."""
+    return diagnostics.run_diagnostics(_settings(request))
 
 
 @health_router.get("/api/models")

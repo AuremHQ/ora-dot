@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   api,
   type AppSettings,
+  type Diagnostics,
   type Health,
   type Profile,
   type VoiceSettings,
@@ -78,6 +79,21 @@ export default function SettingsPane({
   const [eraseName, setEraseName] = useState("");
   const [eraseArmed, setEraseArmed] = useState(false);
   const [erasing, setErasing] = useState(false);
+  const [diag, setDiag] = useState<Diagnostics | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagError, setDiagError] = useState("");
+
+  async function runDiagnostics() {
+    setDiagBusy(true);
+    setDiagError("");
+    try {
+      setDiag(await api.diagnostics());
+    } catch (e) {
+      setDiagError(String(e));
+    } finally {
+      setDiagBusy(false);
+    }
+  }
 
   useEffect(() => {
     api.profile
@@ -598,6 +614,36 @@ export default function SettingsPane({
             <span className="target">
               Everything runs on this PC — nothing leaves it.
             </span>
+          </div>
+          <h3>Why is Dot stuck? Self-check</h3>
+          <div className="card">
+            <b>Dot checks itself</b>
+            <span className="target">
+              Port, Ollama, brain model, data folder, database,
+              disk — in plain words, with the fix for each problem.
+            </span>
+            <div className="row">
+              <button onClick={runDiagnostics} disabled={diagBusy}>
+                {diagBusy ? "Checking…" : "Run self-check"}
+              </button>
+            </div>
+            {diagError && <p className="hint">{diagError}</p>}
+            {diag && (
+              <>
+                <span className="target">{diag.summary}</span>
+                {diag.checks.map((c) => (
+                  <span className="target" key={c.id}>
+                    {c.status === "ok"
+                      ? "✅"
+                      : c.status === "warn"
+                        ? "⚠️"
+                        : "❌"}{" "}
+                    <b>{c.label}:</b> {c.message}
+                    {c.fix ? <> Fix: {c.fix}</> : null}
+                  </span>
+                ))}
+              </>
+            )}
           </div>
         </div>
       )}
