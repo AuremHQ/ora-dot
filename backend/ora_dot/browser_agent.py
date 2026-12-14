@@ -23,13 +23,15 @@ dropped the moment the run reaches a terminal status. A step that
 filled a credential records the selector only, never the value.
 """
 
+import asyncio
 import contextlib
 import json
 import re
 import sqlite3
 from datetime import UTC, datetime
+from urllib.parse import quote_plus
 
-from . import audit, gates
+from . import audit, browser, gates
 from .agent import run_chat_async
 from .config import Settings
 from .database import Database
@@ -52,12 +54,99 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+_EXPLICIT_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+_BARE_DOMAIN_RE = re.compile(
+    r"\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|in|co|ai|app|gov|edu)"
+    r"(?:/[^\s<>\"']*)?)", re.IGNORECASE)
+# Words that carry no search meaning in a github/search request.
+_FILLER_WORDS = {
+    "search", "find", "look", "up", "google", "browse", "open", "go",
+    "to", "visit", "on", "for", "a", "an", "the", "me", "please",
+    "github", "repo", "repository", "name", "named", "called", "web",
+    "online", "website", "site", "page",
+}
+
+
+def _clean_query(task: str) -> str:
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]*", task or "")
+    return " ".join(w for w in words if w.lower() not in _FILLER_WORDS)
+
+
+def derive_start_url(task: str) -> str | None:
+    """The page a run opens FIRST, derived deterministically from the
+    task — before any model turn (Dec 13 video: the model emitted no
+    browser_open call, so the browser sat on about:blank at Turn 0).
+
+    Order: explicit URL in the task -> that URL; a github search ->
+    github.com/search?q=<query>&type=repositories; a bare domain ->
+    https://<domain>; a plain search request -> a search-engine query
+    URL. None when nothing is derivable (e.g. "log in to my bank") —
+    the model loop then drives as before. Navigation is a read
+    (browser_open is not in gates.MUTATING_TOOLS), so this preserves
+    the approval gates: click/fill/download still pause for approval.
+    """
+    text = (task or "").strip()
+    if not text:
+        return None
+    m = _EXPLICIT_URL_RE.search(text)
+    if m:
+        return m.group(0).rstrip(".,;:!?)]}\"'")
+    lower = text.lower()
+    if "github" in lower:
+        if ("create" in lower or "new" in lower) and "repo" in lower \
+                and "search" not in lower and "find" not in lower:
+            return "https://github.com/new"
+        if any(w in lower for w in ("search", "find", "look", "repo")):
+            query = _clean_query(text)
+            if query:
+                return ("https://github.com/search?q="
+                        + quote_plus(query) + "&type=repositories")
+        return "https://github.com/"
+    m = _BARE_DOMAIN_RE.search(text)
+    if m:
+        return "https://" + m.group(1).rstrip(".,;:!?)]}\"'")
+    if re.match(r"(?i)\s*(search|find|look\s+up|google|browse)\b", text):
+        query = _clean_query(text)
+        if query:
+            return "https://search.brave.com/search?q=" + quote_plus(query)
+    return None
+
+
+def _progress_message(status: str, steps: list, start_url, detail: str) -> str:
+    if status == "failed":
+        return detail or "The run failed."
+    if status == "needs_user":
+        return detail or "Dot needs you to take over in the browser."
+    if status == "awaiting_approval":
+        return "Waiting for your approval."
+    if status == "done":
+        return "Done."
+    if status == "stopped":
+        return detail or "Stopped."
+    if steps:
+        return str(steps[-1].get("what") or "Working…")
+    if start_url:
+        return f"Opening {start_url} …"
+    return "Starting…"
+
+
 def _public(row) -> dict:
     """The run as the API and the UI see it: the Done-card fields are
     top-level (steps, seconds, approvals, confirmation, downloads,
     summary text, outstanding), not nested in a summary dict."""
     steps = json.loads(row["steps_json"] or "[]")
     summary = json.loads(row["summary_json"] or "{}")
+    start_url = derive_start_url(row["task"])
+    # current_url: the last real page a step landed on. about:blank
+    # is NEVER presented as a working state (Dec 13 video).
+    current_url = None
+    for step in reversed(steps):
+        url = str((step or {}).get("url") or "")
+        if url.startswith(("http://", "https://")):
+            current_url = url
+            break
+    status = row["status"]
+    detail = row["detail"] or ""
     return {
         "id": row["id"],
         "task": row["task"],
@@ -75,18 +164,36 @@ def _public(row) -> dict:
         "approvals_denied": summary.get("approvals_denied", 0),
         "seconds": summary.get("seconds", 0),
         "detail": row["detail"],
+        # Chat-card polling shape (contract): turn / current_url /
+        # progress / error / retryable, alongside the existing fields.
+        "start_url": start_url,
+        "current_url": current_url,
+        "turn": len(steps),
+        "progress": {
+            "turn": len(steps),
+            "steps": len(steps),
+            "status": status,
+            "message": _progress_message(status, steps, start_url, detail),
+        },
+        "error": detail if status in ("failed", "needs_user") else "",
+        "retryable": status in ("failed", "stopped", "needs_user"),
+        # No per-run screenshot is stored; capture stays the existing
+        # POST /api/browser/screenshot. Null, never a fake URL.
+        "screenshot_url": None,
         "created_at": row["created_at"],
         "finished_at": row["finished_at"],
     }
 
 
-def create_run(db: Database, task: str, driver: str = "playwright") -> dict:
-    """Open a run row. Status 'running'; the caller drives the turns."""
+def create_run(db: Database, task: str, driver: str = "playwright",
+               conversation_id: str | None = None) -> dict:
+    """Open a run row. Status 'running'; the caller drives the turns.
+    ``conversation_id`` links a chat-started run to its chat thread."""
     db.execute(
-        "INSERT INTO browser_agent_runs (task, status, driver, "
-        "steps_json, summary_json, created_at) VALUES (?, 'running', ?, "
-        "'[]', '{}', ?)",
-        (task, driver, _now_iso()),
+        "INSERT INTO browser_agent_runs (task, conversation_id, status, "
+        "driver, steps_json, summary_json, created_at) VALUES "
+        "(?, ?, 'running', ?, '[]', '{}', ?)",
+        (task, conversation_id, driver, _now_iso()),
     )
     row = db.query_one(
         "SELECT * FROM browser_agent_runs ORDER BY id DESC LIMIT 1")
@@ -316,6 +423,57 @@ async def drive_run(db: Database, settings: Settings, adapter,
     started_at = row["created_at"]
     message = first_message
     try:
+        # (b) Deterministic first navigation (Dec 13 video fix): a
+        # fresh run opens its derived target BEFORE the first model
+        # turn, so the page visibly works even while a slow local
+        # model thinks — and a model that emits no browser_open call
+        # can no longer leave the browser on about:blank at Turn 0.
+        # Fresh = no steps yet and the drive message IS the task
+        # (a resume passes an approval note, never re-navigates).
+        # browser_open is a read (not in gates.MUTATING_TOOLS) and
+        # open_page keeps the public-URL validation + audit event;
+        # click/fill/download in the loop still pause for approval.
+        existing_steps = json.loads(row["steps_json"] or "[]")
+        start_url = derive_start_url(row["task"])
+        if (not existing_steps and start_url
+                and first_message.strip() == (row["task"] or "").strip()):
+            result = await asyncio.to_thread(
+                browser.open_page, db, settings, start_url)
+            landed = str(result.get("url") or "")
+            ok = bool(result.get("ok")) and landed.startswith(
+                ("http://", "https://"))
+            if not ok and result.get("ok"):
+                result = {**result, "ok": False,
+                          "error": "the browser stayed on a blank page"}
+            _append_steps(db, run_id, [{
+                "tool": "browser_open",
+                "args": {"url": start_url},
+                "result": result,
+            }])
+            if not ok:
+                detail = (f"Could not open {start_url}: "
+                          f"{result.get('error', 'navigation failed')}"
+                          " — tap Retry to try again.")
+                summary = build_summary(db, run_id, None, detail,
+                                        started_at)
+                summary["outstanding"] = [detail]
+                _finish(db, run_id, "failed", detail, summary)
+                return get_run(db, run_id)
+            wall = result.get("wall")
+            if wall:
+                detail = wall_message(wall, landed)
+                summary = build_summary(db, run_id, None, detail,
+                                        started_at)
+                summary["outstanding"] = [detail]
+                _finish(db, run_id, "needs_user", detail, summary)
+                return get_run(db, run_id)
+            message = (
+                first_message
+                + f"\n\n[The browser is already open at {landed}"
+                + (f" — title: {result.get('title')}"
+                   if result.get("title") else "")
+                + ". Use browser_read to see the page; do not reopen"
+                  " the same page unless you need to.]")
         for _turn in range(settings.browser_agent_max_turns):
             current = db.query_one(
                 "SELECT status FROM browser_agent_runs WHERE id = ?",

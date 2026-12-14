@@ -365,17 +365,41 @@ def ensure_headed(settings: Settings, headed: bool) -> dict:
             _WORKER = BrowserWorker(settings)
         was_running = _WORKER.running
         was_headed = _WORKER.headed
+        restarted = bool(was_running and was_headed != bool(headed))
+        # A headed/headless flip restarts the worker; capture the
+        # open page first so it can be restored instead of lost
+        # (Dec 13 video: "browser restarted — open page lost", then
+        # about:blank). about:blank itself is never restored.
+        restore_url = None
+        if restarted:
+            with contextlib.suppress(Exception):
+                url = (_WORKER.status() or {}).get("url") or ""
+                if url.startswith(("http://", "https://")):
+                    restore_url = url
         try:
             _WORKER.start(headed=bool(headed))
         except BrowserError as e:
             return {"ok": False, "error": str(e),
                     "headed": was_headed if was_running else False}
+        restored = False
+        if restarted and restore_url:
+            with contextlib.suppress(Exception):
+                reply = _WORKER.open(restore_url)
+                restored = bool(reply.get("ok"))
+        if restarted and restore_url and restored:
+            note = "browser restarted — your page was restored"
+        elif restarted and restore_url:
+            note = ("browser restarted — the open page could not be "
+                    "restored")
+        elif restarted:
+            note = "browser restarted"
+        elif headed:
+            note = "browser is now visible"
+        else:
+            note = "browser is headless again"
         return {"ok": True, "headed": _WORKER.headed,
-                "restarted": bool(was_running and was_headed != bool(headed)),
-                "note": ("browser restarted — the open page was lost"
-                         if was_running and was_headed != bool(headed)
-                         else "browser is now visible"
-                         if headed else "browser is headless again")}
+                "restarted": restarted, "restored_url": restore_url
+                if restored else None, "note": note}
 
 
 def capture_page_screenshot(settings: Settings) -> dict:

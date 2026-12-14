@@ -2237,6 +2237,9 @@ class BrowserAgentRunRequest(BaseModel):
     task: str
     kind: str | None = None  # 'chromium' (default) or 'chrome'
     headless: bool | None = None
+    # Chat-started runs link back to their chat thread so the inline
+    # chat card and the run stay tied together.
+    conversation_id: str | None = None
 
 
 class BrowserAgentSecretRequest(BaseModel):
@@ -2279,32 +2282,87 @@ async def _execute_agent_run(app, run_id: int, first_message: str,
                         detail=f"run failed: {e}", status="failed")
 
 
-@browser_agent_router.post("/api/browser-agent/run", status_code=202)
-async def start_browser_agent_run(body: BrowserAgentRunRequest,
-                                  request: Request):
-    """Start a browser-agent run. Returns the run at once — poll
-    GET /api/browser-agent/runs/{id} for steps and the Done card."""
+def _start_browser_agent_run(request: Request, task: str,
+                             kind: str | None = None,
+                             headless: bool | None = None,
+                             conversation_id: str | None = None) -> dict:
+    """Create + start a browser-agent run in one call. Shared by the
+    Browser Agent page route, the chat route, and retry — the chat
+    card never needs a separate Start press elsewhere. The returned
+    run object carries start_url/current_url/turn/progress/error/
+    retryable for inline polling."""
     db = _db(request)
     settings = _settings(request)
-    task = (body.task or "").strip()
-    if not task:
-        return JSONResponse({"error": "task is empty"}, status_code=400)
     driver = settings.browser_driver
     if driver == "browser-use":
         browser.configure_browser_use_driver(
             settings,
             allowed_domains=browser_agent.extract_domains(task, settings),
             secrets={},
-            kind=body.kind or "chromium",
-            headless=True if body.headless is None else body.headless)
-    row = browser_agent.create_run(db, task, driver=driver)
+            kind=kind or "chromium",
+            headless=True if headless is None else headless)
+    row = browser_agent.create_run(
+        db, task, driver=driver, conversation_id=conversation_id)
     registry: RunRegistry = request.app.state.runs
     chat_run = registry.create(
-        message=task, conversation_id=None,
+        message=task, conversation_id=conversation_id,
         skill="browser-agent", actor="browser-agent")
     registry.start(chat_run, _execute_agent_run(
         request.app, row["id"], task, chat_run))
     return row
+
+
+@browser_agent_router.post("/api/browser-agent/run", status_code=202)
+async def start_browser_agent_run(body: BrowserAgentRunRequest,
+                                  request: Request):
+    """Start a browser-agent run. Returns the run at once — poll
+    GET /api/browser-agent/runs/{id} for steps and the Done card."""
+    task = (body.task or "").strip()
+    if not task:
+        return JSONResponse({"error": "task is empty"}, status_code=400)
+    return _start_browser_agent_run(
+        request, task, kind=body.kind, headless=body.headless,
+        conversation_id=body.conversation_id)
+
+
+@browser_agent_router.post("/api/browser-agent/from-chat", status_code=202)
+async def start_browser_agent_run_from_chat(body: BrowserAgentRunRequest,
+                                            request: Request):
+    """Start-from-chat: create + start a run in ONE call from the chat
+    window (no Browser Agent page, no second Start). Returns the run
+    object at once; the inline chat card polls
+    GET /api/browser-agent/runs/{id} for turn/current_url/progress/
+    error/retryable and uses the existing stop/take-control/resume/
+    secret routes. Approval gates are unchanged: a sensitive step
+    still pauses the run as awaiting_approval with pending_approval
+    on the polled run object."""
+    task = (body.task or "").strip()
+    if not task:
+        return JSONResponse({"error": "task is empty"}, status_code=400)
+    return _start_browser_agent_run(
+        request, task, kind=body.kind, headless=body.headless,
+        conversation_id=body.conversation_id)
+
+
+@browser_agent_router.post("/api/browser-agent/runs/{run_id}/retry",
+                           status_code=202)
+async def retry_browser_agent_run(run_id: int, request: Request):
+    """Retry a failed/stopped/needs-user run: a NEW run with the same
+    task, created + started in one call (the chat card's Retry)."""
+    db = _db(request)
+    row = browser_agent.get_run(db, run_id)
+    if row is None:
+        return JSONResponse(
+            {"error": f"browser-agent run {run_id} not found"},
+            status_code=404)
+    if not row.get("retryable"):
+        return JSONResponse(
+            {"error": f"run {run_id} is {row['status']} — only a "
+                      "failed, stopped, or needs-user run can be retried"},
+            status_code=400)
+    return _start_browser_agent_run(
+        request, row["task"],
+        conversation_id=row.get("conversation_id"))
 
 
 @browser_agent_router.get("/api/browser-agent/runs")

@@ -40,6 +40,11 @@ function statusLabel(run: BrowserAgentRun): string {
       return "Failed";
     case "needs_user":
       return "Needs you — wall";
+    case "queued":
+    case "pending":
+      return "Starting…";
+    case "error":
+      return "Failed";
   }
 }
 
