@@ -74,6 +74,8 @@ Then open http://127.0.0.1:8898 — chat on the left, audit log on the right.
 | `ORA_DOT_WORKDIR` | `$HOME` | Base folder for relative file/shell paths |
 | `ORA_DOT_PORT` | `8898` | Backend port (loopback only) |
 | `ORA_DOT_BROWSER_TIMEOUT` | `60` | Seconds to wait for one browser action |
+| `ORA_DOT_BROWSER_ENGINE` | `chromium` | Browser engine behind the browser tools: `chromium` (default) or `obscura` (Obscura v0.2.8 over CDP — no Chrome needed). Any Obscura failure falls back to Chromium. |
+| `ORA_DOT_OBSCURA_PATH` | *(empty)* | Path to the `obscura` binary. Empty means `obscura` on PATH. |
 | `ORA_DOT_PUBLIC_URL` | *(empty)* | The address the phone reaches the app at — a tunnel URL (like the harness mobile link) or a LAN address. Empty means the pairing QR shows the loopback URL, which works for on-device testing but not for a real phone. |
 | `ORA_DOT_CALENDAR_POLL_SECONDS` | `300` | How often Dot checks Google Calendar for upcoming events (min 60). Only matters while Dot is open and Calendar is connected. |
 | `ORA_DOT_CALENDAR_REMINDER_LEAD_MINUTES` | `60` | How far ahead of an event's start the reminder line lands in chat (5–1440). |
