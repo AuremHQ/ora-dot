@@ -341,7 +341,7 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 
 /* ---- Chat ---- */
 .thread { flex: 1; overflow-y: auto; padding: 20px 0; min-height: 0; }
-.col { max-width: 720px; margin: 0 auto; padding: 0 20px; display: flex; flex-direction: column; gap: 16px; }
+.col { max-width: 720px; margin: 0 auto; padding: 0 20px; display: flex; flex-direction: column; gap: 30px; }
 /* Plain-paper chat (Teji, 2026-11-26; refined 2026-12-14):
  * messages print directly on the main chat window — NO bubble,
  * card or panel for either side. Both sides share one straight
@@ -349,9 +349,10 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
  * rule and slightly heavier type so the two are easy to tell
  * apart without any bubble. Colours unchanged. */
 .msg-user {
+  position: relative;
   align-self: stretch;
   background: transparent;
-  padding: 2px 0 2px 14px;
+  padding: 2px 0 2px 40px;
   border: 0;
   border-left: 2px solid var(--line);
   border-radius: 0;
@@ -364,11 +365,33 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   text-align: left;
 }
 .answer {
+  position: relative;
   background: transparent;
   border: 0;
   border-left: 2px solid transparent;
   border-radius: 0;
-  padding: 2px 0 2px 14px;
+  padding: 2px 0 2px 40px;
+}
+/* Small paper-margin marks (Teji, 2026-12-14): human before the
+ * user's task, robot before Dot's reply. Light, no bubble, no
+ * new colours. */
+.msg-user::before {
+  content: "🧑";
+  position: absolute;
+  left: 10px;
+  top: 2px;
+  font-size: 15px;
+  line-height: 1.4;
+  opacity: 0.85;
+}
+.answer::before {
+  content: "🤖";
+  position: absolute;
+  left: 10px;
+  top: 2px;
+  font-size: 15px;
+  line-height: 1.4;
+  opacity: 0.85;
 }
 .answer p { margin: 0 0 10px; line-height: 1.6; font-size: 15px; }
 .answer strong { font-weight: 700; }
@@ -1263,7 +1286,7 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 /* Message action rows: Copy / Edit on your messages, Copy /
  * Regenerate on answers. Small, quiet, under the bubble. */
 .msg-wrap { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
-.msg-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.msg-actions { display: flex; gap: 6px; flex-wrap: wrap; padding-left: 40px; }
 .msg-actions .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 /* Back bar above every sidebar-opened panel: the way back to the
  * main chat screen (Teji, 2026-11-29 — no panel had one). It sits
