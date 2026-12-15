@@ -24,6 +24,8 @@ import time
 import uuid
 from datetime import UTC, datetime
 
+from . import task_grants
+
 TERMINAL_STATUSES = ("done", "cancelled", "error")
 
 STAGE_LABELS = {
@@ -242,6 +244,7 @@ class Run:
             self.result = result
             self.status = "done"
             self.stage = "done"
+            task_grants.end(self.id)
             self.stage_at["done"] = _now_iso()
             if self.total_ms is None:
                 self.total_ms = round(_now_ms() - self.started_monotonic_ms, 1)
@@ -254,6 +257,7 @@ class Run:
             self.error = error
             self.status = "error"
             self.stage = "error"
+            task_grants.end(self.id)
             if self.total_ms is None:
                 self.total_ms = round(_now_ms() - self.started_monotonic_ms, 1)
             return True
@@ -267,6 +271,7 @@ class Run:
                 return False
             self.status = "cancelled"
             self.stage = "cancelled"
+            task_grants.end(self.id)
             self.stage_at["cancelled"] = _now_iso()
             if self.total_ms is None:
                 self.total_ms = round(_now_ms() - self.started_monotonic_ms, 1)

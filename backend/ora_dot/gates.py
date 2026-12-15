@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import audit, diffs, guard, shell_run
+from . import audit, diffs, guard, shell_run, task_grants
 from .database import Database
 
 # Lane K (4.7): the Undo window is 24 hours, not 60 seconds. The
@@ -110,6 +110,7 @@ NEVER_AUTO_RUN = {
 # (or standing approval from a schedule / a direct API call).
 READ_TOOLS = {
     "read_file", "list_dir", "search_documents", "search_notes",
+    "search_chats",
     "browser_open", "browser_read", "browser_screenshot",
     "browser_snapshot", "browser_wait",
 }
@@ -898,7 +899,8 @@ def describe_tool_call(tool: str, args: dict,
 
 def approve(db: Database, settings, approval_id: int, actor: str = "user",
             executor=None, credential_authorized: bool = False,
-            dont_ask_again: bool = False) -> dict:
+            dont_ask_again: bool = False,
+            for_task: bool = False) -> dict:
     """Approve one pending approval.
 
     Change: executes at once, opens the 24-hour Undo window when the
@@ -960,6 +962,10 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
         args = dict(args)
         args["allow_credentials"] = bool(credential_authorized)
     undo_data = _snapshot_before(db, settings, row["tool"], args)
+    # "Approve for this task": bind the site NOW, before the action can
+    # navigate anywhere; only a safe click/fill ever starts a grant.
+    task_host = (task_grants.for_approval(settings, row["tool"], args)
+                 if for_task and row["run_id"] else None)
     result = executor(row["tool"], args) if executor else {"ok": True}
     undo_until = None
     if result.get("ok") and undo_data is not None:
@@ -992,6 +998,11 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
         from .notifications import mark_job_read
 
         mark_job_read(db, f"approval:{approval_id}")
+    if (task_host and result.get("ok")
+            and task_grants.grant(row["run_id"], row["tool"], task_host)):
+        audit.log_event(db, actor=actor, kind="approval",
+                        action="task-grant", target=row["tool"],
+                        detail=f"kind={kind}", status="ok")
     # "Don't ask this kind again": only on a SUCCESSFUL execution of
     # a grantable tool. A failed write earns no standing grant.
     grant_created = False

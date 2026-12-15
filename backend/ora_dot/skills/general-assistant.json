@@ -21,7 +21,7 @@
     "list_dir",
     "remember",
     "search_documents",
-    "search_notes",
+    "search_notes", "search_chats",
     "browser_open",
     "browser_read",
     "web_search",

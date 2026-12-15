@@ -112,7 +112,12 @@ def test_general_assistant_tools_include_gated_user_tools():
     registry = skills.load_skills()
     assert registry["general-assistant"].tools == [
         "read_file", "write_file", "list_dir", "remember",
-        "search_documents", "search_notes", "browser_open", "browser_read",
+        "search_documents", "search_notes",
+        # Phase 10 (spec change): cross-chat memory option (b) — the
+        # model may SEARCH past chats by calling this tool; nothing
+        # is loaded automatically.
+        "search_chats",
+        "browser_open", "browser_read",
         "web_search",
         "shell", "delete_file",
         "gui_move", "gui_click", "gui_double_click",
