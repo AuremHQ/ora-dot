@@ -245,6 +245,15 @@ def cancel(run_id: str | None = None) -> bool:
     return bool(targets)
 
 
+def cancel_all() -> int:
+    """Stop every running command. Returns how many were told to stop."""
+    with _LOCK:
+        targets = [v for v in _RUNS.values() if v.running]
+    for item in targets:
+        item.cancel.set()
+    return len(targets)
+
+
 # --- killing -----------------------------------------------------------------
 
 def _kill_tree(proc) -> None:

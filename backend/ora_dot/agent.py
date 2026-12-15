@@ -1796,6 +1796,8 @@ async def run_chat_async(
     # in the reply must match a tool result from THIS turn, and an
     # "opened a page" claim is reframed to the visible-window truth.
     # Applies to scheduled runs too — never gated on actor.
+    if run is not None:
+        run.set_stage("verifying")
     reply, _claims = claim_guard.verify_reply_structured(reply, actions)
     claims_rewritten = sum(1 for c in _claims if c["outcome"] == "rewritten")
     claims_reframed = sum(1 for c in _claims if c["outcome"] == "reframed")
