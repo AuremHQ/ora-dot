@@ -21,10 +21,9 @@ Two rules:
    path / selector). Otherwise the sentence is rewritten to the
    plain truth ("I did not do that — ...").
 2. An "opened a page" claim that DOES match a `browser_open` result
-   is still reframed: the page opened in a hidden worker, the user
-   cannot see it in chat, so the reply says so and gives the link
-   for the user to open themselves. A true tool result framed as a
-   visible open is still a false claim to the user.
+   is still reframed to the visible-window truth (headed by default
+   since PR #125): the reply says the window is on the user's screen
+   and they can take over, with the link.
 
 Structured output gets the same treatment: fields naming files,
 moves, downloads, confirmations, or test results are verified
@@ -88,7 +87,16 @@ def is_handoff_confirmation(message: str, prev_assistant: str) -> bool:
     if text in _HANDOFF_CONFIRMATIONS:
         return True
     words = set(text.split())
-    return "yes" in words and "start" in words
+    if "yes" in words and "start" in words:
+        return True
+    # Hinglish / plain ask to open the browser after the offer is a
+    # confirmation too ("tum browser kholo main signin krdumga") —
+    # the user is telling Dot to open it so they can take over.
+    if any(w in text for w in ("nahi", "rehne do", "mat karo", "stop")):
+        return False
+    return any(s in text for s in (
+        "browser", "kholo", "khol do", "open", "signin", "sign in",
+        "login", "log in", "shuru", "start"))
 
 
 def wants_browser_offer(message: str, prev_assistant: str,
@@ -257,21 +265,21 @@ def _verb_verified(verb, sentence, actions):
 
 def _reframe_open(sentence, action):
     """A matched browser_open claim, told honestly: the page opened
-    in a hidden worker, the user cannot see it here — with the link
-    so they can open it themselves."""
+    in a visible browser window the user can see and take over."""
     url_m = _URL_RE.search(sentence or "")
     url = url_m.group(0) if url_m else str(
         (action.get("args") or {}).get("url", ""))
     title = str((action.get("result") or {}).get("title") or "").strip()
     if url:
-        out = (f"I fetched {url} in a hidden browser worker — you can't "
-               f"see it in this chat.")
+        out = (f"I opened {url} in a visible browser window — it is "
+               f"on your screen and you can take over, for example to "
+               f"sign in yourself.")
         if title:
             out += f" The page title was '{title}'."
-        out += f" Open it yourself here: {url}."
+        out += f" Link: {url}."
         return out
-    return ("I fetched a page in a hidden browser worker — you can't "
-            "see it in this chat.")
+    return ("I opened the page in a visible browser window — it is "
+            "on your screen and you can take over.")
 
 
 def _rewrite_unverified(sentence, verb):
