@@ -436,8 +436,8 @@ export default function BotRoster({
             Instructions — how this bot should answer
             <textarea
               value={draft.instructions}
-              rows={3}
-              maxLength={2000}
+              rows={6}
+              maxLength={4000}
               placeholder="You are the coding bot. …"
               onChange={(e) =>
                 setDraft((d) => ({ ...d, instructions: e.target.value }))
