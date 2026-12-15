@@ -93,6 +93,7 @@ from . import (
     github,
     gmail,
     google_calendar,
+    guard,
     gui,
     mcp_servers,
     media,
@@ -711,51 +712,16 @@ def _resolve_path(workdir: Path, path: str) -> Path | None:
 
 
 def _is_protected(settings: Settings, resolved: Path) -> bool:
-    """The two files tools must never touch: the desktop-token file
-    (the one plaintext secret on this machine) and the database file
-    itself. The token is never logged and never returned by any API."""
-    try:
-        data = Path(settings.data_dir).resolve()
-        if resolved == data / "desktop-token":
-            return True
-        return resolved == Path(settings.db_path).resolve()
-    except OSError:
-        return False
-
-
-_SHARED_PROFILES = {"public", "default", "all users", "shared"}
+    """Kept for the handlers; the rule itself lives in ora_dot.guard."""
+    return guard.is_protected(settings, resolved)
 
 
 def _foreign_account_path(settings: Settings, resolved: Path) -> bool:
-    """True when ``resolved`` is inside ANOTHER account's folder.
-
-    The user's home sits under an accounts folder (C:\\Users, /home,
-    /Users). A sibling of the home there belongs to someone else on
-    this PC. Everything outside that accounts folder (a project on
-    D:\\, the repo) and the shared profiles stay reachable, so full
-    reach is kept; only another person's profile is walled off. A home
-    that is not under a Users/home folder blocks nothing.
-    """
-    try:
-        home = Path(settings.workdir).resolve()
-        accounts = home.parent
-        if accounts.name.lower() not in ("users", "home"):
-            return False
-        rel = resolved.relative_to(accounts)
-    except (OSError, RuntimeError, ValueError):
-        return False
-    if not rel.parts:
-        return False
-    first = rel.parts[0].lower()
-    return first != home.name.lower() and first not in _SHARED_PROFILES
+    return guard.foreign_account_path(settings, resolved)
 
 
 def _foreign_account_refusal(settings: Settings) -> dict:
-    return {"ok": False,
-            "error": "that path is inside another user's folder on this "
-                     "PC, which tools never touch. The user's own home "
-                     f"folder is {settings.workdir} — work from there, "
-                     "or from the project folder the user named."}
+    return guard.foreign_refusal(settings)
 
 
 def _cap(text: str) -> str:
@@ -1803,32 +1769,17 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
         target = str(args.get("path") or args.get("url", "") or args.get("selector", "")
                      or args.get("key", "") or args.get("query", "")
                      or args.get("title", ""))[:200]
-        # The two protected files (desktop-token + database) are never
-        # touchable through tools, by ANY gate — not even a pending
-        # approval may be offered for them. The handlers check this
-        # too, but the gate branch below bypasses the handlers, so the
-        # check belongs here, first, before any gate decision.
-        protected = False
-        foreign = False
-        if name in ("read_file", "write_file", "delete_file", "list_dir"):
-            paths = args.get("paths") or (
-                [args["path"]] if args.get("path") else [])
-            for p in paths:
-                resolved = _resolve_path(settings.workdir, str(p))
-                if resolved is None:
-                    continue
-                if name != "list_dir" and _is_protected(settings, resolved):
-                    protected = True
-                    break
-                if _foreign_account_path(settings, resolved):
-                    foreign = True
-                    break
-        if foreign:
-            result = _foreign_account_refusal(settings)
-        elif protected:
-            result = {"ok": False,
-                      "error": "this file is never readable or writable "
-                               "through tools"}
+        # The wall (protected files, another user's folder) is ONE
+        # module, ora_dot.guard, asked by every door: the file tools by
+        # their paths, the shell by the text of its command. It runs
+        # first, before any gate decision — not even a pending approval
+        # may be offered for a path inside the wall.
+        scope_refusal = guard.check_tool_scope(settings, name, args or {})
+        if scope_refusal is None and name == "shell":
+            scope_refusal = guard.check_shell(
+                settings, str((args or {}).get("command", "")))
+        if scope_refusal is not None:
+            result = scope_refusal
         elif (gate is not None
               and (name in gates.MUTATING_TOOLS
                    or (is_mcp and mcp_servers.is_mutating_tool(
