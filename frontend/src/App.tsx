@@ -275,6 +275,10 @@ export default function App() {
   const [editDraft, setEditDraft] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [temporary, setTemporary] = useState(false);
+  // Plus menu (Teji, 2026-12-14): attach, Prompts, Past chats,
+  // Temporary, Export, Copy last answer and Clear all live behind
+  // the wide + toggle — no separate bottom tools box.
+  const [plusOpen, setPlusOpen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [chatDragging, setChatDragging] = useState(false);
@@ -2541,16 +2545,26 @@ export default function App() {
                                 void copyMessage(`copy-user-${i}`, m.content)
                               }
                             >
-                              <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <rect
-                                  x="9"
-                                  y="9"
-                                  width="13"
-                                  height="13"
-                                  rx="2"
-                                />
-                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                              </svg>
+                              {copiedKey === `copy-user-${i}` ? (
+                                <svg
+                                  className="copy-done-tick"
+                                  viewBox="0 0 24 24"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M20 6 9 17l-5-5" />
+                                </svg>
+                              ) : (
+                                <svg viewBox="0 0 24 24" aria-hidden="true">
+                                  <rect
+                                    x="9"
+                                    y="9"
+                                    width="13"
+                                    height="13"
+                                    rx="2"
+                                  />
+                                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                </svg>
+                              )}
                             </button>
                             <button
                               type="button"
@@ -2787,16 +2801,26 @@ export default function App() {
                             )
                           }
                         >
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <rect
-                              x="9"
-                              y="9"
-                              width="13"
-                              height="13"
-                              rx="2"
-                            />
-                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                          </svg>
+                          {copiedKey === `copy-assistant-${i}` ? (
+                            <svg
+                              className="copy-done-tick"
+                              viewBox="0 0 24 24"
+                              aria-hidden="true"
+                            >
+                              <path d="M20 6 9 17l-5-5" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <rect
+                                x="9"
+                                y="9"
+                                width="13"
+                                height="13"
+                                rx="2"
+                              />
+                              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                            </svg>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -3072,15 +3096,108 @@ export default function App() {
                   </div>
                 )}
                 <div className="input-row">
-                  <button
-                    type="button"
-                    className="plus"
-                    onClick={() => fileRef.current?.click()}
-                    title="Attach a file or image (.txt/.md/.csv/.json/.log, .png/.jpg/.gif/.webp)"
-                    aria-label="Attach a file or image"
-                  >
-                    +
-                  </button>
+                  <span className="plus-wrap">
+                    <button
+                      type="button"
+                      className={`plus${temporary ? " on" : ""}`}
+                      onClick={() => setPlusOpen((v) => !v)}
+                      aria-expanded={plusOpen}
+                      aria-haspopup="menu"
+                      title={
+                        temporary
+                          ? "More actions — Temporary chat is on (not saved)"
+                          : "More actions: attach, prompts, past chats, export"
+                      }
+                      aria-label="More actions"
+                    >
+                      +
+                    </button>
+                    {plusOpen && (
+                      <span className="plus-menu" role="menu">
+                        <button
+                          type="button"
+                          className="plus-menu-item"
+                          onClick={() => {
+                            setPlusOpen(false);
+                            fileRef.current?.click();
+                          }}
+                          title="Attach a file or image (.txt/.md/.csv/.json/.log, .png/.jpg/.gif/.webp)"
+                        >
+                          Attach a file or image
+                        </button>
+                        <PromptLibrary
+                          input={input}
+                          onInsert={(text) => {
+                            setInput(text);
+                            setPlusOpen(false);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="plus-menu-item"
+                          onClick={() => {
+                            setHistOpen((v) => !v);
+                            setPlusOpen(false);
+                          }}
+                          aria-expanded={histOpen}
+                        >
+                          {histOpen ? "Hide past chats" : "Past chats"}
+                        </button>
+                        <button
+                          type="button"
+                          className={`plus-menu-item temp-toggle${temporary ? " on" : ""}`}
+                          onClick={() => setTemporary((v) => !v)}
+                          aria-pressed={temporary}
+                          title={
+                            temporary
+                              ? "Temporary chat is on — this chat is not saved"
+                              : "Temporary chat — this chat is not saved"
+                          }
+                        >
+                          {temporary ? "Temporary: on" : "Temporary"}
+                        </button>
+                        <ChatExportMenu
+                          chat={chat}
+                          title={
+                            chat.find((m) => m.role === "user")?.content.slice(0, 40) ??
+                            "ORA Dot chat"
+                          }
+                          disabled={chat.length === 0}
+                        />
+                        <button
+                          type="button"
+                          className="plus-menu-item copy-last"
+                          onClick={() => void copyLastAnswer()}
+                          disabled={!lastAssistant}
+                          title="Copy the last answer to the clipboard"
+                        >
+                          {lastCopied ? "✓ Copied" : "Copy last answer"}
+                        </button>
+                        <button
+                          type="button"
+                          className="plus-menu-item chat-clear"
+                          onClick={() => {
+                            clearChat();
+                            setPlusOpen(false);
+                          }}
+                          disabled={
+                            chat.length === 0 ||
+                            !!running ||
+                            sending ||
+                            liveVoiceActive
+                          }
+                          title="Clear this chat"
+                        >
+                          Clear
+                        </button>
+                        <span className="plus-menu-hint">
+                          Drop or paste a file or image — preview it
+                          above, then choose “Just this message” or “Add
+                          to Documents”.
+                        </span>
+                      </span>
+                    )}
+                  </span>
                   <input
                     ref={fileRef}
                     type="file"
@@ -3171,76 +3288,6 @@ export default function App() {
                     </span>
                   </div>
                 )}
-                <p className="hint">
-                  Drop or paste a file or image — preview it above, then
-                  choose “Just this message” or “Add to Documents”.
-                  Read-aloud and push-to-talk live in the Voice section.
-                </p>
-                <div className="composer-tools">
-                  <PromptLibrary
-                    input={input}
-                    onInsert={(text) => setInput(text)}
-                  />
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setHistOpen((v) => !v)}
-                    aria-expanded={histOpen}
-                  >
-                    {histOpen ? "Hide past chats" : "Past chats"}
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-sm temp-toggle${temporary ? " on" : ""}`}
-                    onClick={() => setTemporary((v) => !v)}
-                    aria-pressed={temporary}
-                    title={
-                      temporary
-                        ? "Temporary chat is on — this chat is not saved"
-                        : "Temporary chat — this chat is not saved"
-                    }
-                  >
-                    {temporary ? "Temporary: on" : "Temporary"}
-                  </button>
-                  {temporary && (
-                    <span className="hint temp-note">
-                      Temporary chat — not saved anywhere.
-                    </span>
-                  )}
-                  <ChatExportMenu
-                    chat={chat}
-                    title={
-                      chat.find((m) => m.role === "user")?.content.slice(0, 40) ??
-                      "ORA Dot chat"
-                    }
-                    disabled={chat.length === 0}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm copy-last"
-                    onClick={() => void copyLastAnswer()}
-                    disabled={!lastAssistant}
-                    title="Copy the last answer to the clipboard"
-                  >
-                    {lastCopied ? "Copied" : "Copy last answer"}
-                  </button>
-                </div>
-                <div className="actions">
-                  <button
-                    type="button"
-                    className="chat-clear"
-                    onClick={clearChat}
-                    disabled={
-                      chat.length === 0 ||
-                      !!running ||
-                      sending ||
-                      liveVoiceActive
-                    }
-                    title="Clear this chat"
-                  >
-                    Clear
-                  </button>
-                </div>
                 <ComposerVoice
                   conversationId={conversationId}
                   onConversationId={setConversationId}

@@ -1827,3 +1827,76 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   background: var(--accent, #2f7d4f);
   transition: width 60ms linear;
 }
+
+/* Plus menu (Teji, 2026-12-14): the wide + toggle holds attach,
+ * Prompts, Past chats, Temporary, Export, Copy last answer and
+ * Clear — the old bottom tools box is gone. Existing colours only. */
+.plus-wrap { position: relative; display: inline-flex; align-self: stretch; flex: none; }
+.plus {
+  width: 48px;
+  min-width: 48px;
+  align-self: stretch;
+  font-size: 24px;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.plus:hover { border-color: var(--muted); }
+.plus.on { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+.plus-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 240px;
+  max-width: 90vw;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.plus-menu-item,
+.plus-menu .prompt-library > .btn,
+.plus-menu .export-menu > .btn {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.plus-menu-item:hover:not(:disabled),
+.plus-menu .prompt-library > .btn:hover,
+.plus-menu .export-menu > .btn:hover:not(:disabled) { background: var(--surface); }
+.plus-menu-item:disabled,
+.plus-menu .export-menu > .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.plus-menu .prompt-library,
+.plus-menu .export-menu { display: block; margin-left: 0; }
+.plus-menu .prompt-menu,
+.plus-menu .export-choices {
+  left: calc(100% + 6px);
+  right: auto;
+  bottom: 0;
+}
+.plus-menu-hint {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 6px 10px 4px;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+}
+.copy-done-tick { stroke: var(--accent); }
