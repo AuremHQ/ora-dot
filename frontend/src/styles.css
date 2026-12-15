@@ -342,26 +342,33 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 /* ---- Chat ---- */
 .thread { flex: 1; overflow-y: auto; padding: 20px 0; min-height: 0; }
 .col { max-width: 720px; margin: 0 auto; padding: 0 20px; display: flex; flex-direction: column; gap: 16px; }
-/* Plain-paper chat (Teji, 2026-11-26 22:13): messages sit directly
- * on the flat window — no card, panel or bubble around the
- * conversation. User lines are plain right-aligned text; assistant
- * replies are plain left-aligned text. */
+/* Plain-paper chat (Teji, 2026-11-26; refined 2026-12-14):
+ * messages print directly on the main chat window — NO bubble,
+ * card or panel for either side. Both sides share one straight
+ * left text column; the user's lines carry a thin paper-margin
+ * rule and slightly heavier type so the two are easy to tell
+ * apart without any bubble. Colours unchanged. */
 .msg-user {
-  align-self: flex-end;
+  align-self: stretch;
   background: transparent;
-  padding: 0;
+  padding: 2px 0 2px 14px;
+  border: 0;
+  border-left: 2px solid var(--line);
   border-radius: 0;
-  max-width: 85%;
+  max-width: 100%;
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 15px;
-  text-align: right;
+  font-weight: 600;
+  line-height: 1.55;
+  text-align: left;
 }
 .answer {
   background: transparent;
   border: 0;
+  border-left: 2px solid transparent;
   border-radius: 0;
-  padding: 0;
+  padding: 2px 0 2px 14px;
 }
 .answer p { margin: 0 0 10px; line-height: 1.6; font-size: 15px; }
 .answer strong { font-weight: 700; }
@@ -617,6 +624,11 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   padding: 10px 12px;
   resize: none;
   min-height: 42px;
+  /* Auto-expand with the text up to 4 lines, then scroll inside
+   * (Teji, 2026-12-14). Height is set by autoResizeComposer. */
+  max-height: calc(15px * 1.45 * 4 + 22px);
+  overflow-y: auto;
+  line-height: 1.45;
   min-width: 0;
   color: var(--ink);
 }
@@ -1111,7 +1123,7 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   .composer-wrap .actions { margin-top: 8px; }
   .col, .composer { padding-left: 14px; padding-right: 14px; }
   .section, .pane { padding: 16px 14px; }
-  .msg-user { max-width: 92%; }
+  .msg-user { max-width: 100%; }
 }
 @media (max-width: 520px) {
   .model { display: none; }
@@ -1250,7 +1262,7 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 
 /* Message action rows: Copy / Edit on your messages, Copy /
  * Regenerate on answers. Small, quiet, under the bubble. */
-.msg-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.msg-wrap { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
 .msg-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .msg-actions .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 /* Back bar above every sidebar-opened panel: the way back to the
@@ -1293,7 +1305,7 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.msg-edit { width: 100%; max-width: 85%; align-self: flex-end; }
+.msg-edit { width: 100%; max-width: 100%; align-self: stretch; }
 .msg-edit textarea {
   width: 100%;
   box-sizing: border-box;

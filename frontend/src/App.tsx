@@ -192,6 +192,24 @@ export default function App() {
   const runPromptRef = useRef("");
   const retryCountRef = useRef(new Map<string, number>());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  // Composer auto-expand (Teji, 2026-12-14): grow with the text
+  // up to 4 lines, then scroll inside the box.
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    const autoResizeComposer = () => {
+      el.style.height = "auto";
+      const cs = window.getComputedStyle(el);
+      const line = parseFloat(cs.lineHeight) || 22;
+      const pad =
+        parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) +
+        parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+      const max = line * 4 + pad;
+      el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+      el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+    };
+    autoResizeComposer();
+  }, [input]);
   const [ctxUsage, setCtxUsage] = useState<ContextUsage | null>(null);
   const [gpu, setGpu] = useState<GpuStatus | null>(null);
   const [installedModels, setInstalledModels] = useState<ModelInfo[]>([]);

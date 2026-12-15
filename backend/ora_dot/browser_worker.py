@@ -116,6 +116,8 @@ def _check_obscura_version(binary: str) -> str:
         proc = subprocess.run(
             [binary, "--version"], capture_output=True, text=True,
             timeout=15, check=False,
+            # No visible console window on the user's desktop.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ObscuraError(f"obscura --version failed: {e}") from e
@@ -175,6 +177,9 @@ def _start_obscura(pw, profile_dir: str, obscura_path: str):
          "--storage-dir", storage_dir, "--ready-file", ready_path,
          "--quiet"],
         stdout=subprocess.DEVNULL, stderr=sys.stderr,
+        # No visible console: obscura is a headless background
+        # server — its console must not sit on the user's desktop.
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         deadline = time.monotonic() + OBSCURA_START_TIMEOUT_S
