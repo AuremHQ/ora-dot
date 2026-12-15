@@ -26,6 +26,7 @@ import re
 import sqlite3
 import time
 import uuid
+from datetime import datetime
 
 from . import (
     audit,
@@ -187,7 +188,23 @@ _TOOL_CAPABILITY_WORDS = {
 }
 
 
-def machine_context_text(settings: Settings, tool_names: list[str]) -> str:
+def clock_line(now: datetime | None = None) -> str:
+    """Today's real local date and (about) the time, so the model
+    never guesses 'today' from its training data. The date is exact;
+    the time is rounded DOWN to a 15-minute step, so this line (and the
+    prompt cache behind it) only changes four times an hour."""
+    now = now or datetime.now().astimezone()
+    off = now.strftime("%z") or "+0000"
+    zone = f"UTC{off[:3]}:{off[3:5]}"
+    name = now.tzname() or ""
+    step = now.replace(minute=now.minute - now.minute % 15)
+    return (f"Today is {now.strftime('%A %Y-%m-%d')}; the local time is "
+            f"about {step.strftime('%H:%M')} ({zone}"
+            f"{f', {name}' if name and name != zone else ''}).")
+
+
+def machine_context_text(settings: Settings, tool_names: list[str],
+                         now: datetime | None = None) -> str:
     """Ground the model on THIS machine (2026-12-15 screenshot fix).
 
     The model invented foreign paths (/home/<other>/..., another
@@ -208,6 +225,13 @@ def machine_context_text(settings: Settings, tool_names: list[str]) -> str:
         f"list_dir on {settings.workdir} first and work from what it "
         "returns. If a path fails, do not try spelling variants of "
         "an invented path; list the real folder instead. "
+        "You are a local language model "
+        f"({settings.model}) running on this PC through Ollama: good at "
+        "everyday tasks, and it can be wrong on hard reasoning or on "
+        "anything recent. Say so when you are unsure, and use "
+        "web_search for current facts instead of guessing. "
+        f"{clock_line(now)} "
+        "Never guess today's date or the time; use this line. "
         f"Your exact tool names this turn are: {tools_line}. "
         "Call tools by those names only — there is no Bash, Read, "
         "Write, or Edit tool; shell commands go through the shell "
