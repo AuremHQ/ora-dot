@@ -47,7 +47,7 @@ KNOWN_TOOLS = {
     # change; the model uses it for current facts instead of refusing.
     "web_search",
     # Lane K (4.5): screenshot of the open page (a read, no gate).
-    "browser_screenshot",
+    "browser_screenshot", "browser_snapshot",
     # Dot v2: gated shell + delete, GUI control, scheduler.
     "shell", "delete_file",
     "gui_move", "gui_click", "gui_double_click", "gui_scroll",

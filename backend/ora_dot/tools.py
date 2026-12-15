@@ -272,6 +272,17 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "browser_snapshot",
+            "description": "List the visible buttons, links and input fields of the page open in the browser as a short numbered list, e.g. [12] input \"Search\". Use it to see what can be clicked or typed. A read, no approval needed. The list is capped in size.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "browser_click",
             "description": "Click an element on the current page (CSS selector, e.g. 'a.next' or '#submit'). Purchase and checkout controls are refused. The page is in a visible browser window the user can see and take over. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
@@ -1137,6 +1148,10 @@ def _browser_read(db: Database, settings: Settings, args: dict) -> dict:
     return browser.read_page(db, settings)
 
 
+def _browser_snapshot(db: Database, settings: Settings, args: dict) -> dict:
+    return browser.snapshot_page(db, settings)
+
+
 def _browser_click(db: Database, settings: Settings, args: dict) -> dict:
     return browser.click_element(db, settings, str(args.get("selector", "")))
 
@@ -1472,6 +1487,7 @@ _HANDLERS = {
     "save_note": _save_note,
     "browser_open": _browser_open,
     "browser_read": _browser_read,
+    "browser_snapshot": _browser_snapshot,
     "browser_click": _browser_click,
     "browser_fill": _browser_fill,
     "browser_download": _browser_download,
@@ -1527,7 +1543,7 @@ def _site_for_tool(settings: Settings, name: str, args: dict) -> str | None:
     if name in ("browser_open", "browser_download"):
         return permissions.host_of(args.get("url", ""))
     if name in ("browser_click", "browser_fill", "browser_read",
-                "browser_close"):
+                "browser_snapshot", "browser_close"):
         try:
             page = browser.current_page(settings)
         except Exception:  # noqa: BLE001 — no page context is a skip
@@ -1558,7 +1574,7 @@ def _mark_untrusted(run_key: str | None, name: str, args: dict,
             result["content"] = untrusted.mark(content, source)
             result["untrusted"] = True
             result["untrusted_source"] = source
-    elif name in ("browser_open", "browser_read"):
+    elif name in ("browser_open", "browser_read", "browser_snapshot"):
         text = result.get("text")
         if isinstance(text, str) and text:
             source = f"page {result.get('url', args.get('url', ''))}"
