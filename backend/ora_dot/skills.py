@@ -382,6 +382,11 @@ def match_skill(
             and scores.get("browser-agent", 0) > 0
             and any(v in text for v in BROWSER_ACTION_VERBS)):
         best = skills["browser-agent"]
+    # Phase 11b: a file/folder request is never a browser job, even
+    # when a loose keyword ("show me") scored for browser-agent.
+    if (best is not None and best.name == "browser-agent"
+            and intent_rules.is_file_task(message) and fallback is not None):
+        return fallback
     if best is not None:
         return best
     if fallback is not None:
