@@ -144,6 +144,16 @@ def bot_downloads_dir(settings: Settings,
     return settings.downloads_dir / _safe_bot_id(bot)
 
 
+def _with_visible(result, driver):
+    """Tell the model whether the window is visible to the user, so it
+    never has to guess (or repeat a stale prompt): a copy of the
+    worker's reply with ``visible`` set from the live driver."""
+    if isinstance(result, dict):
+        result = dict(result)
+        result.setdefault("visible", bool(getattr(driver, "headed", False)))
+    return result
+
+
 def _annotate(result: dict, bot_id: str) -> dict:
     """Tag a browser result with its bot, so the chat thread (and
     the model) can see whose computer did this. Copy, never mutate
@@ -464,9 +474,12 @@ class BrowserWorker:
         without acting on it (P0: approval-card enrichment)."""
         return self.send({"cmd": "describe", "selector": selector})
 
-    def fill(self, selector: str, value: str, allow_credentials: bool) -> dict:
+    def fill(self, selector: str, value: str, allow_credentials: bool,
+             press_enter: bool = False) -> dict:
         return self.send({"cmd": "fill", "selector": selector,
-                          "value": value, "allow_credentials": allow_credentials})
+                          "value": value,
+                          "allow_credentials": allow_credentials,
+                          "press_enter": press_enter is True})
 
     def download(self, url: str, downloads_dir: Path) -> dict:
         return self.send({"cmd": "download", "url": url,
@@ -799,7 +812,8 @@ def open_page(db: Database, settings: Settings, url: str,
     try:
         if not _is_browser_use(settings):
             _validate_public_url(url)
-        result = get_driver(settings, bot).open(url)
+        drv = get_driver(settings, bot)
+        result = _with_visible(drv.open(url), drv)
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
     _audit(db, "open", url, result, timer, bot_id=bot)
@@ -812,7 +826,8 @@ def read_page(db: Database, settings: Settings,
     bot = resolve_bot_id(bot_id)
     timer = audit.Timer()
     try:
-        result = get_driver(settings, bot).read()
+        drv = get_driver(settings, bot)
+        result = _with_visible(drv.read(), drv)
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
     _audit(db, "read", result.get("url", ""), result, timer, bot_id=bot)
@@ -887,7 +902,8 @@ def click_element(db: Database, settings: Settings, selector: str,
         result = {"ok": False, "error": "selector is empty"}
     else:
         try:
-            result = get_driver(settings, bot).click(selector)
+            drv = get_driver(settings, bot)
+            result = _with_visible(drv.click(selector), drv)
         except BrowserError as e:
             result = {"ok": False, "error": str(e)}
     _audit(db, "click", selector, result, timer, bot_id=bot)
@@ -896,7 +912,8 @@ def click_element(db: Database, settings: Settings, selector: str,
 
 def fill_field(db: Database, settings: Settings, selector: str,
                value: str, allow_credentials: bool = False,
-               bot_id: str | None = None) -> dict:
+               bot_id: str | None = None,
+               press_enter: bool = False) -> dict:
     """Fill a form field. Credential fields need ``allow_credentials``
     — the user must have explicitly asked for a login to be entered."""
     bot = resolve_bot_id(bot_id)
@@ -905,8 +922,13 @@ def fill_field(db: Database, settings: Settings, selector: str,
         result = {"ok": False, "error": "selector is empty"}
     else:
         try:
-            result = get_driver(settings, bot).fill(
-                selector, value, allow_credentials)
+            drv = get_driver(settings, bot)
+            if press_enter is True:
+                reply = drv.fill(selector, value, allow_credentials,
+                                 press_enter=True)
+            else:  # older drivers (browser-use) have no press_enter
+                reply = drv.fill(selector, value, allow_credentials)
+            result = _with_visible(reply, drv)
         except BrowserError as e:
             result = {"ok": False, "error": str(e)}
     _audit(db, "fill", selector, result, timer, bot_id=bot)

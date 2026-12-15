@@ -410,6 +410,28 @@ def _page_text(page) -> str:
     return text
 
 
+def _front(page, headed: bool) -> None:
+    """Bring the browser window to the front after an action, so the
+    user sees what Dot just did. Only when there is a window (headed);
+    a failure is NOT swallowed: it becomes the command's error reply,
+    so the chat says so instead of acting on a window nobody can see."""
+    if headed:
+        page.bring_to_front()
+
+
+def _page_title(page) -> str:
+    return str(page.title())
+
+
+def _settle(page) -> None:
+    """After Enter in a field, give the navigation it may cause a
+    moment to land, so the reply reads the NEW page. A page that never
+    navigates (a plain input) just times out quietly."""
+    from playwright.sync_api import Error as PlaywrightError
+    with contextlib.suppress(PlaywrightError):
+        page.wait_for_load_state("domcontentloaded", timeout=10000)
+
+
 def _wall(page) -> dict | None:
     """A CAPTCHA / login wall on the current page, if any — from the
     same text the model sees. None on a normal page. Attached to
@@ -532,15 +554,17 @@ def main() -> int:
                     with contextlib.suppress(Exception):  # page still loading
                         page.wait_for_load_state(
                             "domcontentloaded", timeout=10000)
-                    with contextlib.suppress(Exception):  # headless: no front
-                        page.bring_to_front()
+                    _front(page, headed)
                     _reply({"ok": True, "title": page.title(),
                             "url": page.url, "text": _page_text(page),
-                            "engine": engine, "wall": _wall(page)})
+                            "engine": engine, "headed": headed,
+                            "wall": _wall(page)})
                 elif name == "read":
+                    _front(page, headed)
                     _reply({"ok": True, "title": page.title(),
                             "url": page.url, "text": _page_text(page),
-                            "engine": engine, "wall": _wall(page)})
+                            "engine": engine, "headed": headed,
+                            "wall": _wall(page)})
                 elif name == "screenshot":
                     # Lane K (4.5): capture the open page as PNG.
                     # Bytes travel as base64 on the worker protocol
@@ -640,8 +664,10 @@ def main() -> int:
                     with contextlib.suppress(PlaywrightError):
                         page.wait_for_load_state(
                             "domcontentloaded", timeout=5000)
+                    _front(page, headed)
                     _reply({"ok": True, "url": page.url,
                             "title": page.title(), "via": via,
+                            "text": _page_text(page), "headed": headed,
                             "element": {"tag": str(tag),
                                         "text": str(text)[:200],
                                         "aria_label": aria,
@@ -674,7 +700,19 @@ def main() -> int:
                                          "be entered"})
                         continue
                     loc.fill(value, timeout=10000)
+                    pressed = False
+                    if cmd.get("press_enter") is True:
+                        # Submit the way a person does: Enter in the
+                        # box. A search box navigates; give that
+                        # navigation a moment, then read the new page.
+                        loc.press("Enter", timeout=10000)
+                        pressed = True
+                        _settle(page)
+                    _front(page, headed)
                     _reply({"ok": True, "url": page.url,
+                            "title": _page_title(page),
+                            "text": _page_text(page), "headed": headed,
+                            "pressed_enter": pressed,
                             "element": {"tag": str(_fill_tag),
                                         "text": str(_fill_text)[:200],
                                         "aria_label": _fill_aria},
