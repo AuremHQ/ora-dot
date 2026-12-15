@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Ratchet gate: a quality count may go down, never up.
+
+Legacy findings are frozen in .ci-baselines/<name>.txt. CI fails when the
+current count is above the baseline, when the baseline is missing or
+malformed (fail closed), or when pip-audit reports an id not in the known
+list. Lowering a baseline is a normal reviewed change.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+DEFAULT_DIR = Path(__file__).resolve().parents[2] / ".ci-baselines"
+
+
+def _safe_name(name: str) -> str:
+    if not _NAME.match(name):
+        raise ValueError(f"invalid baseline name: {name!r}")
+    return name
+
+
+def check_count(name: str, current: int, base_dir: Path) -> tuple[bool, str]:
+    path = Path(base_dir) / f"{_safe_name(name)}.txt"
+    if not path.is_file():
+        return False, f"{name}: baseline file missing ({path.name})"
+    raw = path.read_text().strip()
+    if not raw.isdigit():
+        return False, f"{name}: baseline malformed ({raw[:20]!r})"
+    base = int(raw)
+    if current > base:
+        return False, f"{name}: {current} findings > baseline {base} (new findings added)"
+    if current < base:
+        return True, f"{name}: {current} < baseline {base}; please lower the baseline to {current}"
+    return True, f"{name}: {current} == baseline {base}"
+
+
+def count_ruff(out: str) -> int:
+    return sum(1 for ln in out.splitlines() if re.match(r"^\S+:\d+:\d+: ", ln))
+
+
+def count_mypy(out: str) -> int:
+    return sum(1 for ln in out.splitlines() if ": error:" in ln)
+
+
+def count_bandit(out: str) -> int:
+    try:
+        return len(json.loads(out)["results"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError("bandit output is not valid JSON") from exc
+
+
+def count_pytest(out: str) -> int:
+    """failed + errors from pytest's final summary line; no summary = fail closed."""
+    for ln in reversed(out.splitlines()):
+        if re.search(r"\b(passed|failed|errors?|skipped)\b.* in [0-9.]+s", ln):
+            return sum(int(n) for n, kind in re.findall(r"(\d+) (failed|errors?)\b", ln))
+    raise ValueError("no pytest summary line found")
+
+
+def check_audit(out: str, base_dir: Path) -> tuple[bool, str]:
+    known_file = Path(base_dir) / "pip-audit-known.txt"
+    if not known_file.is_file():
+        return False, "pip-audit: known-ids file missing"
+    known = {ln.strip() for ln in known_file.read_text().splitlines()
+             if ln.strip() and not ln.startswith("#")}
+    try:
+        deps = json.loads(out)["dependencies"]
+        found = {v["id"] for d in deps for v in d.get("vulns", [])}
+    except (ValueError, KeyError, TypeError):
+        return False, "pip-audit: output is not valid JSON"
+    new = sorted(found - known)
+    if new:
+        return False, "pip-audit: NEW vulnerabilities: " + ", ".join(new)
+    return True, f"pip-audit: {len(found)} known ids, no new ones"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("count")
+    c.add_argument("name")
+    c.add_argument("value", type=int)
+    c.add_argument("--dir", default=str(DEFAULT_DIR))
+    for tool in ("ruff", "mypy", "bandit", "pytest", "audit"):
+        t = sub.add_parser(tool, help=f"read {tool} output on stdin")
+        t.add_argument("--dir", default=str(DEFAULT_DIR))
+    a = ap.parse_args(argv)
+    d = Path(a.dir)
+    try:
+        if a.cmd == "count":
+            ok, msg = check_count(a.name, a.value, d)
+        elif a.cmd == "audit":
+            ok, msg = check_audit(sys.stdin.read(), d)
+        else:
+            fn = {"ruff": count_ruff, "mypy": count_mypy, "bandit": count_bandit,
+                  "pytest": count_pytest}[a.cmd]
+            ok, msg = check_count(a.cmd, fn(sys.stdin.read()), d)
+    except ValueError as exc:
+        print(f"FAIL {exc}")
+        return 1
+    print(("OK   " if ok else "FAIL ") + msg)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
