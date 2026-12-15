@@ -23,27 +23,31 @@ TORONTO = timezone(timedelta(hours=-5), "EST")
 NOW = datetime(2026, 12, 15, 15, 52, tzinfo=TORONTO)
 
 
-def test_stamp_adds_date_time_and_zone_to_the_last_user_message_only():
+def _stamp(msgs):
+    return [m for m in msgs if str(m.get("content", "")).startswith(
+        "[Current date and time on this PC:")]
+
+
+def test_stamp_is_a_system_line_just_before_the_last_user_message():
     msgs = [{"role": "user", "content": "old"},
             {"role": "assistant", "content": "hi"},
             {"role": "user", "content": "what is today's date?"}]
     context.stamp_now(msgs, NOW)
+    assert [m["role"] for m in msgs] == [
+        "user", "assistant", "system", "user"]
     assert msgs[0]["content"] == "old" and msgs[1]["content"] == "hi"
-    last = msgs[2]["content"]
-    assert last.startswith("[Current date and time on this PC:")
-    assert "Tuesday 2026-12-15 15:52" in last
-    assert "UTC-05:00" in last and "EST" in last
-    assert last.endswith("what is today's date?")
+    assert msgs[3]["content"] == "what is today's date?"   # user text untouched
+    line = msgs[2]["content"]
+    assert "Tuesday 2026-12-15 15:52" in line
+    assert "UTC-05:00" in line and "EST" in line
 
 
-def test_stamp_is_idempotent_and_does_not_mutate_the_original_dict():
-    original = {"role": "user", "content": "hi"}
-    msgs = [original]
+def test_stamp_is_idempotent_even_if_the_clock_moved():
+    msgs = [{"role": "user", "content": "hi"}]
     context.stamp_now(msgs, NOW)
-    assert original["content"] == "hi"             # copy, not in place
-    once = msgs[0]["content"]
+    once = [dict(m) for m in msgs]
     context.stamp_now(msgs, NOW + timedelta(minutes=5))
-    assert msgs[0]["content"] == once
+    assert msgs == once and len(_stamp(msgs)) == 1
 
 
 @pytest.mark.parametrize("msgs", [
@@ -61,16 +65,23 @@ def test_stamp_skips_what_it_cannot_stamp(msgs):
 def test_stamp_handles_unicode_and_empty_text():
     msgs = [{"role": "user", "content": "आज की तारीख क्या है?"}]
     context.stamp_now(msgs, NOW)
-    assert msgs[0]["content"].endswith("आज की तारीख क्या है?")
+    assert msgs[-1]["content"] == "आज की तारीख क्या है?"
     msgs = [{"role": "user", "content": ""}]
     context.stamp_now(msgs, NOW)
-    assert "2026-12-15" in msgs[0]["content"]
+    assert "2026-12-15" in msgs[0]["content"] and msgs[1]["content"] == ""
 
 
 def test_stamp_default_uses_the_real_local_clock():
     msgs = [{"role": "user", "content": "x"}]
     context.stamp_now(msgs)
     assert datetime.now().astimezone().strftime("%Y-%m-%d") in msgs[0]["content"]
+
+
+def test_only_the_newest_user_message_gets_a_line():
+    msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+            {"role": "user", "content": "c"}]
+    context.stamp_now(msgs, NOW)
+    assert len(_stamp(msgs)) == 1 and msgs[2]["role"] == "system"
 
 
 # -- system prompt: stable zone line + honest limit ---------------------------------
@@ -83,7 +94,7 @@ def _ctx(tmp_path, model="qwen-test:35b"):
 def test_machine_context_names_the_zone_but_has_no_clock_minute(tmp_path):
     text = _ctx(tmp_path)
     assert "time zone" in text.lower()
-    assert "start of the user's latest message" in text
+    assert "just before the user's latest message" in text
     assert not re.search(r"\b\d{2}:\d{2}\b", text)       # prompt-cache safe
     assert not re.search(r"\b20\d{2}-\d{2}-\d{2}\b", text)
 
@@ -102,11 +113,11 @@ def test_machine_context_text_is_the_same_on_two_calls(tmp_path):
 
 class Recorder:
     def __init__(self):
-        self.first_user = None
+        self.seen = None
 
     def chat(self, messages, tools=None, model=None):
-        if self.first_user is None:
-            self.first_user = [m for m in messages if m["role"] == "user"][-1]["content"]
+        if self.seen is None:
+            self.seen = [dict(m) for m in messages]
         return {"role": "assistant", "content": "ok"}
 
 
@@ -116,7 +127,8 @@ def test_agent_gives_the_model_todays_date_but_never_stores_the_stamp(tmp_path):
     ad = Recorder()
     r = agent.run_chat(db, s, ad, "aaj kya date hai?")
     today = datetime.now().astimezone().strftime("%Y-%m-%d")
-    assert today in ad.first_user and ad.first_user.endswith("aaj kya date hai?")
+    assert ad.seen[-1] == {"role": "user", "content": "aaj kya date hai?"}
+    assert ad.seen[-2]["role"] == "system" and today in ad.seen[-2]["content"]
     stored = [m["content"] for m in agent.get_history(db, r["conversation_id"])]
     assert all("Current date and time" not in c for c in stored)
     assert stored[0] == "aaj kya date hai?"
