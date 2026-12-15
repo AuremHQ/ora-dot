@@ -11,9 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import agent, browser_agent, intent_rules, skills, tools  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import agent, browser_agent, intent_rules, skills, tools
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 REG = skills.load_skills()
 
@@ -214,8 +214,8 @@ def test_explicit_urls_and_domains_still_open_directly():
 
 def test_browser_agent_prompt_says_type_into_the_search_box():
     import json
-    d = json.load(open(Path(skills.__file__).parent / "skills"
-                       / "browser-agent.json"))
+    d = json.loads((Path(skills.__file__).parent / "skills"
+                    / "browser-agent.json").read_text())
     p = d["system_prompt"].lower()
     assert "search box" in p and "enter" in p
 
