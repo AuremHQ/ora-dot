@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browser, google_calendar, pairing, scheduler, tokenizer, triggers
+from . import browser, google_calendar, models, pairing, scheduler, tokenizer, triggers
 from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router,
@@ -138,6 +138,13 @@ def create_app() -> FastAPI:
             target=lambda: tokenizer.get_counter(
                 settings.data_dir, settings.model),
             daemon=True).start()
+        # Load the model now (Phase 3, speed) so the first message
+        # does not pay the ~20 s cold load. Same rules: background,
+        # never blocks startup, never raises.
+        if getattr(settings, "warm_model_on_start", True):
+            threading.Thread(
+                target=lambda: models.warm_model(settings),
+                daemon=True).start()
         try:
             yield
         finally:

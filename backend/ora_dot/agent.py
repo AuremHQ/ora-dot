@@ -1589,6 +1589,9 @@ async def run_chat_async(
             _check_cancel(run)
             if run is not None:
                 run.set_stage("generating")
+            # Earlier rounds' tool results go to the model short; the
+            # round it just ran stays whole (Phase 3, speed).
+            context.condense_old_tool_results(messages)
             msg = await _call_adapter(adapter, messages, skill_tools, run,
                                       model=chat_model, settings=settings)
             tool_calls = msg.get("tool_calls") or []
