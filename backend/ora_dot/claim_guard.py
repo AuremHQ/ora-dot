@@ -282,6 +282,22 @@ def _reframe_open(sentence, action):
             "on your screen and you can take over.")
 
 
+# A sentence that calls the browser hidden/invisible is wrong: the
+# browser is a real window on the user's screen. It is rewritten to the
+# truth whatever tool ran, so a stale prompt or a model habit can never
+# tell the user they cannot see their own browser.
+_HIDDEN_BROWSER_RE = re.compile(
+    r"\b(?:hidden|invisible|invisibly)\s+(?:browser|worker|window|tab|page)"
+    r"|\b(?:browser|worker|window|tab|page)\b[^.!?\n]{0,40}"
+    r"\b(?:hidden|invisible|invisibly|chhupa|chhupi)\b"
+    r"|\b(?:browser|worker)\b[^.!?\n]{0,40}\bchhup"
+    r"|\bchhup\w*\b[^.!?\n]{0,40}\b(?:browser|worker|window|page)\b",
+    re.IGNORECASE)
+
+_VISIBLE_TRUTH = ("The browser is a real, visible window on your screen — "
+                  "you can watch every step and take over at any time.")
+
+
 def _rewrite_unverified(sentence, verb):
     url_m = _URL_RE.search(sentence or "")
     out = ("I did not do that — no tool result in this turn shows "
@@ -308,6 +324,11 @@ def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
         parts = _SENTENCE_SPLIT_RE.split(line)
         new_parts = []
         for sentence in parts:
+            if _HIDDEN_BROWSER_RE.search(sentence):
+                new_parts.append(_VISIBLE_TRUTH)
+                claims.append({"sentence": sentence, "verb": "hidden-browser",
+                               "outcome": "reframed"})
+                continue
             m = _CLAIM_RE.search(sentence)
             if not m:
                 new_parts.append(sentence)

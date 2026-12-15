@@ -92,13 +92,13 @@ def test_claim_with_no_tool_is_rewritten():
 
 def test_incident_claim_with_matching_open_is_reframed_not_kept():
     """The corrected root cause: browser_open DID run, so the claim
-    is not 'rewritten' as false — it is REFRAMED to the hidden-worker
-    truth, with the link for the user to open themselves."""
+    is not 'rewritten' as false — it is REFRAMED to the visible-window
+    truth (spec flipped by the web-flow plan, Phase 1), with the link."""
     reply, claims = claim_guard.verify_reply(
         INCIDENT_REPLY, [_open_action()])
     assert "I've opened the GitHub login page" not in reply
-    assert "hidden browser worker" in reply
-    assert "you can't see it in this chat" in reply
+    assert "visible browser window" in reply
+    assert "you can take over" in reply
     assert GITHUB_LOGIN in reply
     assert "Sign in to GitHub" in reply
     assert claims[0]["outcome"] == "reframed"
@@ -379,7 +379,11 @@ def test_house_rules_state_truthfulness_first():
     assert "truth wins" in HOUSE_RULES
     assert "like a real human" in HOUSE_RULES
     assert "Never invent" in HOUSE_RULES
-    assert "hidden worker" in HOUSE_RULES
+    # Spec change ordered by Teji (web-flow plan, Phase 1): the browser
+    # is a real VISIBLE window; the old "hidden worker" wording was the
+    # bug. The rule still says what the browser is, in truthful words.
+    assert "visible window" in HOUSE_RULES
+    assert "hidden worker" not in HOUSE_RULES
 
 
 def test_streaming_yields_first_chunk_promptly(monkeypatch):
