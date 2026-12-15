@@ -55,6 +55,7 @@ from .. import (
     reminders,
     scheduler,
     screenshots,
+    shell_run,
     skills,
     takeover,
     tokenizer,
@@ -1183,6 +1184,20 @@ def run_tool_endpoint(body: ToolRequest, request: Request):
         _db(request), _settings(request), body.tool, body.args,
         actor=access.request_actor(request),
     )
+
+
+@tools_router.get("/api/shell/live")
+def shell_live(run_id: str | None = None):
+    """What the running command has printed so far (no id = latest)."""
+    return shell_run.live(run_id)
+
+
+@tools_router.post("/api/shell/cancel")
+def shell_cancel(body: dict | None = None):
+    """Stop the running command (and everything it started)."""
+    run_id = (body or {}).get("run_id")
+    return {"cancelled": shell_run.cancel(
+        str(run_id) if run_id else None)}
 
 
 @tools_router.get("/api/browser/takeover")

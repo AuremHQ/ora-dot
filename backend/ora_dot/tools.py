@@ -81,7 +81,6 @@ Trust & honesty (v2 lane L, 2026-11-26) adds two more layers, in
 
 import contextlib
 import re
-import subprocess
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
@@ -101,6 +100,7 @@ from . import (
     notes,
     permissions,
     scheduler,
+    shell_run,
     takeover,
     untrusted,
 )
@@ -440,6 +440,9 @@ TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "The exact command to run."},
+                    "cwd": {"type": "string", "description": "Folder to run in (default: the user's work folder)."},
+                    "timeout_s": {"type": "integer", "description": "Seconds to allow (default 60, max 600). Use more for builds."},
+                    "shell": {"type": "string", "enum": ["auto", "powershell", "cmd", "bash"], "description": "Which shell. Default auto."},
                 },
                 "required": ["command"],
             },
@@ -1218,29 +1221,22 @@ def _browser_screenshot(db: Database, settings: Settings, args: dict) -> dict:
 # non-zero exit is a plain failure, never a crash.
 
 def _shell(db: Database, settings: Settings, args: dict) -> dict:
+    """Run one command (Shell v2 — see shell_run.py): optional ``cwd``,
+    per-call ``timeout_s`` (capped), ``shell`` (auto/powershell/cmd/
+    bash). Output keeps its start and its end; stderr comes back apart."""
     command = str(args.get("command", "")).strip()
     if not command:
         return {"ok": False, "error": "command is empty"}
-    try:
-        # Windows: a console-subsystem child of a windowless server
-        # gets a NEW VISIBLE console window (the cmd popup on the
-        # user's desktop). Hide it — output still comes back through
-        # capture_output. CREATE_NO_WINDOW exists only on Windows;
-        # on Linux the getattr falls back to 0 (ignored there).
-        proc = subprocess.run(
-            command, shell=True, capture_output=True, text=True,
-            timeout=settings.tool_timeout_seconds, check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        return {"ok": False,
-                "error": f"command timed out after "
-                         f"{settings.tool_timeout_seconds}s"}
-    except Exception as e:  # noqa: BLE001 — a failed run is data
-        return {"ok": False, "error": f"cannot run command: {e}"}
-    output = _cap(proc.stdout + proc.stderr)
-    if proc.returncode != 0:
-        return {"ok": False, "returncode": proc.returncode, "output": output}
-    return {"ok": True, "returncode": 0, "output": output}
+    r = shell_run.run(
+        settings, command, cwd=args.get("cwd"),
+        timeout_s=args.get("timeout_s"),
+        shell=str(args.get("shell") or "auto"))
+    # Keep the model's context small: the combined `output` is the
+    # answer; stdout is only repeated when stderr is also there.
+    if not r.get("stderr"):
+        r.pop("stderr", None)
+    r.pop("stdout", None)
+    return r
 
 
 # --- Dot v2: delete_file (gated, 2x confirm) ---------------------------
@@ -1638,6 +1634,12 @@ def _mark_untrusted(run_key: str | None, name: str, args: dict,
     return result
 
 
+def _shell_read_free(name: str, args: dict) -> bool:
+    """True for a shell call whose every step is on the read-only list."""
+    return (name == "shell"
+            and guard.classify(shell_run.guard_text(args)) == "read")
+
+
 def _audit_detail(result: dict) -> str:
     """A content-free audit summary: ok/failed + how much came back,
     never the content itself (finding 1.4 — the audit log must never
@@ -1870,6 +1872,13 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
         target = str(args.get("path") or args.get("url", "") or args.get("selector", "")
                      or args.get("key", "") or args.get("query", "")
                      or args.get("title", ""))[:200]
+        if name == "shell":
+            # The audit names the PROGRAMS that ran, never the
+            # arguments: secret-free by construction (a token or
+            # password lives in an argument). The full command is on
+            # the approval card / approval row when one was needed.
+            target = shell_run.programs(
+                str(args.get("command", "")))[:200]
         # The wall (protected files, another user's folder) is ONE
         # module, ora_dot.guard, asked by every door: the file tools by
         # their paths, the shell by the text of its command. It runs
@@ -1877,8 +1886,11 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
         # may be offered for a path inside the wall.
         scope_refusal = guard.check_tool_scope(settings, name, args or {})
         if scope_refusal is None and name == "shell":
-            scope_refusal = guard.check_shell(
-                settings, str((args or {}).get("command", "")))
+            scope_refusal = (
+                shell_run.cwd_refusal(settings, (args or {}).get("cwd"))
+                or guard.check_shell(settings,
+                                     shell_run.guard_text(args or {}),
+                                     cwd=(args or {}).get("cwd")))
         if scope_refusal is None and name.startswith("browser_"):
             scope_refusal = _browser_wall_refusal(settings, name, args or {})
         if scope_refusal is not None:
@@ -1943,6 +1955,17 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                         result = dict(result) if isinstance(result, dict) else {
                             "ok": False, "error": "bad tool result"}
                         result["standing_grant"] = True
+                    elif _shell_read_free(name, args or {}):
+                        # Read-only command (ls, pwd, git status ...):
+                        # no card. The wall, deny rules and the injection
+                        # check above already had their say.
+                        try:
+                            result = handler(db, settings, args or {})
+                        except Exception as e:  # noqa: BLE001 — data
+                            result = {"ok": False, "error": str(e)}
+                        result = dict(result) if isinstance(result, dict) \
+                            else {"ok": False, "error": "bad tool result"}
+                        result["free_read"] = True
                     elif gates.auto_run_allowed(db, name, args or {}):
                         # Autonomy mode (spec 24): the user's standing
                         # approval for this tool — it runs now, and is

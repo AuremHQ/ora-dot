@@ -354,7 +354,7 @@ def test_rewind_run_undoes_newest_first_and_lists_skipped(tmp_path):
     _approve_write(db, settings, second, "two-after", run_id=run_id)
     # A shell change in the same run has no snapshot: it must be
     # listed as skipped, never silently dropped.
-    r = run_tool(db, settings, "shell", {"command": "echo hi"},
+    r = run_tool(db, settings, "shell", {"command": "touch hi.txt"},
                  gate=gates.Gate.chat(run_id=run_id))
     gates.approve(db, settings, r["approval_id"], actor="user",
                   executor=lambda t, a: run_tool(

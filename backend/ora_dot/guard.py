@@ -266,10 +266,15 @@ def _classify_step(step: str, depth: int) -> str:
     return "mutate"
 
 
+_SUBSTITUTION = re.compile(r"\$\(|`|[<>]\(|\$\{")
+
+
 def classify(command: str, _depth: int = 0) -> str:
     """read / mutate / dangerous. The worst step of a chain wins;
     anything not on the read list is at least `mutate`."""
-    worst = "read"
+    # A second command hidden inside the first ($(..), `..`, <(..),
+    # ${..}) is never "read": it needs a card, which shows it whole.
+    worst = "mutate" if _SUBSTITUTION.search(str(command or "")) else "read"
     for step in split_chain(command):
         risk = _classify_step(step, _depth)
         if _RANK[risk] > _RANK[worst]:
@@ -375,7 +380,7 @@ def _scope_text(settings, command: str, cwd: Path, depth: int
     return None, cwd
 
 
-def check_shell(settings, command: str) -> dict | None:
+def check_shell(settings, command: str, cwd=None) -> dict | None:
     """Scope check for a shell command: refusal dict, or None.
 
     Every step of a chain (and the text inside cmd /c, powershell
@@ -387,7 +392,8 @@ def check_shell(settings, command: str) -> dict | None:
         return None
     if _OBFUSCATED.search(command):
         return hides_text_refusal()
-    cwd = Path(settings.workdir).resolve()
+    start = resolve(settings.workdir, str(cwd)) if cwd else None
+    cwd = start or Path(settings.workdir).resolve()
     refusal, _ = _scope_text(settings, command, cwd, 0)
     return refusal
 

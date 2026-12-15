@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import audit, diffs, guard
+from . import audit, diffs, guard, shell_run
 from .database import Database
 
 # Lane K (4.7): the Undo window is 24 hours, not 60 seconds. The
@@ -729,8 +729,17 @@ def describe_tool_call(tool: str, args: dict,
         # step (del, rmdir, git push ...) anywhere in a chain makes it
         # the same hard card as delete_file — confirm twice. The card
         # shows the whole command and each chain step on its own line.
-        kind = "delete" if guard.classify(cmd) == "dangerous" else "change"
-        return (guard.describe_command(cmd),
+        kind = ("delete" if guard.classify(shell_run.guard_text(args))
+                == "dangerous" else "change")
+        extra = []
+        if args.get("cwd"):
+            extra.append(f"in {args['cwd']}")
+        if args.get("timeout_s"):
+            extra.append(f"up to {args['timeout_s']}s")
+        if str(args.get("shell") or "auto").lower() != "auto":
+            extra.append(f"via {args['shell']}")
+        return (guard.describe_command(cmd)
+                + (f"\n({', '.join(extra)})" if extra else ""),
                 "You asked Dot to run this command on this PC."
                 + (" It can delete or change things that cannot be "
                    "undone." if kind == "delete" else ""),

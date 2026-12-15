@@ -211,7 +211,7 @@ def test_delete_and_shell_never_earn_a_grant(tmp_path):
     assert gates.list_standing_grants(db) == []
 
     shell = tools.run_tool(
-        db, settings, "shell", {"command": "echo hi"},
+        db, settings, "shell", {"command": "touch hi.txt"},
         gate=_chat_gate(run_id="run-test-2"))
     out = gates.approve(db, settings, shell["approval"]["id"],
                         executor=_executor(db, settings),
