@@ -458,7 +458,8 @@ def test_skill_allowlist_contents():
     # gate. The set is still pinned exactly; shell stays out.
     assert allowed == {"browser_open", "browser_read", "browser_click",
                        "browser_fill", "browser_download",
-                       "browser_screenshot"}
+                       "browser_screenshot", "browser_snapshot"}
+    # Phase 4 (spec change): browser_snapshot joins — a read, no gate.
     assert "shell" not in allowed
     assert skills.allowed_tools("casual-chat") == frozenset()
     assert skills.allowed_tools("no-such-skill") is None

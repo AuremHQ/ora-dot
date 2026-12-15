@@ -449,6 +449,16 @@ class BrowserWorker:
     def click(self, selector: str) -> dict:
         return self.send({"cmd": "click", "selector": selector})
 
+    def snapshot(self) -> dict:
+        """Numbered list of the visible interactive elements."""
+        return self.send({"cmd": "snapshot"})
+
+    def resolve_ref(self, n: int, snapshot_id: str | None) -> dict:
+        """Turn a snapshot number into a selector, or refuse it when
+        the page changed since the snapshot (stale)."""
+        return self.send({"cmd": "ref", "n": n,
+                          "snapshot_id": snapshot_id})
+
     def describe(self, selector: str) -> dict:
         """Read one element's tag / text / aria-label + page url/title
         without acting on it (P0: approval-card enrichment)."""
@@ -807,6 +817,65 @@ def read_page(db: Database, settings: Settings,
         result = {"ok": False, "error": str(e)}
     _audit(db, "read", result.get("url", ""), result, timer, bot_id=bot)
     return _annotate(result, bot)
+
+
+def snapshot_page(db: Database, settings: Settings,
+                  bot_id: str | None = None) -> dict:
+    """Snapshot v2: the visible clickable / typeable elements of the
+    open page as a numbered list, hard-capped at 4000 tokens."""
+    from . import snapshot as snap
+
+    bot = resolve_bot_id(bot_id)
+    timer = audit.Timer()
+    try:
+        driver = get_driver(settings, bot)
+        take = getattr(driver, "snapshot", None)
+        if take is None:
+            result = {"ok": False, "error": "this browser driver cannot "
+                      "take a numbered snapshot; use browser_read"}
+        else:
+            raw = take()
+            if raw.get("ok"):
+                built = snap.format_snapshot(
+                    raw.get("url", ""), raw.get("title", ""),
+                    str(raw.get("snapshot_id", "")),
+                    raw.get("elements") or [])
+                result = {"ok": True, "text": built["text"],
+                          "url": raw.get("url", ""),
+                          "title": raw.get("title", ""),
+                          "snapshot_id": raw.get("snapshot_id"),
+                          "shown": built["shown"], "total": built["total"],
+                          "truncated": built["truncated"],
+                          "tokens": built["tokens"],
+                          "wall": raw.get("wall")}
+            else:
+                result = raw
+    except BrowserError as e:
+        result = {"ok": False, "error": str(e)}
+    _audit(db, "snapshot", "", result, timer, bot_id=bot)
+    return _annotate(result, bot)
+
+
+def resolve_ref(settings: Settings, n: object, snapshot_id: str | None,
+                bot_id: str | None = None) -> dict:
+    """Snapshot number -> selector, or a refusal when it is stale.
+    No audit event: this only reads the already-open page."""
+    try:
+        num = int(n)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "the element number must be a "
+                "whole number"}
+    if not 1 <= num <= 100000:
+        return {"ok": False, "error": "the element number is out of range"}
+    try:
+        driver = get_driver(settings, resolve_bot_id(bot_id))
+        resolve = getattr(driver, "resolve_ref", None)
+        if resolve is None:
+            return {"ok": False, "error": "this browser driver cannot "
+                    "resolve snapshot numbers"}
+        return resolve(num, snapshot_id)
+    except BrowserError as e:
+        return {"ok": False, "error": str(e)}
 
 
 def click_element(db: Database, settings: Settings, selector: str,

@@ -46,6 +46,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import snapshot as _snap_mod
 from .wall_detection import detect_wall
 
 # Obscura browser engine (opt-in, Chromium stays the default).
@@ -303,6 +304,102 @@ def _filename_from_headers(headers: dict) -> str | None:
         return None
 
 
+# --- Phase 4: snapshot v2 ----------------------------------------------
+# Runs inside the page. Numbers the visible interactive elements in page
+# order and tags each with data-ora-ref="N" so a later action can find the
+# same element again. Nothing is clicked or typed.
+_SNAPSHOT_JS = r"""
+(max) => {
+  const clip = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const roleOf = (el) => {
+    const r = el.getAttribute('role');
+    if (r) return r;
+    const t = el.tagName.toLowerCase();
+    if (t === 'a') return 'link';
+    if (t === 'input') return 'input';
+    return t;
+  };
+  const labelOf = (el) => clip(
+    el.getAttribute('aria-label') || el.innerText || el.value ||
+    el.getAttribute('placeholder') || el.getAttribute('title') ||
+    el.getAttribute('alt') || el.getAttribute('name') || '', 80);
+  const sigOf = (el) => roleOf(el) + '|' + labelOf(el);
+  window.__oraSigOf = sigOf;
+  document.querySelectorAll('[data-ora-ref]').forEach(
+    e => e.removeAttribute('data-ora-ref'));
+  const sel = 'a[href],button,input:not([type=hidden]),select,textarea,' +
+    '[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],' +
+    '[contenteditable=true],[onclick]';
+  const out = [];
+  let n = 0;
+  for (const el of document.querySelectorAll(sel)) {
+    if (out.length >= max) break;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none') continue;
+    if (!el.getClientRects().length) continue;
+    n += 1;
+    el.setAttribute('data-ora-ref', String(n));
+    out.push({n, role: roleOf(el), label: labelOf(el),
+              href: el.getAttribute('href') || '',
+              type: el.getAttribute('type') || '', sig: sigOf(el)});
+  }
+  return out;
+}
+"""
+
+_REF_JS = r"""
+(n) => {
+  const el = document.querySelector('[data-ora-ref="' + n + '"]');
+  if (!el) return null;
+  const clip = (s, k) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, k);
+  return {sig: window.__oraSigOf ? window.__oraSigOf(el) : null,
+          tag: el.tagName, text: clip(el.innerText, 200),
+          aria_label: el.getAttribute('aria-label') || '',
+          href: el.getAttribute('href') || ''};
+}
+"""
+
+_SNAP_MAX_ELEMENTS = 1500
+_snap_state: dict = {"counter": 0, "last": None}
+
+
+def _do_snapshot(page, engine: str) -> dict:
+    """Number the visible interactive elements and remember the numbering
+    (id, url, signatures) so a later number can be checked for staleness."""
+    found = page.evaluate(_SNAPSHOT_JS, _SNAP_MAX_ELEMENTS)
+    _snap_state["counter"] += 1
+    sid = f"s{_snap_state['counter']}"
+    _snap_state["last"] = {
+        "id": sid, "url": page.url,
+        "refs": {int(e["n"]): e["sig"] for e in found}}
+    for e in found:
+        e.pop("sig", None)
+    return {"ok": True, "snapshot_id": sid, "elements": found,
+            "url": page.url, "title": page.title(), "engine": engine,
+            "wall": _wall(page)}
+
+
+def _do_ref(page, cmd: dict) -> dict:
+    """Turn a snapshot number into a selector — or refuse it when the
+    page changed since the snapshot."""
+    n = cmd.get("n")
+    try:
+        live = page.evaluate(_REF_JS, n)
+    except Exception:  # noqa: BLE001 — page mid-navigation
+        live = None
+    why = _snap_mod.check_ref(_snap_state["last"], n, cmd.get("snapshot_id"),
+                              page.url, (live or {}).get("sig"))
+    if why:
+        return {"ok": False, "error": why,
+                "stale": why == _snap_mod.STALE_MESSAGE}
+    num = int(str(n))  # check_ref already proved it is a whole number
+    return {"ok": True, "n": num,
+            "selector": f'[data-ora-ref="{num}"]',
+            "element": {k: (live or {}).get(k, "")
+                        for k in ("tag", "text", "aria_label", "href")},
+            "url": page.url, "title": page.title()}
+
+
 def _page_text(page) -> str:
     try:
         text = page.inner_text("body", timeout=5000) or ""
@@ -458,6 +555,10 @@ def main() -> int:
                             "height": viewport.get("height"),
                             "url": page.url, "title": page.title(),
                             "wall": _wall(page)})
+                elif name == "snapshot":
+                    _reply(_do_snapshot(page, engine))
+                elif name == "ref":
+                    _reply(_do_ref(page, cmd))
                 elif name == "describe":
                     # P0: describe an element WITHOUT acting on it —
                     # the gate uses this at approval time so the card
