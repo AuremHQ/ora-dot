@@ -723,6 +723,41 @@ def _is_protected(settings: Settings, resolved: Path) -> bool:
         return False
 
 
+_SHARED_PROFILES = {"public", "default", "all users", "shared"}
+
+
+def _foreign_account_path(settings: Settings, resolved: Path) -> bool:
+    """True when ``resolved`` is inside ANOTHER account's folder.
+
+    The user's home sits under an accounts folder (C:\\Users, /home,
+    /Users). A sibling of the home there belongs to someone else on
+    this PC. Everything outside that accounts folder (a project on
+    D:\\, the repo) and the shared profiles stay reachable, so full
+    reach is kept; only another person's profile is walled off. A home
+    that is not under a Users/home folder blocks nothing.
+    """
+    try:
+        home = Path(settings.workdir).resolve()
+        accounts = home.parent
+        if accounts.name.lower() not in ("users", "home"):
+            return False
+        rel = resolved.relative_to(accounts)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not rel.parts:
+        return False
+    first = rel.parts[0].lower()
+    return first != home.name.lower() and first not in _SHARED_PROFILES
+
+
+def _foreign_account_refusal(settings: Settings) -> dict:
+    return {"ok": False,
+            "error": "that path is inside another user's folder on this "
+                     "PC, which tools never touch. The user's own home "
+                     f"folder is {settings.workdir} — work from there, "
+                     "or from the project folder the user named."}
+
+
 def _cap(text: str) -> str:
     if len(text) > _OUTPUT_CAP:
         return text[:_OUTPUT_CAP] + f"\n...[truncated, {len(text)} chars total]"
@@ -1774,15 +1809,23 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
         # too, but the gate branch below bypasses the handlers, so the
         # check belongs here, first, before any gate decision.
         protected = False
-        if name in ("read_file", "write_file", "delete_file"):
+        foreign = False
+        if name in ("read_file", "write_file", "delete_file", "list_dir"):
             paths = args.get("paths") or (
                 [args["path"]] if args.get("path") else [])
             for p in paths:
                 resolved = _resolve_path(settings.workdir, str(p))
-                if resolved is not None and _is_protected(settings, resolved):
+                if resolved is None:
+                    continue
+                if name != "list_dir" and _is_protected(settings, resolved):
                     protected = True
                     break
-        if protected:
+                if _foreign_account_path(settings, resolved):
+                    foreign = True
+                    break
+        if foreign:
+            result = _foreign_account_refusal(settings)
+        elif protected:
             result = {"ok": False,
                       "error": "this file is never readable or writable "
                                "through tools"}
