@@ -305,11 +305,12 @@ def test_api_skills_endpoints(tmp_path):
     r = client.get("/api/skills/code-fix")
     assert r.status_code == 200
     assert r.json()["name"] == "code-fix"
-    # Dot v2: code-fix still offers no shell — it only reads and
-    # writes files. (general-assistant offers the gated shell; the
-    # gate, not the skill list, is what keeps it safe.)
-    assert "shell" not in r.json()["tools"]
-    assert set(r.json()["tools"]) == {"read_file", "write_file", "list_dir"}
+    # SPEC CHANGE (Phase 8, Shell v2): code-fix now has the shell so
+    # it can run the tests that prove its fix. The gate (card for
+    # anything that changes things, hard card for dangerous) is what
+    # keeps it safe, not the skill list.
+    assert set(r.json()["tools"]) == {"read_file", "write_file",
+                                      "list_dir", "shell"}
 
     r = client.get("/api/skills/no-such-skill")
     assert r.json()["error"].startswith("unknown skill")

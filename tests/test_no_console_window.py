@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest import mock
 
 import pytest
@@ -52,30 +53,53 @@ def _ok_run(stdout="", stderr=""):
     return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=0)
 
 
-def test_shell_passes_no_window_flag(tmp_path, windows_flag):
+class _FakePopen:
+    """Stands in for Popen (Shell v2 streams through pipes): yields
+    ``out`` once on stdout, exits 0."""
+
+    last_kwargs: ClassVar[dict] = {}
+
+    def __init__(self, argv, **kwargs):
+        import io
+        type(self).last_kwargs = kwargs
+        self.pid = 4242
+        self.returncode = 0
+        self.stdout = io.BytesIO(_FakePopen.out)
+        self.stderr = io.BytesIO(b"")
+
+    out = b"hi\n"
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        pass
+
+
+def test_shell_passes_no_window_flag(tmp_path, windows_flag, monkeypatch):
     """The reported bug: an approved shell command popped a cmd
     window. _shell must pass CREATE_NO_WINDOW — and output must
-    still come back to chat through capture_output."""
+    still come back to chat through the captured pipes."""
     db, settings = _setup(tmp_path)
-    with mock.patch("subprocess.run",
-                    return_value=_ok_run("hi\n")) as run:
-        r = run_tool(db, settings, "shell", {"command": "echo hi"})
+    monkeypatch.setattr("ora_dot.shell_run._NO_WINDOW", NO_WINDOW)
+    monkeypatch.setattr(subprocess, "Popen", _FakePopen)
+    r = run_tool(db, settings, "shell", {"command": "echo hi"})
     assert r["ok"] is True
     assert r["output"].strip() == "hi"
-    assert run.call_args.kwargs["creationflags"] == NO_WINDOW
-    assert run.call_args.kwargs["capture_output"] is True
+    assert _FakePopen.last_kwargs["creationflags"] == NO_WINDOW
+    assert _FakePopen.last_kwargs["stdout"] == subprocess.PIPE
 
 
 def test_shell_falls_back_without_flag(tmp_path, monkeypatch):
     """On Linux CREATE_NO_WINDOW does not exist — the code must not
     crash and must still pass creationflags (0, ignored there)."""
     monkeypatch.delattr(subprocess, "CREATE_NO_WINDOW", raising=False)
+    monkeypatch.setattr("ora_dot.shell_run._NO_WINDOW", 0)
     db, settings = _setup(tmp_path)
-    with mock.patch("subprocess.run",
-                    return_value=_ok_run("hi\n")) as run:
-        r = run_tool(db, settings, "shell", {"command": "echo hi"})
+    monkeypatch.setattr(subprocess, "Popen", _FakePopen)
+    r = run_tool(db, settings, "shell", {"command": "echo hi"})
     assert r["ok"] is True
-    assert run.call_args.kwargs["creationflags"] == 0
+    assert _FakePopen.last_kwargs["creationflags"] == 0
 
 
 def test_gpu_info_passes_no_window_flag(tmp_path, windows_flag):

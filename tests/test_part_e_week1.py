@@ -439,7 +439,7 @@ def test_tool_trace_records_calls_live(tmp_path):
     (tmp_path / "invoice.pdf").write_text("rent is due", encoding="utf-8")
     adapter = ToolCallStreamAdapter([
         ("read_file", {"path": "invoice.pdf"}),
-        ("shell", {"command": "echo --token abc123"}),
+        ("shell", {"command": "touch --token abc123"}),
         ("read_file", {"path": "missing.pdf"}),
     ])
     client = _client(tmp_path, adapter)
@@ -450,7 +450,7 @@ def test_tool_trace_records_calls_live(tmp_path):
     trace_entries = final["tool_trace"]
     assert [e["label"] for e in trace_entries] == [
         "Reading `invoice.pdf`",
-        "Running `echo`",
+        "Running `touch`",
         "Reading `missing.pdf`",
     ]
     assert [e["status"] for e in trace_entries] == [
