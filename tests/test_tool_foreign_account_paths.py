@@ -59,7 +59,7 @@ def test_foreign_account_path_is_refused_for_every_file_tool(env, tool, args):
 
 
 def test_dotdot_traversal_into_another_account_is_refused(env):
-    db, s, root = env
+    db, s, _root = env
     r = run_tool(db, s, "read_file",
                  {"path": "../matta/Documents/ORCA/secret.txt"})
     assert r["ok"] is False and "another user" in r["error"].lower()
