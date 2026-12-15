@@ -37,6 +37,7 @@
     "github_get_repo",
     "github_set_repo_visibility",
     "browser_snapshot",
+    "browser_wait",
     "browser_click",
     "browser_fill",
     "browser_download",

@@ -111,7 +111,7 @@ NEVER_AUTO_RUN = {
 READ_TOOLS = {
     "read_file", "list_dir", "search_documents", "search_notes",
     "browser_open", "browser_read", "browser_screenshot",
-    "browser_snapshot",
+    "browser_snapshot", "browser_wait",
 }
 
 # Tools that change something. remember() only proposes a memory item

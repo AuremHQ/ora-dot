@@ -46,6 +46,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import page_truth as _truth
 from . import snapshot as _snap_mod
 from .wall_detection import detect_wall
 
@@ -363,6 +364,126 @@ _SNAP_MAX_ELEMENTS = 1500
 _snap_state: dict = {"counter": 0, "last": None}
 
 
+# --- Phase 6: tabs, dialogs, readiness ------------------------------------
+_tab_state: dict = {"known": set(), "watched": set(), "dialogs": [],
+                    "refs": []}
+_PAGE_CMDS = {"open", "read", "click", "fill", "snapshot", "ref",
+              "describe", "screenshot", "wait", "status", "download"}
+_NEW_TAB_WAIT_S = 3.0      # after clicking a target=_blank link
+_QUICK_TAB_WAIT_S = 0.4    # after any other click
+_SPA_WAIT_S = 4.0          # an empty page gets this long to render
+
+
+def _watch(page) -> None:
+    """Handle JavaScript pop-ups on this tab: an alert is accepted, any
+    question is dismissed, and what happened is reported once."""
+    if id(page) in _tab_state["watched"]:
+        return
+    _tab_state["watched"].add(id(page))
+
+    def _on_dialog(dialog) -> None:
+        kind, msg = dialog.type, dialog.message
+        note = _truth.dialog_note(kind, msg)
+        _tab_state["dialogs"].append(note)
+        with contextlib.suppress(Exception):  # page already gone
+            if note["handled"] == "accepted":
+                dialog.accept()
+            else:
+                dialog.dismiss()
+
+    page.on("dialog", _on_dialog)
+
+
+def _resync(context, page):
+    """(page, switched): follow a tab that opened since the last look,
+    or recover when the current tab was closed."""
+    with contextlib.suppress(Exception):
+        page.wait_for_timeout(50)  # let pending browser events land
+    chosen = _truth.pick_page(list(context.pages), page,
+                              _tab_state["known"])
+    for p in context.pages:
+        if id(p) not in _tab_state["known"]:
+            _tab_state["refs"].append(p)  # keep alive: ids must not recycle
+        _tab_state["known"].add(id(p))
+        if not p.is_closed():
+            _watch(p)
+    if chosen is None:
+        chosen = context.new_page()
+        _tab_state["known"].add(id(chosen))
+        _watch(chosen)
+    switched = chosen is not page
+    if switched:
+        with contextlib.suppress(Exception):
+            chosen.wait_for_load_state("domcontentloaded", timeout=5000)
+    return chosen, switched
+
+
+def _await_new_tab(context, page, before: int, wait_s: float) -> None:
+    """Give a click a moment to open a tab (they open asynchronously).
+    Waits with the page's own timer: the sync Playwright API only
+    delivers browser events while it is being called, so time.sleep
+    would never see the new tab."""
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if len(context.pages) > before:
+            return
+        page.wait_for_timeout(100)
+
+
+def _ready_text(page) -> str:
+    """Page text, waiting a little for a late-rendering page: only when
+    the first read is empty, so normal pages are not slowed."""
+    text = _page_text(page)
+    if not _truth.is_empty_page(text):
+        return text
+    with contextlib.suppress(Exception):
+        page.wait_for_load_state("networkidle", timeout=2500)
+    deadline = time.monotonic() + _SPA_WAIT_S
+    while time.monotonic() < deadline:
+        text = _page_text(page)
+        if not _truth.is_empty_page(text):
+            break
+        time.sleep(0.25)
+    return text
+
+
+def _truth_extras(switched: bool, text: str) -> dict:
+    """The page-truth fields every page reply carries."""
+    extra: dict = {"empty": _truth.is_empty_page(text)}
+    if switched:
+        extra["new_tab"] = True
+    if _tab_state["dialogs"]:
+        extra["dialogs"] = list(_tab_state["dialogs"])
+        _tab_state["dialogs"].clear()
+    if extra["empty"]:
+        extra["note"] = ("The page has almost no readable text — it may "
+                         "still be loading or need JavaScript. Do not "
+                         "claim to have read it.")
+    return extra
+
+
+def _do_wait(page, cmd: dict) -> dict:
+    """Wait for a selector to be visible (bounded) — found is False on
+    a timeout, never an error."""
+    selector = str(cmd.get("selector", ""))
+    secs = min(15.0, max(1.0, float(cmd.get("timeout_s") or 5)))
+    found = False
+    if selector:
+        try:
+            page.wait_for_selector(selector, state="visible",
+                                   timeout=int(secs * 1000))
+            found = True
+        except Exception:  # noqa: BLE001 — a timeout means not found
+            found = False
+    else:
+        with contextlib.suppress(Exception):
+            page.wait_for_load_state("networkidle",
+                                     timeout=int(secs * 1000))
+            found = True
+    return {"ok": True, "found": found, "url": page.url,
+            "title": page.title()}
+
+
 def _do_snapshot(page, engine: str) -> dict:
     """Number the visible interactive elements and remember the numbering
     (id, url, signatures) so a later number can be checked for staleness."""
@@ -497,6 +618,9 @@ def main() -> int:
                 continue
             name = cmd.get("cmd")
             try:
+                switched = False
+                if context is not None and name in _PAGE_CMDS:
+                    page, switched = _resync(context, page)
                 if name == "start":
                     if context is not None:
                         _reply({"ok": True, "started": True,
@@ -538,6 +662,12 @@ def main() -> int:
                             pw, profile_dir, proxy, ignore_https_errors,
                             headed)
                         engine = "chromium"
+                    _tab_state["known"].clear()
+                    _tab_state["watched"].clear()
+                    _tab_state["refs"] = list(context.pages)
+                    for _p in context.pages:
+                        _tab_state["known"].add(id(_p))
+                    _watch(page)
                     reply = {"ok": True, "started": True, "headed": headed,
                              "engine": engine}
                     if fallback_note:
@@ -555,16 +685,22 @@ def main() -> int:
                         page.wait_for_load_state(
                             "domcontentloaded", timeout=10000)
                     _front(page, headed)
+                    _txt = _ready_text(page)
                     _reply({"ok": True, "title": page.title(),
-                            "url": page.url, "text": _page_text(page),
+                            "url": page.url, "text": _txt,
                             "engine": engine, "headed": headed,
-                            "wall": _wall(page)})
+                            "wall": _wall(page),
+                            **_truth_extras(switched, _txt)})
                 elif name == "read":
                     _front(page, headed)
+                    _txt = _ready_text(page)
                     _reply({"ok": True, "title": page.title(),
-                            "url": page.url, "text": _page_text(page),
+                            "url": page.url, "text": _txt,
                             "engine": engine, "headed": headed,
-                            "wall": _wall(page)})
+                            "wall": _wall(page),
+                            **_truth_extras(switched, _txt)})
+                elif name == "wait":
+                    _reply(_do_wait(page, cmd))
                 elif name == "screenshot":
                     # Lane K (4.5): capture the open page as PNG.
                     # Bytes travel as base64 on the worker protocol
@@ -619,6 +755,8 @@ def main() -> int:
                         text = ""
                     aria = loc.get_attribute("aria-label") or ""
                     href = loc.get_attribute("href") or ""
+                    _target = (loc.get_attribute("target") or "").lower()
+                    _pages_before = len(context.pages)
                     try:
                         tag = loc.evaluate("el => el.tagName") or ""
                     except Exception:  # noqa: BLE001 — tag unreadable
@@ -660,14 +798,24 @@ def main() -> int:
                             page.wait_for_url(
                                 lambda u, _before=url_before: u != _before,
                                 timeout=2000)
+                    # A click may open a new tab (target=_blank,
+                    # window.open): follow it, the user sees it too.
+                    _await_new_tab(
+                        context, page, _pages_before,
+                        _NEW_TAB_WAIT_S if _target == "_blank"
+                        else _QUICK_TAB_WAIT_S)
+                    page, _sw = _resync(context, page)
+                    switched = switched or _sw
                     # The page may not navigate; that is fine.
                     with contextlib.suppress(PlaywrightError):
                         page.wait_for_load_state(
                             "domcontentloaded", timeout=5000)
                     _front(page, headed)
+                    _txt = _ready_text(page)
                     _reply({"ok": True, "url": page.url,
                             "title": page.title(), "via": via,
-                            "text": _page_text(page), "headed": headed,
+                            "text": _txt, "headed": headed,
+                            **_truth_extras(switched, _txt),
                             "element": {"tag": str(tag),
                                         "text": str(text)[:200],
                                         "aria_label": aria,
@@ -708,10 +856,14 @@ def main() -> int:
                         loc.press("Enter", timeout=10000)
                         pressed = True
                         _settle(page)
+                    page, _sw = _resync(context, page)
+                    switched = switched or _sw
                     _front(page, headed)
+                    _txt = _ready_text(page)
                     _reply({"ok": True, "url": page.url,
                             "title": _page_title(page),
-                            "text": _page_text(page), "headed": headed,
+                            "text": _txt, "headed": headed,
+                            **_truth_extras(switched, _txt),
                             "pressed_enter": pressed,
                             "element": {"tag": str(_fill_tag),
                                         "text": str(_fill_text)[:200],

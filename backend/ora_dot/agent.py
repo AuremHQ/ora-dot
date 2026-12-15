@@ -159,6 +159,7 @@ _TOOL_CAPABILITY_WORDS = {
     "browser_close": "close the browser worker",
     "browser_screenshot": "save a picture of the open web page",
     "browser_snapshot": "list the buttons and fields on the open web page",
+    "browser_wait": "wait for something to appear on the open web page",
     "web_search": "search the public web for current facts",
     "github_list_repos": "list the org's GitHub repositories from the "
                          "GitHub API",
