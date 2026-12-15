@@ -284,13 +284,15 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "browser_click",
-            "description": "Click an element on the current page (CSS selector, e.g. 'a.next' or '#submit'). Purchase and checkout controls are refused. The page is in a visible browser window the user can see and take over. A change — the user approves the exact action on a card before it runs.",
+            "description": "Click an element on the current page. Prefer the number from browser_snapshot (ref, with its snapshot_id); a CSS selector also works. If the page changed since the snapshot the number is refused: take a new snapshot. Purchase and checkout controls are refused. The page is in a visible browser window the user can see and take over. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "selector": {"type": "string", "description": "CSS selector for the element to click."},
+                    "ref": {"type": "integer", "description": "The element number from browser_snapshot, e.g. 12 for [12]."},
+                    "snapshot_id": {"type": "string", "description": "The snapshot id shown in that browser_snapshot (e.g. s3)."},
+                    "selector": {"type": "string", "description": "CSS selector, only when no number is available."},
                 },
-                "required": ["selector"],
+                "required": [],
             },
         },
     },
@@ -302,11 +304,14 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "selector": {"type": "string", "description": "CSS selector for the field to fill."},
+                    "ref": {"type": "integer", "description": "The field number from browser_snapshot, e.g. 12 for [12]."},
+                    "snapshot_id": {"type": "string", "description": "The snapshot id shown in that browser_snapshot (e.g. s3)."},
+                    "selector": {"type": "string", "description": "CSS selector, only when no number is available."},
                     "value": {"type": "string", "description": "The text to type into the field."},
                     "allow_credentials": {"type": "boolean", "description": "Set to true only when the user explicitly asked for a login to be entered."},
+                    "press_enter": {"type": "boolean", "description": "Press Enter in the field right after typing, e.g. to run a search. The reply then carries the new page's title, URL and text."},
                 },
-                "required": ["selector", "value"],
+                "required": ["value"],
             },
         },
     },
@@ -1162,6 +1167,7 @@ def _browser_fill(db: Database, settings: Settings, args: dict) -> dict:
         str(args.get("selector", "")),
         str(args.get("value", "")),
         allow_credentials=bool(args.get("allow_credentials")),
+        press_enter=args.get("press_enter") is True,
     )
 
 
@@ -1644,6 +1650,36 @@ SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill",
                        "calendar_create_event"}
 
 
+def _resolve_ref_args(settings: Settings, name: str,
+                      args: dict) -> tuple[dict, dict | None]:
+    """Phase 5: a click / fill given an element NUMBER (from
+    browser_snapshot) is turned into a selector here, before any gate
+    decision — so the approval card, the credential and purchase
+    checks all see the real element. The number is checked against the
+    snapshot every time the call runs, including when an approved call
+    is replayed, so a page that changed while a card waited is refused,
+    not clicked. A number always wins over a selector the model
+    supplied next to it. Returns (args, refusal_or_None)."""
+    if name not in ("browser_click", "browser_fill") or not isinstance(args, dict):
+        return args, None
+    if "ref" not in args:
+        return args, None
+    ref = args.get("ref")
+    if isinstance(ref, bool) or not isinstance(ref, int):
+        return args, {"ok": False, "refused_by": "stale-ref",
+                      "error": "the element number must be a whole number "
+                               "from browser_snapshot"}
+    snap_id = args.get("snapshot_id")
+    resolved = browser.resolve_ref(
+        settings, ref, str(snap_id) if snap_id is not None else None)
+    if not resolved.get("ok"):
+        return args, {"ok": False, "refused_by": "stale-ref",
+                      "stale": bool(resolved.get("stale")),
+                      "error": str(resolved.get("error")
+                                   or "that element number cannot be used")}
+    return {**args, "selector": resolved["selector"]}, None
+
+
 def run_tool(db: Database, settings: Settings, name: str, args: dict,
              actor: str = "ora-dot", gate=None,
              skill: str | None = None, audit_events: bool = True) -> dict:
@@ -1651,6 +1687,9 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     bot's browser sandbox. The bot comes from the gate (server-side
     state), never from model args — a bot cannot name another bot
     to reach its browser."""
+    args, refusal = _resolve_ref_args(settings, name, args)
+    if refusal is not None:
+        return refusal
     with browser.bot_scope(getattr(gate, "bot_id", None)):
         result = _run_tool_dispatch(
             db, settings, name, args, actor=actor, gate=gate,
