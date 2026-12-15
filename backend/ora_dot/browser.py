@@ -212,6 +212,22 @@ def _ignore_https_errors() -> bool:
     return os.environ.get("ORA_DOT_BROWSER_IGNORE_HTTPS_ERRORS") == "1"
 
 
+def worker_launch(settings: Settings, backend_dir: str) -> tuple[list, dict, str]:
+    """argv, env and cwd for the worker subprocess.
+
+    Never spawn from the user's workdir (their home): ``python -m``
+    puts the current folder on sys.path, so a stray ``inspect.py`` or
+    ``json.py`` there shadows the stdlib and kills the worker at import
+    (Dec 15 2026). The worker runs from Dot's own data folder, with
+    Python's safe-path mode (-P, plus PYTHONSAFEPATH) so the script/cwd folder is never auto-added.
+    """
+    argv = [sys.executable, "-P", "-m", "ora_dot.browser_worker"]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = backend_dir + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONSAFEPATH"] = "1"
+    return argv, env, str(settings.data_dir)
+
+
 class BrowserWorker:
     """One worker subprocess. Speaks JSON lines over stdin/stdout.
 
@@ -246,9 +262,17 @@ class BrowserWorker:
 
     def _reader_loop(self) -> None:
         # The process died; reads stop.
+        # Bind this worker's own proc and queue now: after a restart
+        # the manager points at new ones, and a late EOF from the old
+        # reader must never land in the new worker's queue.
+        proc, replies = self.proc, self._replies
         with contextlib.suppress(OSError, ValueError):
-            for line in self.proc.stdout:
-                self._replies.put(line)
+            for line in proc.stdout:
+                replies.put(line)
+        # EOF: the worker is gone. Wake anyone waiting on a reply NOW
+        # (an empty line means "closed") instead of letting them sit
+        # out the whole timeout.
+        replies.put("")
 
     def start(self, headed: bool | None = None) -> None:
         """Start the worker (no-op when it is already running with
@@ -272,9 +296,8 @@ class BrowserWorker:
                 self._kill_locked()
             self._kill_locked()
             backend_dir = str(Path(__file__).resolve().parent.parent)
-            env = dict(os.environ)
-            env["PYTHONPATH"] = backend_dir + os.pathsep + env.get("PYTHONPATH", "")
             self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+            argv, env, cwd = worker_launch(self.settings, backend_dir)
             self.profile_dir.parent.mkdir(parents=True, exist_ok=True)
             log_name = ("browser-worker.log" if self.bot_id == "main"
                         else f"browser-worker-{_safe_bot_id(self.bot_id)}.log")
@@ -282,16 +305,19 @@ class BrowserWorker:
             # handle into the child, so the parent copy may close
             # as soon as the worker is spawned — the child keeps
             # writing to the log through its own duplicate.
-            with open(
-                self.settings.data_dir / log_name, "ab"
-            ) as log_file:
+            self._log_path = self.settings.data_dir / log_name
+            try:
+                self._log_start = self._log_path.stat().st_size
+            except OSError:
+                self._log_start = 0
+            with open(self._log_path, "ab") as log_file:
                 self.proc = subprocess.Popen(
-                    [sys.executable, "-m", "ora_dot.browser_worker"],
+                    argv,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=log_file,
                     env=env,
-                    cwd=str(self.settings.workdir),
+                    cwd=cwd,
                     text=True,
                     bufsize=1,
                     # No visible console: the worker is a long-lived
@@ -329,6 +355,18 @@ class BrowserWorker:
             self.engine = str(reply.get("engine") or "chromium")
             self._wanted_engine = wanted_engine
 
+    def _crash_detail(self) -> str:
+        """The end of what the worker wrote to its log since it was
+        spawned: one bounded line, so the chat shows the real error."""
+        try:
+            with open(self._log_path, "rb") as f:
+                f.seek(getattr(self, "_log_start", 0))
+                tail = f.read().decode("utf-8", errors="replace")
+        except (OSError, AttributeError):
+            return ""
+        tail = " | ".join(x.strip() for x in tail.strip().splitlines()[-6:])
+        return f": {tail[-400:]}" if tail else ""
+
     def _send_locked(self, payload: dict, timeout: int) -> dict:
         if not self.running:
             raise BrowserError("browser worker is not running")
@@ -340,7 +378,8 @@ class BrowserWorker:
             raise BrowserError(
                 "browser worker did not answer in time") from None
         if not line:
-            raise BrowserError("browser worker closed its output")
+            raise BrowserError(
+                "browser worker crashed" + self._crash_detail())
         try:
             return json.loads(line)
         except ValueError:
