@@ -1,0 +1,383 @@
+"""One guard for every tool that touches the PC (v4 Phase 1).
+
+Before this module the wall lived in two places: the file tools knew
+the protected files and (since #131) another user's folder, while
+`shell` ran any command text straight through, so `type <that path>`
+walked round the wall. Now both doors ask the same functions:
+
+    scope check  -> check_tool_scope (file tools) / check_shell (shell)
+    risk class   -> classify: read / mutate / dangerous, parsed BEFORE
+                    the command runs; unknown = mutate (fail closed)
+    chain parse  -> split_chain: `a && b | c` is three steps, each
+                    classified and scope-checked on its own
+
+Honest limits (said once here, repeated in the PR): the shell check
+reads the command TEXT. A path built at run time (a variable set in an
+earlier step, command substitution) cannot be resolved here; commands
+that hide their text (encoded / evaluated) are refused outright for
+that reason, and the approval card stays the second wall.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+# Files in the data folder that tools must never read, write or delete:
+# the desktop token, the vault key, local.env (client secrets) and the
+# database with its sidecars. The browser profile (cookies) is a folder.
+_PROTECTED_NAMES = ("desktop-token", "vault.key", "local.env")
+_DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
+_PROFILE_DIRNAME = "browser-profile"
+_SHARED_PROFILES = {"public", "default", "all users", "shared"}
+
+
+# -- paths -----------------------------------------------------------------
+
+def resolve(base, path: str) -> Path | None:
+    """Absolute, normalised form of ``path`` (relative to ``base``)."""
+    cand = Path(str(path))
+    if not cand.is_absolute():
+        cand = Path(base) / cand
+    try:
+        return cand.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def is_protected(settings, resolved: Path) -> bool:
+    try:
+        data = Path(settings.data_dir).resolve()
+        for name in _PROTECTED_NAMES:
+            if resolved == data / name:
+                return True
+        db = Path(settings.db_path).resolve()
+        for suf in _DB_SUFFIXES:
+            if resolved == db.with_name(db.name + suf):
+                return True
+        profile = data / _PROFILE_DIRNAME
+        return resolved == profile or profile in resolved.parents
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def foreign_account_path(settings, resolved: Path) -> bool:
+    """True when ``resolved`` is inside ANOTHER account's folder.
+
+    The user's home sits under an accounts folder (C:\\Users, /home,
+    /Users). A sibling of the home there belongs to someone else on
+    this PC. Everything outside that accounts folder (a project on
+    D:\\, the repo) and the shared profiles stay reachable, so full
+    reach is kept; only another person's profile is walled off. A home
+    that is not under a Users/home folder blocks nothing.
+    """
+    try:
+        home = Path(settings.workdir).resolve()
+        accounts = home.parent
+        if accounts.name.lower() not in ("users", "home"):
+            return False
+        rel = resolved.relative_to(accounts)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not rel.parts:
+        return False
+    first = rel.parts[0].lower()
+    return first != home.name.lower() and first not in _SHARED_PROFILES
+
+
+def foreign_refusal(settings) -> dict:
+    return {"ok": False,
+            "error": "that path is inside another user's folder on this "
+                     "PC, which tools never touch. The user's own home "
+                     f"folder is {settings.workdir} — work from there, "
+                     "or from the project folder the user named."}
+
+
+def protected_refusal() -> dict:
+    return {"ok": False,
+            "error": "this file is never readable or writable through "
+                     "tools"}
+
+
+def check_path(settings, resolved: Path | None, *,
+               listing: bool = False) -> dict | None:
+    """The wall, for one resolved path. ``listing`` (list_dir, dir)
+    may name the data folder itself but never another user's."""
+    if resolved is None:
+        return None
+    if not listing and is_protected(settings, resolved):
+        return protected_refusal()
+    if foreign_account_path(settings, resolved):
+        return foreign_refusal(settings)
+    return None
+
+
+def check_tool_scope(settings, name: str, args: dict) -> dict | None:
+    """Scope check for the file tools (read/write/delete/list)."""
+    if name not in ("read_file", "write_file", "delete_file", "list_dir"):
+        return None
+    args = args or {}
+    paths = args.get("paths") or (
+        [args["path"]] if args.get("path") else [])
+    for p in paths:
+        refusal = check_path(
+            settings, resolve(settings.workdir, str(p)),
+            listing=(name == "list_dir"))
+        if refusal is not None:
+            return refusal
+    return None
+
+
+# -- chain parsing ----------------------------------------------------------
+
+def split_chain(command: str) -> list[str]:
+    """Split on && || ; | & and newlines outside quotes. ``2>&1`` is
+    a redirection, not a separator. Empty steps are dropped."""
+    parts: list[str] = []
+    buf: list[str] = []
+    quote = ""
+    text = str(command or "")
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+            buf.append(ch)
+        elif ch in ";|&\n":
+            if ch == "&" and buf and buf[-1] == ">":
+                buf.append(ch)                     # 2>&1
+            else:
+                step = "".join(buf).strip()
+                if step:
+                    parts.append(step)
+                buf = []
+                while i + 1 < n and text[i + 1] == ch and ch in "&|":
+                    i += 1                         # && ||
+        else:
+            buf.append(ch)
+        i += 1
+    step = "".join(buf).strip()
+    if step:
+        parts.append(step)
+    return parts
+
+
+_TOKEN_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
+
+_WRAPPERS = (
+    re.compile(r"^\s*cmd(?:\.exe)?\s+(?:/\w+\s+)*?/[ck]\s+(.*)$",
+               re.IGNORECASE | re.DOTALL),
+    re.compile(r"^\s*(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?"
+               r"-c(?:ommand)?\s+(.*)$", re.IGNORECASE | re.DOTALL),
+    re.compile(r"^\s*(?:bash|sh|zsh)\s+(?:-\w+\s+)*?-c\s+(.*)$",
+               re.IGNORECASE | re.DOTALL),
+)
+
+
+def _unwrap(step: str) -> str | None:
+    """The command text inside `cmd /c "..."`, `powershell -Command
+    "..."`, `bash -c '...'`, or None when the step is not a wrapper."""
+    for rx in _WRAPPERS:
+        m = rx.match(step)
+        if m:
+            payload = m.group(1).strip()
+            if (len(payload) >= 2 and payload[0] == payload[-1]
+                    and payload[0] in "\"'"):
+                payload = payload[1:-1]
+            return payload
+    return None
+
+
+def _tokens(step: str) -> list[str]:
+    return [a or b or c for a, b, c in _TOKEN_RE.findall(step)]
+
+
+# -- risk class ----------------------------------------------------------------
+
+_DANGEROUS = {
+    "del", "erase", "rmdir", "rd", "rm", "remove-item", "ri", "format",
+    "diskpart", "shutdown", "restart-computer", "stop-computer",
+    "taskkill", "stop-process", "kill", "pkill", "mkfs", "dd", "sudo",
+    "cipher", "takeown", "icacls", "attrib",
+}
+_READ = {
+    "dir", "ls", "type", "cat", "more", "less", "head", "tail", "echo",
+    "where", "which", "pwd", "cd", "chdir", "pushd", "popd", "gc",
+    "get-content", "get-childitem", "gci", "findstr", "grep", "rg", "wc",
+    "sort", "whoami", "hostname", "date", "ver", "tree", "cls", "clear",
+    "write-output", "select-string", "sls", "get-location", "test-path",
+}
+_GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files",
+             "blame", "describe", "shortlog", "reflog"}
+_GIT_DANGEROUS = {"push", "clean", "gc", "prune", "filter-branch"}
+_RANK = {"read": 0, "mutate": 1, "dangerous": 2}
+_REDIR_OK = re.compile(r"\d?>>?\s*(?:&\d|nul\b|/dev/null)", re.IGNORECASE)
+
+
+def _first_word(step: str) -> tuple[str, list[str]]:
+    toks = _tokens(step)
+    if not toks:
+        return "", []
+    word = re.split(r"[\\/]", toks[0])[-1].lower()
+    word = word.removesuffix(".exe")
+    return word, toks[1:]
+
+
+def _has_redirect(step: str) -> bool:
+    bare = re.sub(r'"[^"]*"|\'[^\']*\'', "", step)
+    bare = _REDIR_OK.sub("", bare)
+    return ">" in bare
+
+
+def _classify_step(step: str, depth: int) -> str:
+    inner = _unwrap(step) if depth < 4 else None
+    if inner is not None:
+        return classify(inner, _depth=depth + 1)
+    word, args = _first_word(step)
+    if not word:
+        return "read"
+    low = [a.lower() for a in args]
+    if word in _DANGEROUS:
+        return "dangerous"
+    if word == "reg" and low[:1] == ["delete"]:
+        return "dangerous"
+    if word == "git":
+        sub = next((a for a in low if not a.startswith("-")), "")
+        if sub in _GIT_DANGEROUS or (
+                sub in ("reset", "checkout", "restore", "switch")
+                and any(a in ("--hard", "--force", "-f", "--") for a in low)
+        ) or (sub == "branch" and any(a in ("-d", "-D", "--delete")
+                                      for a in low)):
+            return "dangerous"
+        if _has_redirect(step):
+            return "mutate"
+        if sub in _GIT_READ or (
+                sub in ("branch", "remote", "tag", "stash")
+                and not [a for a in low[1:] if not a.startswith("-")]
+                and sub != "stash"):
+            return "read"
+        return "mutate"
+    if word in _READ:
+        return "mutate" if _has_redirect(step) else "read"
+    return "mutate"
+
+
+def classify(command: str, _depth: int = 0) -> str:
+    """read / mutate / dangerous. The worst step of a chain wins;
+    anything not on the read list is at least `mutate`."""
+    worst = "read"
+    for step in split_chain(command):
+        risk = _classify_step(step, _depth)
+        if _RANK[risk] > _RANK[worst]:
+            worst = risk
+    return worst
+
+
+# -- shell scope -----------------------------------------------------------------
+
+_OBFUSCATED = re.compile(
+    r"(?:\b(?:powershell|pwsh)(?:\.exe)?\b[^|&;\n]*?\s-e(?:nc\w*)?(?:\s|$))"
+    r"|frombase64string|\binvoke-expression\b|\biex\b|\beval\b"
+    r"|base64\s+(?:-d\b|--decode)|certutil\b[^|&;\n]*-decode",
+    re.IGNORECASE)
+
+_ENV_RE = re.compile(
+    r"%(\w+)%|\$\{(\w+)\}|\$env:(\w+)|\$(\w+)", re.IGNORECASE)
+_CD_WORDS = {"cd", "chdir", "pushd", "set-location", "sl"}
+
+
+def hides_text_refusal() -> dict:
+    return {"ok": False,
+            "error": "that command hides what it does (encoded or "
+                     "evaluated text), so it cannot be checked. Write "
+                     "the command out plainly."}
+
+
+def _expand(token: str) -> str:
+    def sub(m: re.Match) -> str:
+        name = next(g for g in m.groups() if g)
+        return os.environ.get(name, m.group(0))
+    return _ENV_RE.sub(sub, os.path.expanduser(token))
+
+
+def _variants(token: str) -> list[str]:
+    """The strings a token may mean: as written, and (on posix, where
+    a Windows path is typed with backslashes) with / for \\."""
+    t = _expand(token.strip())
+    t = re.sub(r"^(?:\d?[<>]+\s*)+", "", t)            # <x  >x  2>x
+    out = [t] if t else []
+    if "\\" in t and os.sep == "/":
+        out.append(t.replace("\\", "/"))
+    return out
+
+
+def _scope_step(settings, step: str, cwd: Path, depth: int
+                ) -> tuple[dict | None, Path]:
+    inner = _unwrap(step) if depth < 4 else None
+    if inner is not None:
+        return _scope_text(settings, inner, cwd, depth + 1)
+    word, args = _first_word(step)
+    seen: set[str] = set()
+    for tok in _tokens(step):
+        for cand in _variants(tok):
+            if cand in seen:
+                continue
+            seen.add(cand)
+            resolved = resolve(cwd, cand)
+            refusal = check_path(settings, resolved, listing=word in (
+                "dir", "ls", "get-childitem", "gci", "tree"))
+            if refusal is not None:
+                return refusal, cwd
+    if word in _CD_WORDS:
+        target = next((a for a in args
+                       if not a.startswith("-")
+                       and not re.fullmatch(r"/[a-zA-Z]", a)), None)
+        if target:
+            for cand in _variants(target):
+                resolved = resolve(cwd, cand)
+                if resolved is not None:
+                    cwd = resolved
+                    break
+    return None, cwd
+
+
+def _scope_text(settings, command: str, cwd: Path, depth: int
+                ) -> tuple[dict | None, Path]:
+    for step in split_chain(command):
+        refusal, cwd = _scope_step(settings, step, cwd, depth)
+        if refusal is not None:
+            return refusal, cwd
+    return None, cwd
+
+
+def check_shell(settings, command: str) -> dict | None:
+    """Scope check for a shell command: refusal dict, or None.
+
+    Every step of a chain (and the text inside cmd /c, powershell
+    -Command, bash -c) is resolved against the working folder as it
+    would be after any earlier `cd`, and held to the same wall as the
+    file tools."""
+    command = str(command or "")
+    if not command.strip():
+        return None
+    if _OBFUSCATED.search(command):
+        return hides_text_refusal()
+    cwd = Path(settings.workdir).resolve()
+    refusal, _ = _scope_text(settings, command, cwd, 0)
+    return refusal
+
+
+def describe_command(command: str) -> str:
+    """Card text: the WHOLE command, plus each chain step on its own
+    line when there is more than one."""
+    command = str(command or "")
+    steps = split_chain(command)
+    text = f"Run command: {command}"
+    if len(steps) > 1:
+        text += "\n" + "\n".join(
+            f"{i}) {s}" for i, s in enumerate(steps, 1))
+    return text
