@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
@@ -58,6 +59,7 @@ from .. import (
     tokenizer,
     tools,
     triggers,
+    turn_timing,
     vault,
     voice_settings,
     windows_scheduler,
@@ -124,6 +126,32 @@ def diagnostics_endpoint(request: Request):
     data folder, database lock, disk, frontend)."""
     return diagnostics.run_diagnostics(_settings(request),
                                        self_running=True)
+
+
+@health_router.get("/api/diagnostics/turn-timing")
+def turn_timing_endpoint(request: Request, limit: int = 20):
+    """Where the seconds of a slow turn go: the recent per-call timing
+    lines and their average, biggest part named. Numbers only, never
+    message text. Needs the desktop token like every other route."""
+    settings = _settings(request)
+    limit = max(1, min(int(limit), 100))
+    rows: list[dict] = []
+    try:
+        text = (Path(settings.data_dir) / turn_timing.FILE).read_text(
+            encoding="utf-8")
+        for raw in text.splitlines()[-limit:]:
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            rows.append({"ts": rec.get("ts"), "model": rec.get("model"),
+                         "ok": rec.get("ok"),
+                         "line": turn_timing.describe(rec)})
+    except OSError:
+        pass
+    return {"summary": turn_timing.summarize(settings.data_dir),
+            "recent": rows[::-1],
+            "file": str(Path(settings.data_dir) / turn_timing.FILE)}
 
 
 @health_router.get("/api/models")

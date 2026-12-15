@@ -51,6 +51,13 @@ class OllamaError(RuntimeError):
     pass
 
 
+def _timing_fields(chunk: dict) -> dict:
+    """The timing numbers Ollama puts on its final chunk."""
+    keys = ("load_duration", "prompt_eval_duration", "prompt_eval_count",
+            "eval_duration", "eval_count", "total_duration")
+    return {k: chunk[k] for k in keys if k in chunk}
+
+
 class OllamaAdapter:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -61,6 +68,9 @@ class OllamaAdapter:
         # when Ollama's reply carried tool_calls, "prose-only" when
         # it did not. Set by chat()/achat() on every call.
         self.last_tool_call_mode: str | None = None
+        # Ollama's timing numbers for the last streamed call (model
+        # load, prompt eval, generation), read by turn_timing.
+        self.last_stats: dict | None = None
         # Lane A: the context window and GPU layers come from settings
         # (env ORA_DOT_NUM_CTX / ORA_DOT_NUM_GPU), defaulting to the
         # module constants below. NUM_CTX stays the default so the
@@ -237,6 +247,9 @@ class OllamaAdapter:
             payload["tools"] = tools
         content = ""
         tool_calls: list[dict] = []
+        # Ollama's own timing numbers for THIS call (turn_timing.py);
+        # cleared first so a failed call never reports the last one's.
+        self.last_stats = None
         try:
             async with httpx.AsyncClient(trust_env=False,
                                          timeout=self.timeout) as client, client.stream(
@@ -259,6 +272,8 @@ class OllamaAdapter:
                     content += str(msg.get("content") or "")
                     if msg.get("tool_calls"):
                         tool_calls = list(msg["tool_calls"])
+                    if chunk.get("done"):
+                        self.last_stats = _timing_fields(chunk)
                     yield {"role": "assistant", "content": content,
                            "tool_calls": tool_calls,
                            "done": bool(chunk.get("done"))}
