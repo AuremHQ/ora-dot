@@ -136,6 +136,18 @@ def test_forged_host_refused(tmp_path):
 
 # --- 3. Auth test on every route ------------------------------------------
 
+def test_hooks_health_is_static_and_loopback_only(tmp_path):
+    client, _ = _authed_headers(tmp_path)
+    client.cookies.clear()
+    ok = client.get("/api/hooks/health", headers=dict(LOCAL))
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True, "service": "ora-dot-hooks"}
+    for host in ("phone.tunnel.example", "evil.example"):
+        r = client.get("/api/hooks/health", headers={"host": host})
+        assert r.status_code in (403, 400, 401), (host, r.status_code)
+        assert "ora-dot-hooks" not in r.text
+
+
 def test_auth_on_every_route(tmp_path):
     client, auth = _authed_headers(tmp_path)
     # Every route the app exposes, from its own OpenAPI spec.
@@ -154,7 +166,18 @@ def test_auth_on_every_route(tmp_path):
               # loopback Origin.
               "/demo/invoices", "/demo/invoices/login",
               "/demo/invoices/list", "/demo/invoices/{invoice_id}.pdf",
-              "/demo/invoices/move-date"}
+              "/demo/invoices/move-date",
+              # Webhook liveness probe: public by design (each hook
+              # has its own secret), loopback-only, static body. The
+              # exact body and the non-loopback 403 are pinned below.
+              "/api/hooks/health",
+              # The UI shell itself (static HTML/JS, no user data): the
+              # page must load before it can hold a token.
+              "/",
+              # Webhook fire: authenticated by the per-hook secret, not
+              # the desktop token. Its 401 must come from the secret
+              # check (checked explicitly below), never be a 200.
+              "/api/hooks/{path}"}
 
     for path, method in routes:
         url = path.replace("{run_id}", "run-none").replace("{item_id}", "1")
@@ -176,7 +199,10 @@ def test_auth_on_every_route(tmp_path):
         if method in ("POST", "PUT", "PATCH"):
             kwargs["json"] = {}
         r = call(url, **kwargs)
-        if path in public:
+        if path == "/api/hooks/{path}":
+            assert r.status_code == 401, (method, path, r.status_code)
+            assert r.json()["error"] == "unknown webhook or wrong secret"
+        elif path in public:
             assert r.status_code != 401, (method, path, r.status_code)
         else:
             assert r.status_code == 401, (method, path, r.status_code)
@@ -185,7 +211,12 @@ def test_auth_on_every_route(tmp_path):
         if method in ("POST", "PUT", "PATCH"):
             kwargs["json"] = {}
         r = call(url, **kwargs)
-        assert r.status_code != 401, (method, path, r.status_code)
+        if path == "/api/hooks/{path}":
+            # The desktop token is NOT this route's credential: it
+            # still needs the hook secret.
+            assert r.status_code == 401, (method, path, r.status_code)
+        else:
+            assert r.status_code != 401, (method, path, r.status_code)
         # Rotating the desktop token (POST /api/profile/rotate-token)
         # replaces the token this test holds: re-read it, or every
         # later authed call 401s on the stale token. The old token
