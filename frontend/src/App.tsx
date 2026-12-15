@@ -130,6 +130,13 @@ export default function App() {
   // session runs, the text composer is disabled — the voice turn
   // owns the one-active-run slot.
   const [liveVoiceActive, setLiveVoiceActive] = useState(false);
+  // Jarvis P2P talk toggle lives inside the input card, right next
+  // to Send (Teji, 2026-12-14). ComposerVoice owns the live loop,
+  // so it portals its toggle into this slot.
+  const [jarvisSlot, setJarvisSlot] = useState<HTMLElement | null>(null);
+  // Dictation mic also inside the input card, next to the + button
+  // (Teji, 2026-12-14). ComposerVoice portals it into this slot.
+  const [micSlot, setMicSlot] = useState<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [skillId, setSkillId] = useState("");
   const [sending, setSending] = useState(false);
@@ -3198,6 +3205,7 @@ export default function App() {
                       </span>
                     )}
                   </span>
+                  <span className="mic-slot" ref={setMicSlot} />
                   <input
                     ref={fileRef}
                     type="file"
@@ -3241,6 +3249,10 @@ export default function App() {
                     rows={1}
                     aria-label="Ask Dot"
                     disabled={ollamaDown || liveVoiceActive}
+                  />
+                  <span
+                    className="jarvis-slot"
+                    ref={setJarvisSlot}
                   />
                   <button
                     type="button"
@@ -3311,6 +3323,8 @@ export default function App() {
                   }
                   onTypeInstead={() => inputRef.current?.focus()}
                   onLiveActiveChange={setLiveVoiceActive}
+                  jarvisSlot={jarvisSlot}
+                  micSlot={micSlot}
                   disabled={sending || !!running || ollamaDown}
                 />
               </div>

@@ -1802,6 +1802,36 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   font-size: 13px;
   color: var(--muted);
 }
+/* Jarvis P2P realtime talk toggle — inside the input card next to
+ * Send (Teji, 2026-12-14). Existing colour vars only. */
+.jarvis-slot { display: inline-flex; align-self: stretch; }
+/* Dictation mic inside the input card next to + (Teji, 2026-12-14). */
+.mic-slot { display: inline-flex; align-self: stretch; }
+.mic-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.jarvis-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: stretch;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.jarvis-toggle:hover { border-color: var(--muted); }
+.jarvis-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
+.jarvis-toggle.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .live-dot {
   width: 9px;
   height: 9px;
