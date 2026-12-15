@@ -41,6 +41,7 @@ from . import (
     profile,
     sim,
     skills,
+    takeover,
     tokenizer,
     tools,
     trace,
@@ -205,8 +206,15 @@ def clock_line(now: datetime | None = None) -> str:
             f"{f', {name}' if name and name != zone else ''}).")
 
 
+def _current_bot() -> str:
+    from . import browser
+
+    return browser.resolve_bot_id(None)
+
+
 def machine_context_text(settings: Settings, tool_names: list[str],
-                         now: datetime | None = None) -> str:
+                         now: datetime | None = None,
+                         bot_id: str | None = None) -> str:
     """Ground the model on THIS machine (2026-12-15 screenshot fix).
 
     The model invented foreign paths (/home/<other>/..., another
@@ -215,7 +223,8 @@ def machine_context_text(settings: Settings, tool_names: list[str],
     Everything here is read from live settings, never hardcoded.
     """
     tools_line = ", ".join(tool_names) if tool_names else "(none this turn)"
-    return (
+    took_over = takeover.pop_note(settings, bot_id or _current_bot())
+    return ((took_over + "\n") if took_over else "") + (
         "This machine, exactly: "
         f"operating system {platform.system()} {platform.release()}; "
         f"the user's home folder is {settings.workdir}; "
@@ -1133,6 +1142,10 @@ async def run_chat_async(
     bot_id = (bot or {}).get("id") or bots.MAIN_BOT_ID
     bot_name = (bot or {}).get("name") or "Dot"
     bot_model = (bot or {}).get("model") or None
+    # Phase 7: a short "done" from the USER ends a takeover hold (page
+    # text and tool results never can). The fresh-page note reaches this
+    # turn's prompt once.
+    takeover.on_user_message(settings, bot_id, message)
     if persist:
         cid = ensure_conversation(db, conversation_id, message,
                                   bot_id=bot_id)
@@ -1243,7 +1256,8 @@ async def run_chat_async(
         + "\n\n"
         + LOCATION_RULE
         + "\n\n"
-        + machine_context_text(settings, list(skill.tools or []))
+        + machine_context_text(settings, list(skill.tools or []),
+                               bot_id=bot_id)
     )
     if offer_browser_agent:
         system_prompt += (

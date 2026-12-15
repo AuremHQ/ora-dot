@@ -56,6 +56,7 @@ from .. import (
     scheduler,
     screenshots,
     skills,
+    takeover,
     tokenizer,
     tools,
     triggers,
@@ -1182,6 +1183,21 @@ def run_tool_endpoint(body: ToolRequest, request: Request):
         _db(request), _settings(request), body.tool, body.args,
         actor=access.request_actor(request),
     )
+
+
+@tools_router.get("/api/browser/takeover")
+def browser_takeover_status(request: Request):
+    """Is the browser held for the user (login / CAPTCHA / payment)?"""
+    return takeover.status(_settings(request), browser.resolve_bot_id(None))
+
+
+@tools_router.post("/api/browser/takeover/done")
+def browser_takeover_done(request: Request):
+    """The user finished taking over: fresh snapshot + diff, release
+    only when the wall is really gone."""
+    out = takeover.release_now(_settings(request),
+                               browser.resolve_bot_id(None))
+    return {k: out.get(k) for k in ("ok", "released", "note", "changes")}
 
 
 audit_router = APIRouter()

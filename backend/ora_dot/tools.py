@@ -101,6 +101,7 @@ from . import (
     notes,
     permissions,
     scheduler,
+    takeover,
     untrusted,
 )
 from .config import Settings
@@ -1671,6 +1672,26 @@ SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill",
                        "calendar_create_event"}
 
 
+def _browser_wall_refusal(settings: Settings, name: str,
+                          args: dict) -> dict | None:
+    """Phase 7: (1) a page that is held for the user (login / CAPTCHA /
+    payment) takes no page-changing tool; (2) the password hard block:
+    ``allow_credentials`` is dead for the page driver — no flag, no
+    approval can make Dot type a credential. (The separate browser-use
+    demo driver keeps its own secret-placeholder flow.)"""
+    held = takeover.blocked_reason(settings, browser.resolve_bot_id(None),
+                                   name)
+    if held is not None:
+        return held
+    if (name == "browser_fill" and args.get("allow_credentials")
+            and not browser._is_browser_use(settings)):
+        return {"ok": False, "refused_by": "password-hard-block",
+                "error": "Dot does not type passwords or one-time codes. "
+                         "Take over in the browser window and enter it "
+                         "yourself, then write 'done'."}
+    return None
+
+
 def _resolve_ref_args(settings: Settings, name: str,
                       args: dict) -> tuple[dict, dict | None]:
     """Phase 5: a click / fill given an element NUMBER (from
@@ -1858,6 +1879,8 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
         if scope_refusal is None and name == "shell":
             scope_refusal = guard.check_shell(
                 settings, str((args or {}).get("command", "")))
+        if scope_refusal is None and name.startswith("browser_"):
+            scope_refusal = _browser_wall_refusal(settings, name, args or {})
         if scope_refusal is not None:
             result = scope_refusal
         elif (gate is not None
@@ -2001,6 +2024,13 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                     result = {"ok": False, "error": str(e)}
                 result = _mark_untrusted(_run_key(gate), name, args or {},
                                          result)
+                if name.startswith("browser_"):
+                    takeover.observe(
+                        settings, browser.resolve_bot_id(None), name, result,
+                        labels_fn=lambda: [
+                            str(e.get("label", "")) for e in
+                            (browser.get_driver(settings).snapshot()
+                             .get("elements") or []) if e.get("label")])
     status = "ok" if result.get("ok") else "failed"
     if result.get("held_for_review"):
         status = "held"
