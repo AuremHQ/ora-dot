@@ -660,7 +660,7 @@ export default function App() {
     loadInboxNew();
     loadHelloStatus();
     loadDesktop();
-    const t = setInterval(() => {
+    const refreshAll = () => {
       loadAudit();
       loadApprovals();
       loadTasks();
@@ -669,8 +669,21 @@ export default function App() {
       loadInboxNew();
       loadDesktop();
       loadHelloStatus();
+    };
+    // A hidden tab has nobody to show the result to: skip the tick,
+    // and catch up at once when the tab is visible again.
+    const t = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      refreshAll();
     }, 3000);
-    return () => clearInterval(t);
+    const onVisible = () => {
+      if (document.visibilityState !== "hidden") refreshAll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadTriggerEvents, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus, loadBots]);
 
   // Deep links (tray companion, shell extension, dot://): consumed
