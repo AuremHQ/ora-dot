@@ -143,8 +143,9 @@ _TOOL_CAPABILITY_WORDS = {
     "save_document": "save a document",
     "search_notes": "search the user's notes",
     "save_note": "save a note",
-    "browser_open": "fetch a web page (in a hidden worker — the user "
-                    "never sees it in chat)",
+    "browser_open": "open a web page in a visible browser window "
+                    "the user can see and take over (for example to "
+                    "sign in themselves)",
     "browser_read": "read the web page that is already open",
     "browser_click": "click on a web page",
     "browser_fill": "fill in a form on a web page",
@@ -1172,10 +1173,12 @@ async def run_chat_async(
     if offer_browser_agent:
         system_prompt += (
             "\n\nThe user is asking for something done in a browser or "
-            "website, which you cannot do from here — you can only "
-            "fetch pages in a hidden worker. Say so plainly and offer "
-            "the Browser Agent: tell the user to open the Browser "
-            "Agent section and paste the task there."
+            "website. Call the browser_open tool NOW with the site's "
+            "URL — a visible browser window opens on the user's "
+            "screen and they can take over, for example to sign in "
+            "themselves. Never say the browser is hidden or that you "
+            "cannot open it. If you do not know which site, ask which "
+            "site, then call browser_open."
         )
     # Phase 3 context — what the app knows, from the local stores.
     # Only APPROVED memory is ever shown to the model; proposed items
@@ -1695,7 +1698,7 @@ async def run_chat_async(
         reply = claim_guard.summarize_actions(actions)
     # Claim guardrail (house rule 1): every first-person action claim
     # in the reply must match a tool result from THIS turn, and an
-    # "opened a page" claim is reframed to the hidden-worker truth.
+    # "opened a page" claim is reframed to the visible-window truth.
     # Applies to scheduled runs too — never gated on actor.
     reply, _claims = claim_guard.verify_reply_structured(reply, actions)
     claims_rewritten = sum(1 for c in _claims if c["outcome"] == "rewritten")
