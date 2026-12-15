@@ -108,7 +108,9 @@ def derive_start_url(task: str) -> str | None:
     if re.match(r"(?i)\s*(search|find|look\s+up|google|browse)\b", text):
         query = _clean_query(text)
         if query:
-            return "https://search.brave.com/search?q=" + quote_plus(query)
+            # Phase 11: start at the search box, not a results URL —
+            # the model types the query and presses Enter, visibly.
+            return "https://duckduckgo.com/"
     return None
 
 

@@ -63,10 +63,11 @@ def test_bare_domain():
         "https://example.com/pricing")
 
 
-def test_plain_search_uses_search_engine():
+def test_plain_search_starts_at_the_search_box():
+    # Phase 11 spec change: no pre-built results URL; the agent types the
+    # query into the search box and presses Enter (see test_router_11).
     url = browser_agent.derive_start_url("search for best chai in brampton")
-    assert url is not None and "q=best+chai+in+brampton" in url
-    assert url.startswith("https://")
+    assert url == "https://duckduckgo.com/"
 
 
 def test_no_derivable_target_returns_none():

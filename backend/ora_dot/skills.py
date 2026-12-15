@@ -30,6 +30,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import intent_rules
+
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 # Dot v2 (2026-11-24): the shell is back behind the approval gate, so
@@ -348,6 +350,11 @@ def match_skill(
             return chosen
     message = (message or "")[:_ROUTE_MAX_CHARS]
     text = message.lower()
+    # Phase 11: a clear web task or note goes where it belongs before
+    # the keyword scorer can send it the wrong way round.
+    forced = intent_rules.route_override(message)
+    if forced and forced in skills:
+        return skills[forced]
     best: Skill | None = None
     best_score = 0
     scores: dict[str, int] = {}
