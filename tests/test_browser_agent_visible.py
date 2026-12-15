@@ -2,6 +2,7 @@
 and a Hinglish 'browser kholo' after the offer starts the Browser Agent."""
 import importlib.util
 from pathlib import Path
+
 ROOT = Path(__file__).resolve().parents[1]
 def src(p): return (ROOT / p).read_text()
 def load_claim_guard():

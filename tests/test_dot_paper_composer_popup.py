@@ -1,4 +1,7 @@
-import pathlib, re, sys
+import pathlib
+import re
+import sys
+
 W = pathlib.Path(__file__).resolve().parents[1]
 fails = []
 # 1 CMD popup: every subprocess.run/Popen in browser_worker has CREATE_NO_WINDOW nearby

@@ -1,6 +1,7 @@
 """Browser window must show by default so the user can take over
 (login/2FA), and open must not hang past the parent timeout."""
 from pathlib import Path
+
 ROOT=Path(__file__).resolve().parents[1]
 def src(p): return (ROOT/p).read_text()
 def test_headed_by_default():

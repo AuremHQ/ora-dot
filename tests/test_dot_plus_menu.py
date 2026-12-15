@@ -1,4 +1,7 @@
-import pathlib, re, sys
+import pathlib
+import re
+import sys
+
 W = pathlib.Path(__file__).resolve().parents[1]
 fails = []
 app = (W/"frontend/src/App.tsx").read_text()

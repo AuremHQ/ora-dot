@@ -432,15 +432,11 @@ def main() -> int:
                     # answered and got killed (Dec 15 issue).
                     page.goto(str(cmd.get("url", "")),
                               wait_until="commit", timeout=30000)
-                    try:
+                    with contextlib.suppress(Exception):  # page still loading
                         page.wait_for_load_state(
                             "domcontentloaded", timeout=10000)
-                    except Exception:  # noqa: BLE001 — page still loading
-                        pass
-                    try:
+                    with contextlib.suppress(Exception):  # headless: no front
                         page.bring_to_front()
-                    except Exception:  # noqa: BLE001 — headless has no front
-                        pass
                     _reply({"ok": True, "title": page.title(),
                             "url": page.url, "text": _page_text(page),
                             "engine": engine, "wall": _wall(page)})

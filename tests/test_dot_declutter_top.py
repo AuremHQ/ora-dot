@@ -1,4 +1,7 @@
-import pathlib, re, sys
+import pathlib
+import re
+import sys
+
 W = pathlib.Path(__file__).resolve().parents[1]
 fails = []
 css = (W/"frontend/src/styles.css").read_text()
@@ -20,7 +23,7 @@ if "mic-btn" not in voice:
 
 # 3 Project controls merged into the New chat row (left top),
 #    not a separate centred bar above the thread
-row = re.search(r'className="actions"[^>]*>(.*?)</div>', app, re.S)
+row = re.search(r'className="actions"[^>]*>(.*?)</div>', app, re.DOTALL)
 if not row or "New chat" not in row.group(1) or "ProjectsBar" not in row.group(1):
     fails.append("ProjectsBar not merged into New chat row")
 bar = re.search(r"\.projects-bar \{([^}]*)\}", css)
