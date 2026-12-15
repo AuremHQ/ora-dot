@@ -49,10 +49,12 @@ import os
 import queue
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -238,6 +240,39 @@ def worker_launch(settings: Settings, backend_dir: str) -> tuple[list, dict, str
     return argv, env, str(settings.data_dir)
 
 
+READ_CMDS = frozenset({"open", "read", "snapshot", "ref", "wait",
+                       "describe", "screenshot", "status"})
+WRITE_CMDS = frozenset({"click", "fill", "download"})
+
+
+def _kill_process_tree(proc) -> None:
+    """End the worker AND everything it started (Chromium helpers)."""
+    pid = proc.pid
+    if os.name == "nt":
+        with contextlib.suppress(Exception):
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=10, check=False,
+                           creationflags=getattr(
+                               subprocess, "CREATE_NO_WINDOW", 0))
+    elif proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                proc.kill()
+    if os.name != "nt":
+        # the leader may be gone while its children are not
+        with contextlib.suppress(OSError):
+            os.killpg(pid, signal.SIGKILL)
+    if proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+    with contextlib.suppress(Exception):
+        proc.wait(timeout=5)
+
+
 class BrowserWorker:
     """One worker subprocess. Speaks JSON lines over stdin/stdout.
 
@@ -335,6 +370,9 @@ class BrowserWorker:
                     # window would sit on the user's desktop the whole
                     # time Dot runs.
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    # Own process group: Chromium's helper processes die
+                    # with the worker (no orphans — Phase 9).
+                    start_new_session=(os.name != "nt"),
                 )
             self._replies = queue.Queue()
             self._reader = threading.Thread(
@@ -382,11 +420,25 @@ class BrowserWorker:
             raise BrowserError("browser worker is not running")
         self.proc.stdin.write(json.dumps(payload) + "\n")
         self.proc.stdin.flush()
-        try:
-            line = self._replies.get(timeout=timeout)
-        except queue.Empty:
-            raise BrowserError(
-                "browser worker did not answer in time") from None
+        # Wait in short steps and look at the process itself: a worker
+        # that died while a child still holds its pipe open sends no EOF,
+        # and waiting out the whole timeout would hide the real error.
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self._replies.get(timeout=0.2)
+                break
+            except queue.Empty:
+                pass
+            if self.proc is not None and self.proc.poll() is not None:
+                try:
+                    line = self._replies.get(timeout=0.3)
+                except queue.Empty:
+                    line = ""
+                break
+            if time.monotonic() >= deadline:
+                raise BrowserError(
+                    "browser worker did not answer in time") from None
         if not line:
             raise BrowserError(
                 "browser worker crashed" + self._crash_detail())
@@ -396,9 +448,27 @@ class BrowserWorker:
             raise BrowserError("browser worker sent a bad reply") from None
 
     def send(self, payload: dict, timeout: int | None = None) -> dict:
-        """Send one command, return the reply. A dead worker is
-        restarted once; if the command then still fails, the caller
-        sees the failure and the worker is left stopped."""
+        """Send one command, return the reply.
+
+        A crashed or silent worker is restarted. A READ command
+        (open/read/snapshot/...) is then retried ONCE — it cannot change
+        anything. A WRITE command (click/fill/download) is NEVER retried:
+        it may already have been applied, and doing it twice could pay,
+        post or send twice. The error says so plainly."""
+        cmd = str(payload.get("cmd", ""))
+        try:
+            return self._send_once(payload, timeout)
+        except BrowserError as e:
+            if cmd in READ_CMDS:
+                return self._send_once(payload, timeout)
+            if cmd in WRITE_CMDS:
+                raise BrowserError(
+                    f"{e}. This action was not retried: it may or may "
+                    "not have been applied, so check the page before "
+                    "trying again.") from e
+            raise
+
+    def _send_once(self, payload: dict, timeout: int | None = None) -> dict:
         timeout = timeout or self.settings.browser_timeout_seconds
         with self._lock:
             if self.running:
@@ -418,14 +488,8 @@ class BrowserWorker:
 
     def _kill_locked(self) -> None:
         proc, self.proc = self.proc, None
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                # Fall back to kill.
-                with contextlib.suppress(OSError):
-                    proc.kill()
+        if proc is not None:
+            _kill_process_tree(proc)
         if self._log_file is not None:
             # Closing a log never matters.
             with contextlib.suppress(OSError, ValueError):

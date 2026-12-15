@@ -30,6 +30,7 @@ STAGE_LABELS = {
     "queued": "Queued",
     "reading": "Reading documents",
     "generating": "Generating",
+    "verifying": "Checking the answer",
     "done": "Done",
     "cancelled": "Cancelled",
     "error": "Error",
@@ -368,6 +369,16 @@ class RunRegistry:
             task = asyncio.create_task(coro)
             run.task = task
             return task
+
+    def active_runs(self) -> list[Run]:
+        """Runs that are queued or running right now."""
+        with self._lock:
+            # A run whose task has ended is not active, whatever its
+            # status field last said (a cancelled task may not get to
+            # write "cancelled").
+            return [r for r in self._runs.values()
+                    if r.status in ("queued", "running")
+                    and not (r.task is not None and r.task.done())]
 
     def request_stop(self, run_id: str) -> tuple[Run | None, str]:
         """Idempotent stop. Only the first 'requested' cancels the task;

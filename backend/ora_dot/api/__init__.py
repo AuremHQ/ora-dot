@@ -37,6 +37,7 @@ from .. import (
     gui,
     hello,
     live_voice,
+    living,
     local_api,
     local_voice,
     mcp_servers,
@@ -1184,6 +1185,21 @@ def run_tool_endpoint(body: ToolRequest, request: Request):
         _db(request), _settings(request), body.tool, body.args,
         actor=access.request_actor(request),
     )
+
+
+@tools_router.get("/api/living")
+def living_status(request: Request):
+    """What is running right now — worked out from the live sources."""
+    return living.status(_settings(request), request.app.state.runs,
+                         db=_db(request))
+
+
+@tools_router.post("/api/kill")
+def kill_switch(request: Request):
+    """Stop everything: chat runs, browser tasks, commands, the browser
+    window, holds. Reports what it stopped."""
+    return living.kill_switch(_settings(request), request.app.state.runs,
+                              db=_db(request))
 
 
 @tools_router.get("/api/shell/live")
@@ -2530,6 +2546,12 @@ def _start_browser_agent_run(request: Request, task: str,
     bot, error = _browser_bot_or_404(request, bot_id)
     if error is not None:
         return error
+    busy = living.live_browser_task(db)
+    if busy is not None:
+        return JSONResponse(
+            {"error": f"A browser task is already running (#{busy['id']}). "
+                      "Stop it first, or wait for it to finish."},
+            status_code=409)
     driver = settings.browser_driver
     if driver == "browser-use":
         browser.configure_browser_use_driver(

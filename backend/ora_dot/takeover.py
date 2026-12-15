@@ -72,6 +72,15 @@ def hold(settings, bot: str, kind: str, evidence: str, url: str,
                  "since": time.time() if now is None else now}
 
 
+def drop_all(settings) -> int:
+    """Kill switch: forget every hold of this install. Returns how many."""
+    data = str(getattr(settings, "data_dir", ""))
+    keys = [k for k in _state if k[0] == data]
+    for k in keys:
+        del _state[k]
+    return len(keys)
+
+
 def status(settings, bot: str, now: float | None = None) -> dict:
     st = _state.get(_key(settings, bot))
     if not st:
