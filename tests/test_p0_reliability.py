@@ -120,7 +120,7 @@ def test_general_assistant_tools_include_gated_user_tools():
         "github_list_repos", "github_get_repo",
         "github_set_repo_visibility",
         # Phase 5 (spec change): chat gets the browser hands.
-        "browser_snapshot", "browser_click", "browser_fill",
+        "browser_snapshot", "browser_wait", "browser_click", "browser_fill",
         "browser_download", "browser_screenshot", "browser_close",
     ]
 

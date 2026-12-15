@@ -283,6 +283,20 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "browser_wait",
+            "description": "Wait (up to 15 seconds) for something to appear on the page open in the browser, e.g. a result list that loads late. Give a CSS selector; without one it waits for the network to go quiet. Returns found true or false. A read, no approval needed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string", "description": "CSS selector to wait for (optional)."},
+                    "timeout_s": {"type": "number", "description": "Seconds to wait, 1 to 15 (default 5)."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "browser_click",
             "description": "Click an element on the current page. Prefer the number from browser_snapshot (ref, with its snapshot_id); a CSS selector also works. If the page changed since the snapshot the number is refused: take a new snapshot. Purchase and checkout controls are refused. The page is in a visible browser window the user can see and take over. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
@@ -1157,6 +1171,12 @@ def _browser_snapshot(db: Database, settings: Settings, args: dict) -> dict:
     return browser.snapshot_page(db, settings)
 
 
+def _browser_wait(db: Database, settings: Settings, args: dict) -> dict:
+    return browser.wait_for_page(
+        db, settings, str(args.get("selector", "") or ""),
+        args.get("timeout_s", 5))
+
+
 def _browser_click(db: Database, settings: Settings, args: dict) -> dict:
     return browser.click_element(db, settings, str(args.get("selector", "")))
 
@@ -1494,6 +1514,7 @@ _HANDLERS = {
     "browser_open": _browser_open,
     "browser_read": _browser_read,
     "browser_snapshot": _browser_snapshot,
+    "browser_wait": _browser_wait,
     "browser_click": _browser_click,
     "browser_fill": _browser_fill,
     "browser_download": _browser_download,
@@ -1549,7 +1570,7 @@ def _site_for_tool(settings: Settings, name: str, args: dict) -> str | None:
     if name in ("browser_open", "browser_download"):
         return permissions.host_of(args.get("url", ""))
     if name in ("browser_click", "browser_fill", "browser_read",
-                "browser_snapshot", "browser_close"):
+                "browser_snapshot", "browser_wait", "browser_close"):
         try:
             page = browser.current_page(settings)
         except Exception:  # noqa: BLE001 — no page context is a skip

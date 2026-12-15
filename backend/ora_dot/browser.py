@@ -459,6 +459,11 @@ class BrowserWorker:
     def click(self, selector: str) -> dict:
         return self.send({"cmd": "click", "selector": selector})
 
+    def wait_for(self, selector: str, timeout_s: float) -> dict:
+        """Wait (bounded) for a selector to be visible on the page."""
+        return self.send({"cmd": "wait", "selector": selector,
+                          "timeout_s": timeout_s})
+
     def snapshot(self) -> dict:
         """Numbered list of the visible interactive elements."""
         return self.send({"cmd": "snapshot"})
@@ -868,6 +873,30 @@ def snapshot_page(db: Database, settings: Settings,
     except BrowserError as e:
         result = {"ok": False, "error": str(e)}
     _audit(db, "snapshot", "", result, timer, bot_id=bot)
+    return _annotate(result, bot)
+
+
+def wait_for_page(db: Database, settings: Settings, selector: str,
+                  timeout_s: object = 5, bot_id: str | None = None) -> dict:
+    """Wait for a selector on the open page (read; bounded 1-15 s)."""
+    bot = resolve_bot_id(bot_id)
+    timer = audit.Timer()
+    try:
+        secs = float(timeout_s)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        secs = 5.0
+    secs = min(15.0, max(1.0, secs))
+    try:
+        driver = get_driver(settings, bot)
+        wait = getattr(driver, "wait_for", None)
+        if wait is None:
+            result = {"ok": False, "error": "this browser driver cannot "
+                      "wait for a selector"}
+        else:
+            result = _with_visible(wait(str(selector or ""), secs), driver)
+    except BrowserError as e:
+        result = {"ok": False, "error": str(e)}
+    _audit(db, "wait", str(selector or ""), result, timer, bot_id=bot)
     return _annotate(result, bot)
 
 

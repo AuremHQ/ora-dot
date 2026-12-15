@@ -222,6 +222,27 @@ def _matching_open(actions, url):
     return None
 
 
+_READ_VERBS = {"read", "checked", "retrieved", "fetched", "counted"}
+_PAGE_TOOLS = {"browser_read", "browser_open"}
+
+
+def _empty_page_only(verb, actions) -> bool:
+    """True when this is a 'I read it' claim and the only thing that
+    could back it is a page that came back empty (a blank screen or a
+    JavaScript app that never rendered)."""
+    if verb.lower() not in _READ_VERBS:
+        return False
+    return any(a.get("tool") in _PAGE_TOOLS
+               and (a.get("result") or {}).get("empty") is True
+               for a in _ok_actions(actions))
+
+
+def _rewrite_empty(sentence):
+    return ("I could not read that page: it came back empty (it may "
+            "still be loading or need JavaScript), so I cannot say what "
+            "it contains.")
+
+
 def _verb_verified(verb, sentence, actions):
     """True when an ok:true tool result backs this claim. A target
     named in the sentence (URL / path) must match the tool's args."""
@@ -234,6 +255,9 @@ def _verb_verified(verb, sentence, actions):
             continue
         args = a.get("args") or {}
         result = a.get("result") or {}
+        if (a.get("tool") in _PAGE_TOOLS and result.get("empty") is True
+                and verb.lower() in _READ_VERBS):
+            continue  # an empty page backs no "I read it" claim
         if verb.lower() in ("logged in", "signed in"):
             # Opening a login page is not logging in. Only a
             # credential fill the user authorised counts.
@@ -357,7 +381,10 @@ def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
                 claims.append({"sentence": sentence, "verb": verb,
                                "outcome": "kept"})
             else:
-                new_parts.append(_rewrite_unverified(sentence, verb))
+                new_parts.append(
+                    _rewrite_empty(sentence)
+                    if _empty_page_only(verb, actions)
+                    else _rewrite_unverified(sentence, verb))
                 claims.append({"sentence": sentence, "verb": verb,
                                "outcome": "rewritten"})
         out_lines.append(" ".join(new_parts))
