@@ -224,7 +224,11 @@ def _start_chromium(pw, profile_dir: str, proxy, ignore_https_errors: bool,
     context = pw.chromium.launch_persistent_context(
         profile_dir,
         headless=not headed,
-        args=["--no-sandbox", "--disable-dev-shm-usage"],
+        # Headed: real window size so the user can read the page
+        # and finish a login/2FA in it, not a tiny fixed viewport.
+        viewport=None if headed else {"width": 1280, "height": 800},
+        args=["--no-sandbox", "--disable-dev-shm-usage"]
+        + (["--start-maximized"] if headed else []),
         proxy=proxy,
         ignore_https_errors=ignore_https_errors,
     )
@@ -301,7 +305,7 @@ def _filename_from_headers(headers: dict) -> str | None:
 
 def _page_text(page) -> str:
     try:
-        text = page.inner_text("body") or ""
+        text = page.inner_text("body", timeout=5000) or ""
     except Exception:  # noqa: BLE001 — some pages have no readable body
         text = ""
     if len(text) > _TEXT_CAP:
@@ -421,8 +425,22 @@ def main() -> int:
                         reply["note"] = fallback_note
                     _reply(reply)
                 elif name == "open":
+                    # commit = navigation started; then best-effort
+                    # domcontentloaded. Waiting only on
+                    # domcontentloaded hung on heavy pages (GitHub)
+                    # past the parent timeout, so the worker never
+                    # answered and got killed (Dec 15 issue).
                     page.goto(str(cmd.get("url", "")),
-                              wait_until="domcontentloaded", timeout=30000)
+                              wait_until="commit", timeout=30000)
+                    try:
+                        page.wait_for_load_state(
+                            "domcontentloaded", timeout=10000)
+                    except Exception:  # noqa: BLE001 — page still loading
+                        pass
+                    try:
+                        page.bring_to_front()
+                    except Exception:  # noqa: BLE001 — headless has no front
+                        pass
                     _reply({"ok": True, "title": page.title(),
                             "url": page.url, "text": _page_text(page),
                             "engine": engine, "wall": _wall(page)})
