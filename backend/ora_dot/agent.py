@@ -26,6 +26,7 @@ import re
 import sqlite3
 import time
 import uuid
+from datetime import datetime
 
 from . import (
     audit,
@@ -187,7 +188,23 @@ _TOOL_CAPABILITY_WORDS = {
 }
 
 
-def machine_context_text(settings: Settings, tool_names: list[str]) -> str:
+def clock_line(now: datetime | None = None) -> str:
+    """Today's real local date and (about) the time, so the model
+    never guesses 'today' from its training data. The date is exact;
+    the time is rounded DOWN to a 15-minute step, so this line (and the
+    prompt cache behind it) only changes four times an hour."""
+    now = now or datetime.now().astimezone()
+    off = now.strftime("%z") or "+0000"
+    zone = f"UTC{off[:3]}:{off[3:5]}"
+    name = now.tzname() or ""
+    step = now.replace(minute=now.minute - now.minute % 15)
+    return (f"Today is {now.strftime('%A %Y-%m-%d')}; the local time is "
+            f"about {step.strftime('%H:%M')} ({zone}"
+            f"{f', {name}' if name and name != zone else ''}).")
+
+
+def machine_context_text(settings: Settings, tool_names: list[str],
+                         now: datetime | None = None) -> str:
     """Ground the model on THIS machine (2026-12-15 screenshot fix).
 
     The model invented foreign paths (/home/<other>/..., another
@@ -213,9 +230,8 @@ def machine_context_text(settings: Settings, tool_names: list[str]) -> str:
         "everyday tasks, and it can be wrong on hard reasoning or on "
         "anything recent. Say so when you are unsure, and use "
         "web_search for current facts instead of guessing. "
-        "The PC's time zone is the user's local time zone; the exact "
-        "date and time are in a bracketed line just before the user's "
-        "latest message. Never guess today's date. "
+        f"{clock_line(now)} "
+        "Never guess today's date or the time; use this line. "
         f"Your exact tool names this turn are: {tools_line}. "
         "Call tools by those names only — there is no Bash, Read, "
         "Write, or Edit tool; shell commands go through the shell "
@@ -1593,9 +1609,6 @@ async def run_chat_async(
         # A confirmed handoff skips the model loop entirely: the
         # reply is deterministic and names the run that was created.
         _rounds = 0 if handoff_run_id is not None else settings.max_tool_rounds + 1
-        # The real local date/time goes to the model just before the newest user
-        # message (never stored), so it never guesses "today".
-        context.stamp_now(messages)
         for _ in range(_rounds):
             _check_cancel(run)
             if run is not None:

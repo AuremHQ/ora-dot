@@ -94,39 +94,6 @@ def condense_old_tool_results(messages: list[dict],
     return changed
 
 
-_STAMP_PREFIX = "[Current date and time on this PC:"
-
-
-def stamp_now(messages: list[dict], now=None) -> None:
-    """Tell the model the local date, time and UTC offset, for the
-    model only (the stored chat never carries it). The model otherwise
-    guesses today's date from its training data.
-
-    It goes in its own small system message placed right BEFORE the
-    newest user message: the user's own text is never altered, and the
-    system prompt and older history stay byte-identical from turn to
-    turn, so the model's prompt cache stays valid up to this point."""
-    from datetime import datetime
-    now = now or datetime.now().astimezone()
-    for i in range(len(messages) - 1, -1, -1):
-        m = messages[i]
-        if m.get("role") != "user":
-            continue
-        if not isinstance(m.get("content"), str):
-            return
-        prev = messages[i - 1] if i > 0 else None
-        if (prev is not None and prev.get("role") == "system"
-                and str(prev.get("content", "")).startswith(_STAMP_PREFIX)):
-            return
-        off = now.strftime("%z") or "+0000"
-        zone = f"UTC{off[:3]}:{off[3:5]}"
-        name = now.tzname() or ""
-        stamp = (f"{_STAMP_PREFIX} {now.strftime('%A %Y-%m-%d %H:%M')}, "
-                 f"{zone}{f' ({name})' if name and name != zone else ''}]")
-        messages.insert(i, {"role": "system", "content": stamp})
-        return
-
-
 def estimate_messages_tokens(messages: list[dict], counter=None) -> int:
     """Estimated tokens for a list of {role, content} messages. With
     a TokenCounter (Part E G25) the count is real; without one it is
