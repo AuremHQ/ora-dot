@@ -10,8 +10,9 @@
  *   as TEXT in the thread (the loop saves every turn to the open
  *   conversation, and the thread is updated from the socket events).
  *   While live, End / Mute / Type instead are always visible.
- * - STT language chip next to the mic: the ASR language
- *   (en-IN / hi-IN / pa-IN / en-US) from the voice settings.
+ * - No language chip in the composer (Teji, 2026-12-14): the ASR
+ *   language lives in Settings / Voice; dictation reads it from
+ *   the voice settings.
  *
  * Live voice starts only when a local STT + TTS engine is installed
  * — until then the waveform button stays disabled and says why.
@@ -20,11 +21,8 @@
  * and the hint says so).
  */
 import { useEffect, useRef, useState } from "react";
-import {
-  api,
-  ASR_LANGUAGES,
-  type VoiceSettings,
-} from "../api/client";
+import { createPortal } from "react-dom";
+import { api, type VoiceSettings } from "../api/client";
 import { useLiveVoice } from "../hooks/useLiveVoice";
 
 /* Minimal speech-recognition typing (same shape as VoicePane — the
@@ -80,6 +78,13 @@ export interface ComposerVoiceProps {
   /** Live voice started / ended — the composer disables Send + the
    * input while live (the voice turn owns the run slot). */
   onLiveActiveChange: (active: boolean) => void;
+  /** Slot inside the input card next to Send where the Jarvis P2P
+   * talk toggle renders (Teji, 2026-12-14). Null until mounted —
+   * the toggle then renders inline in the voice row. */
+  jarvisSlot?: HTMLElement | null;
+  /** Slot inside the input card next to the + button where the
+   * dictation mic renders (Teji, 2026-12-14). */
+  micSlot?: HTMLElement | null;
   /** A text run is running, or Ollama is down. */
   disabled: boolean;
 }
@@ -95,10 +100,10 @@ const LIVE_STATE_LABELS: Record<string, string> = {
 
 export default function ComposerVoice(props: ComposerVoiceProps) {
   const [settings, setSettings] = useState<VoiceSettings | null>(null);
-  const [asrLanguage, setAsrLanguage] = useState("en-IN");
   const [dictating, setDictating] = useState(false);
   const [interim, setInterim] = useState("");
   const [dictationError, setDictationError] = useState("");
+  const [jarvisNote, setJarvisNote] = useState("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const pttSupported = speechRecognitionCtor() !== null;
 
@@ -115,7 +120,6 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
       .settings()
       .then((r) => {
         setSettings(r.settings);
-        setAsrLanguage(r.settings.asr_language);
       })
       .catch(() => undefined);
   }, []);
@@ -123,16 +127,6 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
   useEffect(() => {
     props.onLiveActiveChange(liveActive);
   }, [liveActive, props]);
-
-  const saveAsrLanguage = (value: string) => {
-    setAsrLanguage(value);
-    api.voice
-      .updateSettings({ asr_language: value })
-      .then((r) => {
-        if (r.settings) setSettings(r.settings);
-      })
-      .catch(() => undefined);
-  };
 
   const stopDictation = () => {
     recognitionRef.current?.stop();
@@ -196,69 +190,92 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
     props.onTypeInstead();
   };
 
+  // Jarvis P2P realtime talk toggle (Teji, 2026-12-14): sits inside
+  // the input card next to Send, labelled so it is unmistakably the
+  // Jarvis talk control. While the local speech engine is not
+  // installed the toggle stays clickable and says so plainly —
+  // it never fakes a live session.
+  const engineAvailable = !!live.status?.engine_available;
+  const toggleJarvis = () => {
+    if (liveActive) {
+      live.end();
+      return;
+    }
+    if (!engineAvailable) {
+      setJarvisNote(
+        "Jarvis talk abhi nahi chal sakta — local speech engine " +
+          "(whisper + Piper) PC pe installed nahi hai. Engine lagne " +
+          "par yehi toggle live P2P talk shuru karega.",
+      );
+      return;
+    }
+    setJarvisNote("");
+    void live.start();
+  };
+  const jarvisToggle = (
+    <button
+      type="button"
+      className={`jarvis-toggle${liveActive ? " active" : ""}`}
+      onClick={toggleJarvis}
+      disabled={props.disabled && !liveActive}
+      title={
+        liveActive
+          ? "Jarvis P2P realtime talk is live — tap to end"
+          : engineAvailable
+            ? "Jarvis P2P realtime talk — bolo, Dot bol ke jawab dega, beech me tok bhi sakte ho"
+            : "Jarvis P2P realtime talk — engine abhi installed nahi hai"
+      }
+      aria-label="Jarvis P2P realtime talk"
+      aria-pressed={liveActive}
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <rect x="3" y="10" width="2.5" height="4" rx="1.25" />
+        <rect x="7.5" y="7" width="2.5" height="10" rx="1.25" />
+        <rect x="12" y="4" width="2.5" height="16" rx="1.25" />
+        <rect x="16.5" y="8" width="2.5" height="8" rx="1.25" />
+        <rect x="20" y="10" width="2" height="4" rx="1" />
+      </svg>
+      <span className="jarvis-label">Jarvis</span>
+    </button>
+  );
+
+  const micControls = (
+    <span className="mic-controls">
+      <button
+        type="button"
+        className={`mic-btn${dictating ? " active" : ""}`}
+        onClick={toggleDictation}
+        disabled={!pttSupported || props.disabled || liveActive}
+        title={
+          !pttSupported
+            ? "This browser has no speech recognition, so dictation is off"
+            : dictating
+              ? "Stop dictation"
+              : "Dictate — tap, speak, the words land in the input box"
+        }
+        aria-label={dictating ? "Stop dictation" : "Dictate"}
+        aria-pressed={dictating}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
+          strokeLinejoin="round" aria-hidden="true">
+          <rect x="9" y="2" width="6" height="12" rx="3" />
+          <path d="M5 10a7 7 0 0 0 14 0" />
+          <path d="M12 17v4" />
+        </svg>
+      </button>
+    </span>
+  );
+
   return (
     <div className="composer-voice">
       <div className="composer-voice-row">
-        <select
-          className="stt-chip"
-          value={asrLanguage}
-          onChange={(e) => saveAsrLanguage(e.target.value)}
-          aria-label="Speech language"
-          title="Speech language — what Dot listens for"
-          disabled={liveActive}
-        >
-          {ASR_LANGUAGES.map((l) => (
-            <option key={l.value} value={l.value}>
-              {l.value}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className={`mic-btn${dictating ? " active" : ""}`}
-          onClick={toggleDictation}
-          disabled={!pttSupported || props.disabled || liveActive}
-          title={
-            !pttSupported
-              ? "This browser has no speech recognition, so dictation is off"
-              : dictating
-                ? "Stop dictation"
-                : "Dictate — tap, speak, the words land in the input box"
-          }
-          aria-label={dictating ? "Stop dictation" : "Dictate"}
-          aria-pressed={dictating}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
-            strokeLinejoin="round" aria-hidden="true">
-            <rect x="9" y="2" width="6" height="12" rx="3" />
-            <path d="M5 10a7 7 0 0 0 14 0" />
-            <path d="M12 17v4" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          className={`live-btn${liveActive ? " active" : ""}`}
-          onClick={() => void live.start()}
-          disabled={
-            !live.status?.engine_available || props.disabled || liveActive
-          }
-          title={
-            !live.status?.engine_available
-              ? "Live voice needs a local speech engine (whisper.cpp + Piper) — not installed yet"
-              : "Live voice — talk to Dot, interrupt any time"
-          }
-          aria-label="Live voice"
-          aria-pressed={liveActive}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <rect x="3" y="10" width="2.5" height="4" rx="1.25" />
-            <rect x="7.5" y="7" width="2.5" height="10" rx="1.25" />
-            <rect x="12" y="4" width="2.5" height="16" rx="1.25" />
-            <rect x="16.5" y="8" width="2.5" height="8" rx="1.25" />
-            <rect x="20" y="10" width="2" height="4" rx="1" />
-          </svg>
-        </button>
+        {props.micSlot
+          ? createPortal(micControls, props.micSlot)
+          : micControls}
+        {props.jarvisSlot
+          ? createPortal(jarvisToggle, props.jarvisSlot)
+          : jarvisToggle}
         {liveActive && (
           <span className="live-state" role="status">
             <span className="live-dot" aria-hidden="true" />
@@ -298,6 +315,9 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
       {liveActive && live.note && <p className="hint">{live.note}</p>}
       {liveActive && live.error && (
         <p className="hint" role="alert">{live.error}</p>
+      )}
+      {jarvisNote && !liveActive && (
+        <p className="hint jarvis-note" role="status">{jarvisNote}</p>
       )}
       {interim && <p className="hint">Hearing: “{interim}”</p>}
       {dictationError && (
