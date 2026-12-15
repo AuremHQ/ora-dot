@@ -232,10 +232,14 @@ def test_browser_fill_passes_allow_credentials(tmp_path, fake_worker):
                  {"selector": "#name", "value": "Teji"})
     assert r["ok"] is True
     assert fake_worker.calls == [("fill", "#name", "Teji", False)]
+    # Phase 7 (spec change, ordered by the plan): the password hard
+    # block. allow_credentials is dead for the page driver — the call is
+    # refused before the worker sees it, so the flag never reaches it.
     r = run_tool(db, settings, "browser_fill",
                  {"selector": "#pw", "value": "x", "allow_credentials": True})
-    assert r["ok"] is True
-    assert fake_worker.calls[-1] == ("fill", "#pw", "x", True)
+    assert r["ok"] is False
+    assert r["refused_by"] == "password-hard-block"
+    assert fake_worker.calls == [("fill", "#name", "Teji", False)]
 
 
 def test_browser_open_bad_url_never_reaches_worker(

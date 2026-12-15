@@ -669,10 +669,13 @@ def test_autonomy_run_everything_credential_fill_still_asks(tmp_path):
     r = run_tool(db, settings, "browser_fill",
                  {"selector": "#password", "text": "secret",
                   "allow_credentials": True}, gate=gate)
+    # Phase 7 (spec change, ordered by the plan): a credential fill no
+    # longer even asks — the password hard block refuses it outright, in
+    # every autonomy mode. Stricter than "still asks".
     assert r["ok"] is False
-    assert "needs approval" in r["error"]
+    assert r["refused_by"] == "password-hard-block"
     assert "auto_run" not in r
-    assert r.get("approval_id")
+    assert not r.get("approval_id")
 
 
 def test_autonomy_deny_always_wins(tmp_path):

@@ -824,7 +824,10 @@ def main() -> int:
                 elif name == "fill":
                     selector = str(cmd.get("selector", ""))
                     value = str(cmd.get("value", ""))
-                    allow = bool(cmd.get("allow_credentials"))
+                    # Phase 7 hard block: no flag can open a credential
+                    # field. Dot never types a password or a code; the
+                    # user does, in the window (takeover).
+                    allow = False
                     loc = page.locator(selector).first
                     try:
                         _fill_text = loc.inner_text(timeout=5000) or ""
