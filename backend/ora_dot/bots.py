@@ -29,7 +29,7 @@ from .database import Database, row_to_dict
 MAIN_BOT_ID = "main"
 MAX_NAME = 40
 MAX_JOB = 120
-MAX_INSTRUCTIONS = 2000
+MAX_INSTRUCTIONS = 4000
 MAX_VOICE = 80
 # A Piper voice id (en_US-lessac-medium). It becomes a filename in
 # the voices dir, so the shape is strict: no separators, no dots,

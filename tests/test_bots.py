@@ -72,7 +72,7 @@ def test_create_bot_validation(tmp_path):
     assert bots.create_bot(db, "x" * 41,
                            skill_names=skill_names)["ok"] is False
     assert bots.create_bot(
-        db, "Tester", instructions="x" * 2001,
+        db, "Tester", instructions="x" * 4001,
         skill_names=skill_names)["ok"] is False
     assert bots.create_bot(
         db, "Tester", skills=["no-such-skill"],
@@ -81,6 +81,22 @@ def test_create_bot_validation(tmp_path):
         db, "Tester", skills=["code-write"],
         skill_names=skill_names)["ok"] is True
     assert len(bots.list_bots(db)) == 5
+
+
+def test_long_instructions_up_to_4000_accepted(tmp_path):
+    """Long bot instructions fit: 4000 chars accepted, 4001 refused
+    (limit doubled from 2000, 2026-12-15)."""
+    db = Database(tmp_path / "test.sqlite3")
+    skill_names = {"general-assistant"}
+    assert bots.MAX_INSTRUCTIONS == 4000
+    created = bots.create_bot(
+        db, "Longy", instructions="x" * 4000,
+        skill_names=skill_names)
+    assert created["ok"] is True
+    assert len(created["bot"]["instructions"]) == 4000
+    assert bots.create_bot(
+        db, "Toolong", instructions="x" * 4001,
+        skill_names=skill_names)["ok"] is False
 
 
 def test_create_update_delete_bot_moves_chats_to_main(tmp_path):
