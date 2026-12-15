@@ -176,6 +176,15 @@ class Settings:
     # so a full history cannot starve the answer. Env:
     # ORA_DOT_CONTEXT_RESERVE_TOKENS.
     context_reserve_tokens: int = 1024
+    # How long Ollama keeps the model in memory after a call. A cold
+    # load cost 20.4 s on the first message (Dec 15 live numbers), so
+    # the default is 30 minutes. Env: ORA_DOT_KEEP_ALIVE (e.g. 5m, 2h,
+    # 90s, or -1 for "never unload"); anything else is ignored.
+    keep_alive: str = "30m"
+    # Load the model in the background when Dot starts, so the first
+    # message does not wait for it. Env: ORA_DOT_WARM_MODEL=0 turns it
+    # off (tests, a PC that should stay idle).
+    warm_model_on_start: bool = True
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
         """A gitignored local.env that survives updates: values set
@@ -298,6 +307,13 @@ class Settings:
                     }
             except (ValueError, TypeError):
                 pass
+        if v := _pick("ORA_DOT_KEEP_ALIVE"):
+            v = v.strip()
+            if re.fullmatch(r"-1|\d{1,6}[smh]", v):
+                s.keep_alive = v
+        if (v := _pick("ORA_DOT_WARM_MODEL")) is not None:
+            s.warm_model_on_start = v.strip().lower() not in (
+                "0", "false", "no", "off")
         if v := _pick("ORA_DOT_NUM_GPU"):
             try:
                 s.num_gpu = int(v)

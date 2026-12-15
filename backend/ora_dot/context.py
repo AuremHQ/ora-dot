@@ -60,6 +60,40 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // CHARS_PER_TOKEN)
 
 
+# Earlier-round tool results are carried to the model in short form:
+# a browser page or file read is ~1.5k tokens, and a multi-step task
+# used to re-send every one of them in full on every round.
+OLD_TOOL_RESULT_CHARS = 1200
+_MIN_OLD_TOOL_CHARS = 100
+
+
+def condense_old_tool_results(messages: list[dict],
+                              limit: int = OLD_TOOL_RESULT_CHARS) -> int:
+    """Shorten tool results from EARLIER rounds, in place. The newest
+    round (the tool messages after the last assistant tool call) stays
+    whole, so the model reads what it just fetched in full. Returns how
+    many results were shortened. Idempotent: a shortened result is
+    already within the limit. The user-facing record of the action
+    (the actions list) is a separate copy and is never touched."""
+    limit = max(_MIN_OLD_TOOL_CHARS, int(limit))
+    last_call = -1
+    for i, m in enumerate(messages):
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            last_call = i
+    changed = 0
+    for i in range(last_call):
+        m = messages[i]
+        content = m.get("content")
+        if m.get("role") != "tool" or not isinstance(content, str):
+            continue
+        if len(content) <= limit:
+            continue
+        marker = f"\n...[earlier tool result shortened, {len(content)} chars]"
+        messages[i] = {**m, "content": content[:limit - len(marker)] + marker}
+        changed += 1
+    return changed
+
+
 def estimate_messages_tokens(messages: list[dict], counter=None) -> int:
     """Estimated tokens for a list of {role, content} messages. With
     a TokenCounter (Part E G25) the count is real; without one it is

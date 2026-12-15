@@ -43,7 +43,7 @@ SAMPLING_OPTIONS = {"temperature": 0, "top_p": 1.0}
 # not pay a cold model load every time; and a context window big
 # enough for the capped history the agent sends (agent.py caps the
 # injected history, so the prompt stays inside this window).
-KEEP_ALIVE = "10m"
+KEEP_ALIVE = "30m"
 NUM_CTX = 8192
 
 
@@ -77,6 +77,7 @@ class OllamaAdapter:
         # temp-lock payload test's 8192 still holds.
         self.num_ctx = getattr(settings, "num_ctx", NUM_CTX)
         self.num_gpu = getattr(settings, "num_gpu", -1)
+        self.keep_alive = getattr(settings, "keep_alive", KEEP_ALIVE)
 
     def verify_model(self, name: str | None = None) -> dict:
         """The integrity verdict for one model (see model_integrity)."""
@@ -194,7 +195,7 @@ class OllamaAdapter:
             "messages": messages,
             "stream": False,
             "options": self._request_options(model or self.model),
-            "keep_alive": KEEP_ALIVE,
+            "keep_alive": self.keep_alive,
         }
         if tools:
             payload["tools"] = tools
@@ -241,7 +242,7 @@ class OllamaAdapter:
             "messages": messages,
             "stream": True,
             "options": self._request_options(model or self.model),
-            "keep_alive": KEEP_ALIVE,
+            "keep_alive": self.keep_alive,
         }
         if tools:
             payload["tools"] = tools
@@ -309,7 +310,7 @@ class OllamaAdapter:
             "messages": messages,
             "stream": False,
             "options": self._request_options(model or self.model),
-            "keep_alive": KEEP_ALIVE,
+            "keep_alive": self.keep_alive,
         }
         if tools:
             payload["tools"] = tools
@@ -335,3 +336,19 @@ class OllamaAdapter:
         self.last_tool_call_mode = (
             "ollama-tool-calls" if msg.get("tool_calls") else "prose-only")
         return msg
+
+
+def warm_model(settings: Settings) -> bool:
+    """Load the model into memory now (an empty generate with
+    keep_alive), so the user's first message does not pay the load.
+    Best effort: any failure returns False and never raises."""
+    try:
+        r = httpx.post(
+            f"{settings.ollama_url}/api/generate",
+            json={"model": settings.model, "prompt": "",
+                  "stream": False,
+                  "keep_alive": getattr(settings, "keep_alive", KEEP_ALIVE)},
+            timeout=180.0, trust_env=False)
+        return getattr(r, "status_code", 0) == 200
+    except Exception:  # noqa: BLE001 — a warm-up must never hurt startup
+        return False

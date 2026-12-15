@@ -9,6 +9,7 @@ import os
 import pytest
 
 os.environ["ORA_DOT_SCHEDULER"] = "0"
+os.environ["ORA_DOT_WARM_MODEL"] = "0"   # tests never call a real Ollama
 
 
 @pytest.fixture(autouse=True)

@@ -369,7 +369,9 @@ def test_temp_lock_is_pinned_in_the_payload(monkeypatch):
     # temp lock itself is unchanged: temperature 0 / top_p 1.0.
     assert seen["payload"]["options"] == {
         "temperature": 0, "top_p": 1.0, "num_ctx": 8192}
-    assert seen["payload"]["keep_alive"] == "10m"
+    # Spec change ordered by the plan (Phase 3, speed): a cold model
+    # load cost 20.4 s on Teji's PC, so keep_alive is 30m (was 10m).
+    assert seen["payload"]["keep_alive"] == "30m"
     assert "num_ctx" not in seen["payload"]
     assert SAMPLING_OPTIONS == {"temperature": 0, "top_p": 1.0}
 
