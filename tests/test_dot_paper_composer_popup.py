@@ -13,7 +13,8 @@ mu = re.search(r"\.msg-user \{([^}]*)\}", css).group(1)
 if "text-align: left" not in mu: fails.append(".msg-user text not left-aligned")
 if "align-self: stretch" not in mu: fails.append(".msg-user not full paper width")
 if "background: transparent" not in mu: fails.append(".msg-user bubble background")
-if "border-left" not in mu: fails.append(".msg-user paper margin line missing")
+# Teji 2026-12-14 (later): vertical line beside task removed
+if re.search(r"border-left:\s*[1-9]", mu): fails.append(".msg-user vertical line back")
 # 3 composer expand
 app = (W/"frontend/src/App.tsx").read_text()
 if "autoResizeComposer" not in app: fails.append("composer auto-resize missing")

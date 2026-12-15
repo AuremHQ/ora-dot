@@ -139,6 +139,9 @@ export default function App() {
   const [micSlot, setMicSlot] = useState<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [skillId, setSkillId] = useState("");
+  // Skill picker hidden while Auto (Teji, 2026-12-14): a small
+  // "Skill" button opens it; a picked skill keeps it visible.
+  const [skillOpen, setSkillOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -2233,19 +2236,34 @@ export default function App() {
           </button>
           <h1>{headerTitle}</h1>
           <div className="header-actions">
-            <select
-              className="skill-select"
-              value={skillId}
-              onChange={(e) => setSkillId(e.target.value)}
-              aria-label="Skill"
-            >
-              <option value="">Auto — Dot picks the skill</option>
-              {skills.map((s) => (
-                <option key={s.name} value={s.name}>
-                  {s.name} — {s.description}
-                </option>
-              ))}
-            </select>
+            {skillId !== "" || skillOpen ? (
+              <select
+                className="skill-select"
+                value={skillId}
+                onChange={(e) => {
+                  setSkillId(e.target.value);
+                  if (e.target.value === "") setSkillOpen(false);
+                }}
+                aria-label="Skill"
+              >
+                <option value="">Auto — Dot picks the skill</option>
+                {skills.map((s) => (
+                  <option key={s.name} value={s.name}>
+                    {s.name} — {s.description}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <button
+                type="button"
+                className="icon-btn skill-btn"
+                onClick={() => setSkillOpen(true)}
+                title="Skill: Auto — Dot picks. Tap to choose a skill."
+                aria-label="Skill is Auto. Choose a skill"
+              >
+                Skill
+              </button>
+            )}
             <span className="model">
               {health ? (
                 health.ollama_available ? (
@@ -2397,11 +2415,19 @@ export default function App() {
 
         {section === "chat" ? (
           <>
-            <ProjectsBar
-              conversationId={conversationId}
-              onLoadConversation={(id) => void loadConversation(id)}
-            />
-            <div className="actions" style={{ padding: "8px 28px 0", gap: 8 }}>
+            {/* Project controls merged into the New chat row, left
+                top (Teji, 2026-12-14): make a project right here
+                next to New chat, no separate bar above the thread. */}
+            <div
+              className="actions"
+              style={{
+                padding: "8px 28px 0",
+                gap: 8,
+                display: "flex",
+                alignItems: "center",
+                flexWrap: "wrap",
+              }}
+            >
               <button
                 type="button"
                 className="btn"
@@ -2410,6 +2436,10 @@ export default function App() {
               >
                 New chat
               </button>
+              <ProjectsBar
+                conversationId={conversationId}
+                onLoadConversation={(id) => void loadConversation(id)}
+              />
             </div>
             {histOpen && (
               <ChatHistoryPanel

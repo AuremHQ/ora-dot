@@ -345,16 +345,16 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 /* Plain-paper chat (Teji, 2026-11-26; refined 2026-12-14):
  * messages print directly on the main chat window — NO bubble,
  * card or panel for either side. Both sides share one straight
- * left text column; the user's lines carry a thin paper-margin
- * rule and slightly heavier type so the two are easy to tell
- * apart without any bubble. Colours unchanged. */
+ * left text column; the user's lines carry slightly heavier
+ * type (and the human/robot margin marks) so the two are easy
+ * to tell apart without any bubble — no vertical rule beside
+ * the task (Teji, 2026-12-14). Colours unchanged. */
 .msg-user {
   position: relative;
   align-self: stretch;
   background: transparent;
   padding: 2px 0 2px 40px;
   border: 0;
-  border-left: 2px solid var(--line);
   border-radius: 0;
   max-width: 100%;
   white-space: pre-wrap;
@@ -1429,15 +1429,13 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 .tableblock .copy-table:hover { color: var(--ink); }
 
-/* Projects bar, above the thread. */
+/* Project controls merged into the New chat row, left top
+ * (Teji, 2026-12-14) — no separate centred bar above the thread. */
 .projects-bar {
-  display: flex;
+  display: inline-flex;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 10px 20px 0;
   font-size: 13.5px;
 }
 .projects-bar select, .projects-bar input {
@@ -1786,16 +1784,6 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   align-items: center;
   margin-top: 8px;
 }
-.stt-chip {
-  font: inherit;
-  font-size: 12px;
-  background: var(--surface);
-  color: var(--muted);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 6px 6px;
-}
-.stt-chip:disabled { opacity: 0.5; cursor: not-allowed; }
 .mic-btn,
 .live-btn {
   display: inline-flex;

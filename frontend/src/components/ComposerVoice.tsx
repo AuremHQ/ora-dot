@@ -10,8 +10,9 @@
  *   as TEXT in the thread (the loop saves every turn to the open
  *   conversation, and the thread is updated from the socket events).
  *   While live, End / Mute / Type instead are always visible.
- * - STT language chip next to the mic: the ASR language
- *   (en-IN / hi-IN / pa-IN / en-US) from the voice settings.
+ * - No language chip in the composer (Teji, 2026-12-14): the ASR
+ *   language lives in Settings / Voice; dictation reads it from
+ *   the voice settings.
  *
  * Live voice starts only when a local STT + TTS engine is installed
  * — until then the waveform button stays disabled and says why.
@@ -21,11 +22,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  api,
-  ASR_LANGUAGES,
-  type VoiceSettings,
-} from "../api/client";
+import { api, type VoiceSettings } from "../api/client";
 import { useLiveVoice } from "../hooks/useLiveVoice";
 
 /* Minimal speech-recognition typing (same shape as VoicePane — the
@@ -86,7 +83,7 @@ export interface ComposerVoiceProps {
    * the toggle then renders inline in the voice row. */
   jarvisSlot?: HTMLElement | null;
   /** Slot inside the input card next to the + button where the
-   * dictation mic (+ language chip) renders (Teji, 2026-12-14). */
+   * dictation mic renders (Teji, 2026-12-14). */
   micSlot?: HTMLElement | null;
   /** A text run is running, or Ollama is down. */
   disabled: boolean;
@@ -103,7 +100,6 @@ const LIVE_STATE_LABELS: Record<string, string> = {
 
 export default function ComposerVoice(props: ComposerVoiceProps) {
   const [settings, setSettings] = useState<VoiceSettings | null>(null);
-  const [asrLanguage, setAsrLanguage] = useState("en-IN");
   const [dictating, setDictating] = useState(false);
   const [interim, setInterim] = useState("");
   const [dictationError, setDictationError] = useState("");
@@ -124,7 +120,6 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
       .settings()
       .then((r) => {
         setSettings(r.settings);
-        setAsrLanguage(r.settings.asr_language);
       })
       .catch(() => undefined);
   }, []);
@@ -132,16 +127,6 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
   useEffect(() => {
     props.onLiveActiveChange(liveActive);
   }, [liveActive, props]);
-
-  const saveAsrLanguage = (value: string) => {
-    setAsrLanguage(value);
-    api.voice
-      .updateSettings({ asr_language: value })
-      .then((r) => {
-        if (r.settings) setSettings(r.settings);
-      })
-      .catch(() => undefined);
-  };
 
   const stopDictation = () => {
     recognitionRef.current?.stop();
@@ -256,20 +241,6 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
 
   const micControls = (
     <span className="mic-controls">
-      <select
-        className="stt-chip"
-        value={asrLanguage}
-        onChange={(e) => saveAsrLanguage(e.target.value)}
-        aria-label="Speech language"
-        title="Speech language — what Dot listens for"
-        disabled={liveActive}
-      >
-        {ASR_LANGUAGES.map((l) => (
-          <option key={l.value} value={l.value}>
-            {l.value}
-          </option>
-        ))}
-      </select>
       <button
         type="button"
         className={`mic-btn${dictating ? " active" : ""}`}
