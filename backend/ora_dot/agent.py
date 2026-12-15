@@ -36,6 +36,7 @@ from . import (
     context,
     documents,
     gates,
+    intent_rules,
     memory,
     notes,
     profile,
@@ -1623,10 +1624,18 @@ async def run_chat_async(
                     f"{'tool returned ok' if not failed else err[:200]}",
                 "kept" if not failed else "reverted")
 
+    # Phase 11: a message that points at nothing ("wo kholo") gets one
+    # short question — no model call, no guess.
+    forced_reply = None
+    if (handoff_run_id is None and actor != "schedule"):
+        forced_reply = intent_rules.ambiguous_question(
+            message, prev_assistant or "")
+
     try:
         # A confirmed handoff skips the model loop entirely: the
         # reply is deterministic and names the run that was created.
-        _rounds = 0 if handoff_run_id is not None else settings.max_tool_rounds + 1
+        _rounds = (0 if (handoff_run_id is not None or forced_reply)
+                   else settings.max_tool_rounds + 1)
         for _ in range(_rounds):
             _check_cancel(run)
             if run is not None:
@@ -1717,7 +1726,9 @@ async def run_chat_async(
                     content += "\n\n" + _web_search_failure_note(result)
                 messages.append({"role": "tool", "content": content})
         else:
-            if handoff_run_id is not None:
+            if forced_reply:
+                reply = forced_reply
+            elif handoff_run_id is not None:
                 reply = (
                     f"Started the Browser Agent — run #{handoff_run_id}. "
                     "Open the Browser Agent section to follow it; it "
@@ -1792,6 +1803,31 @@ async def run_chat_async(
                 # Retry / another model; never a bare code).
                 "failure": _ollama_failure(settings, str(e))}
 
+    # Phase 11: "list karo" / "scan karo" must run a tool. If the model
+    # only talked, run list_dir here (same gates, same wall) and answer
+    # with the real listing.
+    # A structured (JSON) reply goes through the claim guard instead,
+    # which rewrites a listing the model made up.
+    _req = (None if (forced_reply or handoff_run_id is not None
+                     or (reply or "").lstrip().startswith("{"))
+            else intent_rules.required_tool(message, settings))
+    if _req is not None and not any(
+            a.get("tool") == _req[0] for a in actions):
+        _rt, _rargs = _req
+        _rres = await asyncio.to_thread(
+            tools.run_tool, db, settings, _rt, _rargs, actor=actor,
+            gate=gate, skill=skill.name, audit_events=persist)
+        actions.append({"tool": _rt, "args": _rargs, "result": _rres})
+        if isinstance(_rres, dict) and _rres.get("approval"):
+            pending_approvals.append(_rres["approval"])
+        if isinstance(_rres, dict) and _rres.get("ok"):
+            _ents = _rres.get("entries") or []
+            reply = (f"{_rres.get('path', _rargs['path'])} "
+                     f"({len(_ents)} items):\n"
+                     + "\n".join(_ents[:200])
+                     + ("\n…" if len(_ents) > 200 else ""))
+        elif isinstance(_rres, dict) and _rres.get("error"):
+            reply = f"I could not list that: {_rres['error']}"
     if not reply:
         reply = claim_guard.summarize_actions(actions)
     # Claim guardrail (house rule 1): every first-person action claim
