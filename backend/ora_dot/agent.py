@@ -67,7 +67,8 @@ MEMORY_CONTEXT_LIMIT = 20
 
 # Tool calls that read documents: while one runs, the run's stage is
 # "reading". Every other tool runs under the "generating" stage.
-READING_TOOLS = {"search_documents", "read_file", "search_notes", "web_search"}
+READING_TOOLS = {"search_documents", "read_file", "search_notes", "search_chats",
+                 "web_search"}
 
 SYSTEM_PROMPT = (
     "You are ORA dot, a local AI workspace on the user's own computer. "
@@ -149,6 +150,7 @@ _TOOL_CAPABILITY_WORDS = {
     "search_documents": "search the user's saved documents",
     "save_document": "save a document",
     "search_notes": "search the user's notes",
+    "search_chats": "search the user's past chats",
     "save_note": "save a note",
     "browser_open": "open a web page in a visible browser window "
                     "the user can see and take over (for example to "

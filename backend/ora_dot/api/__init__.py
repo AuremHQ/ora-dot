@@ -2108,6 +2108,10 @@ class ApproveRequest(BaseModel):
     credential_authorized: bool = False
     hello_token: str | None = None
     dont_ask_again: bool = False
+    # "Approve for this task": later safe clicks/fills of the same run
+    # on the same site run without a card (never submit/pay/delete,
+    # shell, files or downloads). See task_grants.py.
+    for_task: bool = False
 
 
 @approvals_router.post("/api/approvals/{approval_id}/approve")
@@ -2145,7 +2149,8 @@ def approve_approval_endpoint(approval_id: int, request: Request,
                 if approval_row is not None else None)),
         credential_authorized=bool(
             body.credential_authorized) if body else False,
-        dont_ask_again=bool(body.dont_ask_again) if body else False)
+        dont_ask_again=bool(body.dont_ask_again) if body else False,
+        for_task=bool(body.for_task) if body else False)
 
 
 class RejectRequest(BaseModel):
