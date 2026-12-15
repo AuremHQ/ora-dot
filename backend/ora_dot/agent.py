@@ -20,9 +20,11 @@ nothing is called an "undo".
 import asyncio
 import contextlib
 import json
+import logging
 import platform
 import re
 import sqlite3
+import time
 import uuid
 
 from . import (
@@ -41,12 +43,15 @@ from . import (
     tokenizer,
     tools,
     trace,
+    turn_timing,
 )
 from .config import Settings
 from .database import Database
 from .house_rules import HOUSE_RULES
 from .models import OllamaAdapter, OllamaError
 from .runs import CANCELLED_MARKER, Run, RunCancelled
+
+LOG = logging.getLogger(__name__)
 
 # House rule 4 (fast replies) + rule 3 (context memory): how much
 # past context goes INTO the model's prompt. The cap is on injection
@@ -930,7 +935,42 @@ def _resolve_chat_model(adapter, settings, requested: str | None = None):
 
 
 async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
-                        run: Run | None, model: str | None = None) -> dict:
+                        run: Run | None, model: str | None = None,
+                        settings: Settings | None = None) -> dict:
+    """One model call, timed (turn_timing: where do the seconds go?).
+
+    The reply is returned exactly as the adapter produced it; the
+    timing record is a content-free side file and never raises."""
+    t0 = time.monotonic()
+    first = {"ms": None}
+    ok, err = True, None
+    try:
+        return await _call_adapter_inner(adapter, messages, skill_tools, run,
+                                         model, first, t0)
+    except BaseException as e:
+        ok, err = False, type(e).__name__
+        raise
+    finally:
+        if settings is not None and turn_timing.allowed():
+            rec = {"model": model or getattr(adapter, "model", None),
+                   "ok": ok, "error_type": err,
+                   "messages": len(messages),
+                   "prompt_chars": sum(len(str(m.get("content") or ""))
+                                       for m in messages
+                                       if isinstance(m, dict)),
+                   "first_token_ms": first["ms"],
+                   "total_ms": (time.monotonic() - t0) * 1000,
+                   **turn_timing.next_call(),
+                   **turn_timing.ollama_stats_ms(
+                       getattr(adapter, "last_stats", None))}
+            turn_timing.write_record(settings.data_dir, rec)
+            LOG.info("turn timing: %s", turn_timing.describe(rec))
+
+
+async def _call_adapter_inner(adapter, messages: list[dict],
+                              skill_tools: list[dict], run: Run | None,
+                              model: str | None, first: dict,
+                              t0: float) -> dict:
     """One model call, cancellable when the adapter supports it.
 
     Adapters with an async achat() (the real OllamaAdapter) run on the
@@ -954,6 +994,9 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
                                           model=model)
             async for chunk in stream:
                 msg = chunk
+                if first["ms"] is None and (
+                        chunk.get("content") or chunk.get("tool_calls")):
+                    first["ms"] = (time.monotonic() - t0) * 1000
                 if run is not None and chunk.get("content"):
                     # L3: streamed partial is user-visible too —
                     # never show reasoning/tool/envelope text live.
@@ -982,14 +1025,18 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
             raise
     if hasattr(adapter, "achat"):
         try:
-            return await adapter.achat(messages, tools=skill_tools,
-                                       model=model)
+            out = await adapter.achat(messages, tools=skill_tools,
+                                      model=model)
+            first["ms"] = (time.monotonic() - t0) * 1000
+            return out
         except asyncio.CancelledError:
             if run is not None:
                 run.note_upstream_closed()
             raise
-    return await asyncio.to_thread(adapter.chat, messages,
-                                   tools=skill_tools, model=model)
+    out = await asyncio.to_thread(adapter.chat, messages,
+                                  tools=skill_tools, model=model)
+    first["ms"] = (time.monotonic() - t0) * 1000
+    return out
 
 
 async def run_chat_async(
@@ -1051,6 +1098,7 @@ async def run_chat_async(
     user stopped the run). A cancelled run saves NO reply text — the
     history gets the cancellation marker instead.
     """
+    turn_timing.begin_turn(enabled=persist)
     timer = audit.Timer()
     # Phase 1 (bot roster): the bot this turn runs as. None means the
     # main bot — the one assistant Dot has always been. The API layer
@@ -1099,7 +1147,8 @@ async def run_chat_async(
     # The previous assistant message, before this turn's user message
     # (which is already saved in history). It drives the repeat check
     # and the Browser Agent handoff confirmation below.
-    _history_all = get_history(db, cid)
+    with turn_timing.timed("history_ms"):
+        _history_all = get_history(db, cid)
     prev_assistant = _previous_assistant(_history_all)
     # D-3 handoff: the user confirmed a Browser Agent offer the
     # previous reply made ("yes, start it"). Never auto-start from a
@@ -1258,7 +1307,8 @@ async def run_chat_async(
     if system_addendum:
         system_prompt += "\n\n" + system_addendum
 
-    history = get_history(db, cid) if persist else []
+    with turn_timing.timed("history_ms"):
+        history = get_history(db, cid) if persist else []
     # Lane A (3.5/3.6): the prompt is budgeted to the context window
     # (num_ctx minus the reply reserve). Only the newest turns that
     # fit go in — the cap is on injection, not storage: the full
@@ -1276,15 +1326,18 @@ async def run_chat_async(
     # deleted from Ollama since it was picked. Resolve the model this
     # turn actually runs on — once per turn, not per model call — and
     # budget the prompt to THAT model's window.
-    chat_model, model_fallback, requested_model = _resolve_chat_model(
-        adapter, settings, requested=bot_model)
+    with turn_timing.timed("resolve_model_ms"):
+        chat_model, model_fallback, requested_model = _resolve_chat_model(
+            adapter, settings, requested=bot_model)
     num_ctx = settings.num_ctx_for(chat_model)
-    counter = tokenizer.get_counter(settings.data_dir, chat_model)
+    with turn_timing.timed("tokenizer_ms"):
+        counter = tokenizer.get_counter(settings.data_dir, chat_model)
     summary = context.get_summary(db, cid)
-    messages, usage, dropped_history = context.build_prompt_messages(
-        system_prompt, history, summary,
-        num_ctx, settings.context_reserve_tokens,
-        max_messages=HISTORY_MAX_MESSAGES, counter=counter)
+    with turn_timing.timed("prompt_build_ms"):
+        messages, usage, dropped_history = context.build_prompt_messages(
+            system_prompt, history, summary,
+            num_ctx, settings.context_reserve_tokens,
+            max_messages=HISTORY_MAX_MESSAGES, counter=counter)
     if run is not None:
         run.context_usage = usage
         run.dropped_history = dropped_history
@@ -1537,7 +1590,7 @@ async def run_chat_async(
             if run is not None:
                 run.set_stage("generating")
             msg = await _call_adapter(adapter, messages, skill_tools, run,
-                                      model=chat_model)
+                                      model=chat_model, settings=settings)
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
                 reply = msg.get("content", "") or ""
@@ -1786,7 +1839,8 @@ async def run_chat_async(
                                 "you could not find."},
                 ]
                 retry_msg = await _call_adapter(adapter, retry_messages, [],
-                                                run, model=chat_model)
+                                                run, model=chat_model,
+                                                settings=settings)
                 retry_reply = retry_msg.get("content", "") or ""
                 if retry_reply and not claim_guard.is_refusal(retry_reply):
                     reply, _retry_claims = claim_guard.verify_reply(
@@ -1869,7 +1923,7 @@ async def run_chat_async(
                 {"role": "user", "content": claim_guard.REPEAT_REPROMPT}]
             retry_msg = await _call_adapter(
                 adapter, retry_messages, skill_tools, run,
-                model=chat_model)
+                model=chat_model, settings=settings)
             retry_calls = retry_msg.get("tool_calls") or []
             if retry_calls:
                 retry_messages.append(retry_msg)
@@ -1920,7 +1974,8 @@ async def run_chat_async(
                          "content": json.dumps(rresult, default=str)})
                 _check_cancel(run)
                 final_msg = await _call_adapter(
-                    adapter, retry_messages, [], run, model=chat_model)
+                    adapter, retry_messages, [], run, model=chat_model,
+                    settings=settings)
                 retry_reply = final_msg.get("content", "") or ""
             else:
                 retry_reply = retry_msg.get("content", "") or ""
