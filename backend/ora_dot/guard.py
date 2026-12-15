@@ -304,6 +304,25 @@ def _expand(token: str) -> str:
     return _ENV_RE.sub(sub, os.path.expanduser(token))
 
 
+_DYNAMIC = re.compile(r"\$\(|`|\$\{|\$[A-Za-z_]|%[A-Za-z_]\w*%")
+_PATHISH = re.compile(r"[\\/]|\.\.")
+
+
+def run_time_path_refusal() -> dict:
+    return {"ok": False,
+            "error": "that command builds a path at run time (a "
+                     "variable or a command inside the path), which "
+                     "cannot be checked. Write the path out in full."}
+
+
+def _is_dynamic_path(token: str) -> bool:
+    """A path-like token that still holds an unresolved variable or a
+    command substitution after expansion: its real value only exists
+    when the command runs, so the wall cannot judge it."""
+    t = _expand(token.strip())
+    return bool(_DYNAMIC.search(t) and _PATHISH.search(t))
+
+
 def _variants(token: str) -> list[str]:
     """The strings a token may mean: as written, and (on posix, where
     a Windows path is typed with backslashes) with / for \\."""
@@ -323,6 +342,8 @@ def _scope_step(settings, step: str, cwd: Path, depth: int
     word, args = _first_word(step)
     seen: set[str] = set()
     for tok in _tokens(step):
+        if _is_dynamic_path(tok):
+            return run_time_path_refusal(), cwd
         for cand in _variants(tok):
             if cand in seen:
                 continue
@@ -381,3 +402,89 @@ def describe_command(command: str) -> str:
         text += "\n" + "\n".join(
             f"{i}) {s}" for i, s in enumerate(steps, 1))
     return text
+
+
+# -- secret masking in tool OUTPUT -------------------------------------------------
+# audit.redact only masks the audit log. A secret in a tool result went
+# straight to the model, the chat history and the screen. Everything a
+# tool returns now passes through here first.
+
+_SECRET_ENV_NAME = re.compile(
+    r"(?i)(token|secret|password|passwd|api[_-]?key|private[_-]?key"
+    r"|credential)")
+_MIN_SECRET_LEN = 8
+_SECRET_SHAPES = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
+               r"-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+               r"\.[A-Za-z0-9_-]{8,}"),
+)
+_BEARER_TOKEN = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{20,}")
+REDACTED = "[REDACTED]"
+_MAX_DEPTH = 40
+
+
+def _secret_values(settings) -> list[str]:
+    """The secrets this PC holds: the token file, the vault key, and
+    any environment value whose name says token/secret/password/key."""
+    vals: set[str] = set()
+    data = Path(settings.data_dir)
+    for name in ("desktop-token", "vault.key"):
+        try:
+            raw = (data / name).read_bytes().decode("utf-8", "ignore")
+        except OSError:
+            continue
+        raw = raw.strip()
+        if len(raw) >= _MIN_SECRET_LEN:
+            vals.add(raw)
+    for k, v in os.environ.items():
+        if _SECRET_ENV_NAME.search(k) and len(v.strip()) >= _MIN_SECRET_LEN:
+            vals.add(v.strip())
+    return sorted(vals, key=len, reverse=True)
+
+
+def _mask_text(text: str, values: list[str]) -> str:
+    if not text:
+        return text
+    for v in values:
+        if v in text:
+            text = text.replace(v, REDACTED)
+    for rx in _SECRET_SHAPES:
+        text = rx.sub(REDACTED, text)
+    return _BEARER_TOKEN.sub(lambda m: m.group(1) + REDACTED, text)
+
+
+def mask_secrets(settings, text: str) -> str:
+    """``text`` with every known secret and token-shaped string
+    replaced by [REDACTED]. Ordinary text passes through unchanged."""
+    return _mask_text(str(text) if text is not None else text,
+                      _secret_values(settings))
+
+
+def mask_result(settings, obj):
+    """A masked COPY of a tool result (dict / list / tuple / str);
+    other types pass through. Cycles and absurd nesting are cut, not
+    followed."""
+    values = _secret_values(settings)
+
+    def walk(o, depth: int, path: frozenset):
+        if isinstance(o, str):
+            return _mask_text(o, values)
+        if not isinstance(o, (dict, list, tuple)):
+            return o
+        if depth > _MAX_DEPTH:
+            return "[too deeply nested]"
+        if id(o) in path:
+            return "[cycle]"
+        inner = path | {id(o)}
+        if isinstance(o, dict):
+            return {k: walk(v, depth + 1, inner) for k, v in o.items()}
+        seq = [walk(v, depth + 1, inner) for v in o]
+        return tuple(seq) if isinstance(o, tuple) else seq
+
+    return walk(obj, 0, frozenset())

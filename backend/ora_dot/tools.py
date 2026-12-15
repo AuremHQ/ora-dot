@@ -1636,9 +1636,13 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     state), never from model args — a bot cannot name another bot
     to reach its browser."""
     with browser.bot_scope(getattr(gate, "bot_id", None)):
-        return _run_tool_dispatch(
+        result = _run_tool_dispatch(
             db, settings, name, args, actor=actor, gate=gate,
             skill=skill, audit_events=audit_events)
+    # CAPTURE: nothing a tool returns reaches the model, the chat
+    # history or the screen with a secret in it (the audit log was the
+    # only place masked before).
+    return guard.mask_result(settings, result)
 
 
 def _run_tool_dispatch(db: Database, settings: Settings, name: str,
