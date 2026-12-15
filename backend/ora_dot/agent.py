@@ -20,6 +20,7 @@ nothing is called an "undo".
 import asyncio
 import contextlib
 import json
+import platform
 import re
 import sqlite3
 import uuid
@@ -179,6 +180,33 @@ _TOOL_CAPABILITY_WORDS = {
     "gmail_send": "send a Gmail message",
 }
 
+
+def machine_context_text(settings: Settings, tool_names: list[str]) -> str:
+    """Ground the model on THIS machine (2026-12-15 screenshot fix).
+
+    The model invented foreign paths (/home/<other>/..., another
+    user's C:\\Users\\...) and an unknown "Bash" tool because the
+    prompt never named the real home/workdir or the exact tools.
+    Everything here is read from live settings, never hardcoded.
+    """
+    tools_line = ", ".join(tool_names) if tool_names else "(none this turn)"
+    return (
+        "This machine, exactly: "
+        f"operating system {platform.system()} {platform.release()}; "
+        f"the user's home folder is {settings.workdir}; "
+        f"relative paths resolve inside {settings.workdir}; "
+        f"ORA dot's own data folder is {settings.data_dir}. "
+        "Never invent a path, username, or home folder — paths from "
+        "examples, training data, or other people's computers do not "
+        "exist here. If you do not know where a file is, call "
+        f"list_dir on {settings.workdir} first and work from what it "
+        "returns. If a path fails, do not try spelling variants of "
+        "an invented path; list the real folder instead. "
+        f"Your exact tool names this turn are: {tools_line}. "
+        "Call tools by those names only — there is no Bash, Read, "
+        "Write, or Edit tool; shell commands go through the shell "
+        "tool when it is listed."
+    )
 
 def _quoted_description(description: str) -> str:
     """One line, double-quoted: a skill description is data in the
@@ -1138,6 +1166,8 @@ async def run_chat_async(
         + connected_services_text(settings, db, skill)
         + "\n\n"
         + LOCATION_RULE
+        + "\n\n"
+        + machine_context_text(settings, list(skill.tools or []))
     )
     if offer_browser_agent:
         system_prompt += (

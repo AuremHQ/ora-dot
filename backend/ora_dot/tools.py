@@ -731,6 +731,15 @@ def _cap(text: str) -> str:
 
 # Handlers take (db, settings, args). The file handlers resolve
 # anywhere on the PC; the memory/document/note handlers use the stores.
+def _path_hint(settings: Settings) -> str:
+    """Way back from a wrong/invented path (2026-12-15 screenshot):
+    name the real home folder and the listing tool, so the model
+    stops trying spelling variants of a path that never existed."""
+    return (f" That path does not exist on this machine. The user's "
+            f"real home folder is {settings.workdir} — call list_dir "
+            f"on {settings.workdir} and work from what it returns. "
+            f"Never invent a path or username.")
+
 def _read_file(db: Database, settings: Settings, args: dict) -> dict:
     path = _resolve_path(settings.workdir, str(args.get("path", "")))
     if path is None:
@@ -740,7 +749,7 @@ def _read_file(db: Database, settings: Settings, args: dict) -> dict:
     try:
         content = path.read_text(encoding="utf-8")
     except (OSError, ValueError) as e:
-        return {"ok": False, "error": f"cannot read {path}: {e}"}
+        return {"ok": False, "error": f"cannot read {path}: {e}" + _path_hint(settings)}
     result: dict = {"ok": True, "path": str(path), "content": _cap(content)}
     # P2: passage IDs, only when this file is a document in the store.
     # A citation must resolve to a stored document — never to an
@@ -778,7 +787,7 @@ def _list_dir(db: Database, settings: Settings, args: dict) -> dict:
         names = sorted(p.name + ("/" if p.is_dir() else "") for p in path.iterdir())
         return {"ok": True, "path": str(path), "entries": names}
     except OSError as e:
-        return {"ok": False, "error": f"cannot list {path}: {e}"}
+        return {"ok": False, "error": f"cannot list {path}: {e}" + _path_hint(settings)}
 
 
 def _remember(db: Database, settings: Settings, args: dict) -> dict:
@@ -1739,7 +1748,16 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                       "tool": name, "args": safe_args, "what": what}}
         target = str(args.get("selector", "") or args.get("url", ""))[:200]
     elif handler is None and not is_mcp:
-        result = {"ok": False, "error": f"unknown tool: {name}"}
+        _aliases = {"bash": "shell", "sh": "shell", "terminal": "shell",
+                    "read": "read_file", "write": "write_file",
+                    "edit": "write_file", "ls": "list_dir",
+                    "list": "list_dir", "glob": "list_dir",
+                    "grep": "search_documents", "search": "web_search"}
+        _hint = _aliases.get(str(name).strip().lower())
+        result = {"ok": False, "error":
+                  f"unknown tool: {name}. "
+                  + (f"Use the {_hint} tool instead. " if _hint else "")
+                  + "Exact tool names: " + ", ".join(sorted(_HANDLERS))}
         target = ""
     elif allowlist_refusal is not None:
         result = allowlist_refusal
