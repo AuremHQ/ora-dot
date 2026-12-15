@@ -208,6 +208,14 @@ def machine_context_text(settings: Settings, tool_names: list[str]) -> str:
         f"list_dir on {settings.workdir} first and work from what it "
         "returns. If a path fails, do not try spelling variants of "
         "an invented path; list the real folder instead. "
+        "You are a local language model "
+        f"({settings.model}) running on this PC through Ollama: good at "
+        "everyday tasks, and it can be wrong on hard reasoning or on "
+        "anything recent. Say so when you are unsure, and use "
+        "web_search for current facts instead of guessing. "
+        "The PC's time zone is the user's local time zone; the exact "
+        "date and time are in brackets at the start of the user's "
+        "latest message. Never guess today's date. "
         f"Your exact tool names this turn are: {tools_line}. "
         "Call tools by those names only — there is no Bash, Read, "
         "Write, or Edit tool; shell commands go through the shell "
@@ -1585,6 +1593,9 @@ async def run_chat_async(
         # A confirmed handoff skips the model loop entirely: the
         # reply is deterministic and names the run that was created.
         _rounds = 0 if handoff_run_id is not None else settings.max_tool_rounds + 1
+        # The real local date/time goes to the model on the newest user
+        # message (never stored), so it never guesses "today".
+        context.stamp_now(messages)
         for _ in range(_rounds):
             _check_cancel(run)
             if run is not None:
