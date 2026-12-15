@@ -242,6 +242,30 @@ export default function App() {
   }
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
+  // Back button support (navigation audit 2026-12-14): every section
+  // change adds a history entry, and Back/popstate restores the
+  // previous section instead of leaving the app. The URL is unchanged.
+  useEffect(() => {
+    const st = window.history.state;
+    if (st?.dotSection === section) return;
+    if (st?.dotSection === undefined && section === "chat") {
+      window.history.replaceState({ ...(st ?? {}), dotSection: "chat" }, "");
+      return;
+    }
+    window.history.pushState({ ...(st ?? {}), dotSection: section }, "");
+  }, [section]);
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const want = e.state?.dotSection;
+      setSection(
+        want === "settings" || SECTIONS.some((s) => s.id === want)
+          ? (want as SectionId)
+          : "chat",
+      );
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   // Inspector: CLOSED by default (preview has no inspector column —
   // it only narrows the chat). Opened from the top-bar Activity
   // button; below 768px it is a fixed overlay.
