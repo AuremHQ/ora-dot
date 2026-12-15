@@ -148,7 +148,7 @@ def run_diagnostics(settings: Settings, ollama_probe=None,
         free_gb = -1
     checks.append(_check(
         "disk", "Free disk space",
-        "ok" if free_gb >= 2 else "warn" if free_gb >= 0 else "warn",
+        "ok" if free_gb >= 2 else "warn",
         (f"{free_gb:.1f} GB free on this drive." if free_gb >= 0
          else "Could not read free disk space."),
         ("Free up space — Dot and its model need a few GB."
