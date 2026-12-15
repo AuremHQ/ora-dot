@@ -1,0 +1,83 @@
+name: Scaffold gates
+# Added 2026-12-15, separate from ci.yml (which keeps its own frontend/backend jobs and is NOT edited).
+# Legacy findings are frozen in .ci-baselines/ (ratchet: may go down, never up).
+# Tool versions are pinned so counts are reproducible; keep them in sync with WORKFLOWS.md.
+# Security: pull_request only (never pull_request_target); contents:read; no secrets.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: scaffold-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  standards:
+    name: scaffold standards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml==6.0.2 pytest==9.2.0
+      - name: Gate tooling tests
+        run: python -m pytest scripts/scaffold/tests -q
+      - name: standards.config enforcement
+        run: python -I scripts/scaffold/check_standards.py
+
+  lint:
+    name: scaffold lint (ruff ratchet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.17.7
+      - name: ruff (ratchet vs .ci-baselines/ruff.txt)
+        run: ruff check . --output-format concise | python -I scripts/scaffold/ratchet.py ruff
+
+  typecheck:
+    name: scaffold typecheck (mypy ratchet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+        with:
+          python-version: "3.12"
+      # clean env on purpose: only mypy, so the count is reproducible
+      - run: pip install mypy==2.4.1
+      - name: mypy backend/ora_dot (ratchet vs .ci-baselines/mypy.txt)
+        run: mypy backend/ora_dot --ignore-missing-imports --follow-imports=silent --no-error-summary | python -I scripts/scaffold/ratchet.py mypy
+      # Frontend type-check already runs in ci.yml (`npm run build` = tsc -b && vite build).
+
+  security:
+    name: scaffold security (bandit ratchet + npm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # actions/setup-node v4
+        with:
+          node-version-file: ".nvmrc"
+      - run: pip install bandit==1.9.4
+      - name: bandit medium+ (ratchet vs .ci-baselines/bandit.txt)
+        run: bandit -r backend/ora_dot -ll -q -f json | python -I scripts/scaffold/ratchet.py bandit
+      - name: npm audit (high+, from the lockfile; blocking)
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      # No pip-audit: requirements.txt is mostly unpinned (>=), so results would change with no code change.
