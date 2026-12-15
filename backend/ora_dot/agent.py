@@ -46,6 +46,7 @@ from . import (
     tokenizer,
     tools,
     trace,
+    turn_memory,
     turn_timing,
 )
 from .config import Settings
@@ -62,6 +63,12 @@ LOG = logging.getLogger(__name__)
 # shown in the chat window (older chats never vanish); the model
 # just does not re-read the whole conversation on every turn.
 HISTORY_MAX_MESSAGES = 30
+# A repeated question answered from one of THESE tools, run fresh this
+# turn, is a grounded answer (the file is still the file) — not a
+# failed repeat. Web tools keep the repeat guard.
+_LOCAL_READ_TOOLS = frozenset(
+    {"read_file", "list_dir", "search_notes", "search_documents",
+     "search_chats"})
 # Approved memory injected into the prompt (memory.approved_context
 # truncates each item to 300 chars; 20 items is ~6k chars max).
 MEMORY_CONTEXT_LIMIT = 20
@@ -1384,6 +1391,14 @@ async def run_chat_async(
     if run is not None:
         run.context_usage = usage
         run.dropped_history = dropped_history
+    # What the tools did in earlier turns (names + targets only), so
+    # "us file me" / "wo command" still points at something.
+    if persist:
+        _tool_note = turn_memory.recall(db, cid)
+        if _tool_note:
+            _at = 2 if (messages[1:2]
+                        and messages[1].get("role") == "system") else 1
+            messages.insert(_at, {"role": "system", "content": _tool_note})
     if not persist:
         # Temporary chat: the user message was never saved, so the
         # history above does not carry it. Without this append the
@@ -1809,7 +1824,11 @@ async def run_chat_async(
     # A structured (JSON) reply goes through the claim guard instead,
     # which rewrites a listing the model made up.
     _req = (None if (forced_reply or handoff_run_id is not None
-                     or (reply or "").lstrip().startswith("{"))
+                     or (reply or "").lstrip().startswith("{")
+                     or "list_dir" not in skill.tools
+                     or any(isinstance(a.get("result"), dict)
+                            and a["result"].get("ok") is True
+                            for a in actions))
             else intent_rules.required_tool(message, settings))
     if _req is not None and not any(
             a.get("tool") == _req[0] for a in actions):
@@ -1979,16 +1998,28 @@ async def run_chat_async(
     repeated_previous = False
     _repeat_entry = None
     _repeat_blocked = False
-    if actor != "browser-agent" and claim_guard.is_repeat(reply, prev_assistant):
+    # The same question asked again, answered from a tool that ran
+    # fresh this turn, is a grounded answer — not a failed repeat.
+    _fresh_tool_ok = any(
+        a.get("tool") in _LOCAL_READ_TOOLS
+        and isinstance(a.get("result"), dict)
+        and a["result"].get("ok") is True
+        for a in actions)
+    # A file/folder request never gets the Browser Agent wording.
+    _web_turn = not intent_rules.is_file_task(message)
+    if (actor != "browser-agent" and not _fresh_tool_ok
+            and claim_guard.is_repeat(reply, prev_assistant)):
         repeated_previous = True
         _repeat_proposal = sim.proposal_id("repeat-retry", prev_assistant)
         if _sim_blocked("chat/repeat", _repeat_proposal):
             # Blocked: the re-prompt already failed for this answer
             # under this model — keep the failure message, never
             # re-prompt the same way without a new reason.
-            reply = claim_guard.REPEAT_FAILURE
+            reply = (claim_guard.REPEAT_FAILURE if _web_turn
+                     else claim_guard.REPEAT_FAILURE_PLAIN)
             _repeat_blocked = True
     if (not _repeat_blocked and actor != "browser-agent"
+            and not _fresh_tool_ok
             and claim_guard.is_repeat(reply, prev_assistant)):
         retry_reply = ""
         _repeat_rationale = "reply repeated the previous answer"
@@ -2003,7 +2034,9 @@ async def run_chat_async(
         try:
             _check_cancel(run)
             retry_messages = messages + [
-                {"role": "user", "content": claim_guard.REPEAT_REPROMPT}]
+                {"role": "user", "content": (
+                    claim_guard.REPEAT_REPROMPT if _web_turn
+                    else claim_guard.REPEAT_REPROMPT_PLAIN)}]
             retry_msg = await _call_adapter(
                 adapter, retry_messages, skill_tools, run,
                 model=chat_model, settings=settings)
@@ -2116,7 +2149,8 @@ async def run_chat_async(
             retry_facts_rewritten = sum(
                 1 for f in _retry_facts if f["outcome"] == "rewritten")
         if not retry_reply or claim_guard.is_repeat(reply, prev_assistant):
-            reply = claim_guard.REPEAT_FAILURE
+            reply = (claim_guard.REPEAT_FAILURE if _web_turn
+                     else claim_guard.REPEAT_FAILURE_PLAIN)
             # SIM: record the measured outcome of the repeat retry.
             if _repeat_entry is not None:
                 if retry_reply:
@@ -2168,6 +2202,7 @@ async def run_chat_async(
     reply = sanitize_user_reply(reply, structured)
     if persist:
         save_message(db, cid, "assistant", reply)
+        turn_memory.record(db, settings, cid, actor, actions)
         audit.log_event(db, actor=actor, kind="skill", action=skill.name,
                         target=cid,
                         detail=f"structured={'yes' if structured else 'no'}, "

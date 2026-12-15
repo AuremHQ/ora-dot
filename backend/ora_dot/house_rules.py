@@ -45,5 +45,9 @@ HOUSE_RULES = (
     "8. Answer fast and plain: the reply is the answer to the user's "
     "task, nothing extra around it. "
     "9. If a capability is missing, say what is missing and what "
-    "happens next — never a bare 'I cannot'."
+    "happens next — never a bare 'I cannot'. "
+    "10. Show, open, read, list or find a FILE or FOLDER (show / "
+    "dikhao / kholo / padho / file) means the file tools — read_file "
+    "or list_dir — never the browser. The browser is only for a web "
+    "page or a URL."
 )

@@ -96,6 +96,20 @@ def note_route(message: str) -> str | None:
     return "notes-organize"
 
 
+_FILE_WORDS = re.compile(
+    r"(?i)\b(?:files?|folders?|directory|directories|path)\b")
+
+
+def is_file_task(message: str) -> bool:
+    """A request about a local file or folder: it names a file, folder
+    or path, or has a local target, and no web address. Such a
+    request is for the file tools — never for the browser."""
+    text = _clip(message)
+    if has_web_target(text):
+        return False
+    return bool(_FILE_WORDS.search(text) or has_local_target(text))
+
+
 def route_override(message: str) -> str | None:
     return web_route(message) or note_route(message)
 
@@ -138,8 +152,13 @@ def ambiguous_question(message: str, prev_assistant: str = "") -> str | None:
 
 # ---- list / scan must run a tool ------------------------------------------------
 
-_LIST_VERB = re.compile(
-    r"(?i)\b(?:list|scan|ls|dir|dikhao|dikha|show)\b")
+_LIST_VERB = re.compile(r"(?i)\b(?:list|scan|ls|dir)\b")
+# "show / dikhao" only counts when it asks for MANY files or a folder;
+# "show me that file" is a read, not a listing.
+_SHOW_VERB = re.compile(r"(?i)\b(?:dikhao|dikha|show)\b")
+_SHOW_SUBJECT = re.compile(
+    r"(?i)\b(?:files|folders?|directory|directories|downloads?|desktop|"
+    r"documents)\b|[A-Za-z]:\\|~[/\\]")
 _LIST_SUBJECT = re.compile(
     r"(?i)\b(?:files?|folders?|directory|directories|downloads?|desktop|"
     r"documents?|workdir)\b|[A-Za-z]:\\|~[/\\]")
@@ -164,7 +183,10 @@ def required_tool(message: str, settings) -> tuple[str, dict] | None:
     text = _clip(message)
     if not text.strip() or has_web_target(text):
         return None
-    if not _LIST_VERB.search(text) or not _LIST_SUBJECT.search(text):
+    if _LIST_VERB.search(text):
+        if not _LIST_SUBJECT.search(text):
+            return None
+    elif not (_SHOW_VERB.search(text) and _SHOW_SUBJECT.search(text)):
         return None
     if _NOT_LIST.search(text) and not _LOCAL_PATH_RE.search(text):
         return None

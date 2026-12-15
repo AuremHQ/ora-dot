@@ -99,6 +99,9 @@ def is_handoff_confirmation(message: str, prev_assistant: str) -> bool:
         "login", "log in", "shuru", "start"))
 
 
+_LOOSE_SIGNALS = ("show me", "card")
+
+
 def wants_browser_offer(message: str, prev_assistant: str,
                         task_signals) -> bool:
     """True when a chat reply should offer the Browser Agent: the
@@ -106,7 +109,14 @@ def wants_browser_offer(message: str, prev_assistant: str,
     about not seeing a page after a previous turn claimed a browser
     action."""
     text = (message or "").lower()
-    if any(s in text for s in task_signals):
+    # A file / folder request is for the file tools, never a browser
+    # offer. Loose signals ("show me", "card") need a web target.
+    from . import intent_rules  # local: this module also loads standalone
+    if intent_rules.is_file_task(message or ""):
+        return False
+    web = intent_rules.has_web_target(message or "")
+    if any(s in text for s in task_signals
+           if web or s not in _LOOSE_SIGNALS):
         return True
     prev = (prev_assistant or "").lower()
     mentioned_browser = (
@@ -250,6 +260,19 @@ def _verb_verified(verb, sentence, actions):
     if not tools:
         return False
     url_m = _URL_RE.search(sentence or "")
+    if verb.lower() in ("opened", "open") and not url_m:
+        # "I opened hello.txt" with no web address is a FILE claim: a
+        # read_file / list_dir result for that file backs it. One
+        # source of truth for the reply and the footer.
+        want = re.search(r"[`\"']?([/\\\w.\-]+\.[A-Za-z0-9]{1,8})[`\"']?",
+                         sentence or "")
+        for fa in _ok_actions(actions):
+            if fa.get("tool") not in ("read_file", "list_dir"):
+                continue
+            got = str((fa.get("args") or {}).get("path", "")
+                      or (fa.get("result") or {}).get("path", "")).lower()
+            if not want or want.group(1).lower() in got:
+                return True
     for a in _ok_actions(actions):
         if a.get("tool") not in tools:
             continue
@@ -360,6 +383,15 @@ def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
             verb = m.group(1).lower()
             url_m = _URL_RE.search(sentence)
             if verb in ("opened", "open"):
+                # A file opened with read_file / list_dir: same tool
+                # results as the footer, so the claim stands.
+                if (not url_m and _verb_verified(verb, sentence, actions)
+                        and not any(a.get("tool") == "browser_open"
+                                    for a in _ok_actions(actions))):
+                    new_parts.append(sentence)
+                    claims.append({"sentence": sentence, "verb": verb,
+                                   "outcome": "kept"})
+                    continue
                 if url_m:
                     action = _matching_open(actions, url_m.group(0))
                 else:
@@ -617,6 +649,19 @@ REPEAT_FAILURE = (
     "I will not repeat it. For a web task, open the Browser Agent "
     "section and paste the task there, and I will drive the browser "
     "one approved step at a time. Or tell me what to do differently."
+)
+
+
+REPEAT_REPROMPT_PLAIN = (
+    "Your previous answer did not work — the user repeated the "
+    "request. Do not repeat it. Use a tool to do the job (read_file "
+    "or list_dir for a file or folder) and answer from its result."
+)
+
+REPEAT_FAILURE_PLAIN = (
+    "I could not do that — my last answer did not work and I will "
+    "not repeat it. Tell me what to do differently, for example the "
+    "exact file or folder."
 )
 
 
