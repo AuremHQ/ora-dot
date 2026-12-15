@@ -47,7 +47,11 @@ class Settings:
     # Phase 4: the isolated browser worker. Downloads land in
     # <data_dir>/downloads; the worker's Chromium profile lives in
     # <data_dir>/browser-profile. Both are derived, not configured.
-    browser_timeout_seconds: int = 60
+    browser_timeout_seconds: int = 120
+    # The browser window SHOWS by default (Dec 15: GitHub opened
+    # headless, the user could not see it or finish a 2FA login).
+    # Set ORA_DOT_BROWSER_HEADED=0 only on a machine with no desktop.
+    browser_headed: bool = True
     # Phase 5: the public address the phone reaches the app at — a
     # tunnel URL (like the harness mobile link) or a LAN address.
     # Empty means "this machine only": the pairing QR then shows the
@@ -232,6 +236,8 @@ class Settings:
             s.workdir = Path(v)
         if v := _pick("ORA_DOT_BROWSER_TIMEOUT"):
             s.browser_timeout_seconds = int(v)
+        if v := _pick("ORA_DOT_BROWSER_HEADED"):
+            s.browser_headed = v.strip().lower() not in ("0", "false", "no")
         if v := _pick("ORA_DOT_PUBLIC_URL"):
             s.public_url = v.rstrip("/")
         if v := _pick("ORA_DOT_BROWSER_DRIVER"):

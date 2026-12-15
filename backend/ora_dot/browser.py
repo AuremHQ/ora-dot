@@ -311,7 +311,7 @@ class BrowserWorker:
                         "profile_dir": str(self.profile_dir),
                         "proxy": _proxy_config(),
                         "ignore_https_errors": _ignore_https_errors(),
-                        "headed": bool(headed) if headed is not None else False,
+                        "headed": bool(headed) if headed is not None else bool(getattr(self.settings, "browser_headed", True)),
                         "engine": wanted_engine,
                         "obscura_path": str(
                             getattr(self.settings, "obscura_path", "") or ""),
@@ -395,6 +395,13 @@ class BrowserWorker:
 
     # -- one method per worker command -----------------------------------
     def open(self, url: str) -> dict:
+        # The window must SHOW so the user can watch the page work
+        # and take over for login/2FA (Dec 15 GitHub issue). A
+        # headless worker flips to headed first (restart), unless
+        # the machine is configured headless-only.
+        if getattr(self.settings, "browser_headed", True) and not (
+                self.running and self.headed):
+            self.start(headed=True)
         return self.send({"cmd": "open", "url": url})
 
     def read(self) -> dict:
@@ -470,7 +477,8 @@ def get_worker(settings: Settings,
         if worker is None:
             worker = _register(BrowserWorker(settings, bot))
         if not worker.running:
-            worker.start()
+            worker.start(headed=bool(
+                getattr(settings, "browser_headed", True)))
         return worker
 
 
