@@ -21,6 +21,7 @@
     "list_dir",
     "remember",
     "request_credential",
+    "approval_status",
     "search_documents",
     "search_notes", "search_chats",
     "browser_open",

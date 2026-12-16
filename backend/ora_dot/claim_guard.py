@@ -195,13 +195,42 @@ def _norm_url(url: str) -> str:
     return (url or "").strip().rstrip("/").lower()
 
 
+def _expand_approval_status(actions):
+    """AR-4: an ok approval_status result is read as the approvals it
+    lists — an executed one counts as that tool having run ok, a failed
+    one as failed, a pending one as waiting. Same source as the card
+    itself, so an approval from an EARLIER turn backs a true claim and
+    an invented one still has nothing behind it. The status tool alone
+    backs nothing (no verb maps to it)."""
+    out = []
+    for a in actions:
+        out.append(a)
+        if (not isinstance(a, dict) or a.get("tool") != "approval_status"
+                or not isinstance(a.get("result"), dict)
+                or a["result"].get("ok") is not True):
+            continue
+        for row in a["result"].get("approvals") or []:
+            if not isinstance(row, dict) or not row.get("tool"):
+                continue
+            status = row.get("status")
+            res = {"executed": {"ok": True},
+                   "failed": {"ok": False,
+                              "error": str(row.get("error") or "failed")},
+                   "pending": {"ok": False, "approval": True}}.get(status)
+            if res is None:
+                continue
+            out.append({"tool": row["tool"],
+                        "args": row.get("args") or {}, "result": res})
+    return out
+
+
 def tool_report(actions) -> dict:
     """THE one reading of this turn's tool results. The claim guard,
     the honest fallback reply (summarize_actions) and anything that
     reports what ran all go through here, so they can never disagree.
     Returns {"ok": [...], "failed": [...], "waiting": [...]}."""
     ok, failed, waiting = [], [], []
-    for a in (actions or []):
+    for a in _expand_approval_status(actions or []):
         if not isinstance(a, dict) or not isinstance(a.get("result"), dict):
             continue
         r = a["result"]
