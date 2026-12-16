@@ -309,7 +309,8 @@ def _ungrounded_tokens(sentence: str, padded_corpus: str,
 
 
 def verify_web_facts(reply: str, actions,
-                     user_message: str | None = None
+                     user_message: str | None = None,
+                     pasted_text_review: bool = False
                      ) -> tuple[str, list[dict]]:
     """Check the reply's numbers and proper names against this
     turn's web evidence. Returns (new_reply, facts) where each fact
@@ -317,9 +318,14 @@ def verify_web_facts(reply: str, actions,
 
     A reply with no successful web_search behind it, or with an
     empty evidence corpus, comes back unchanged — chat turns are
-    never rewritten by this check.
+    never rewritten by this check. A pasted-text review turn is
+    also unchanged: the pasted text is the source the user asked
+    about, so its numbers/names are given, not web claims (Dec 15:
+    7 sentences of a spec review were rewritten this way).
+    Consecutive rewritten sentences collapse to ONE could-not-
+    verify sentence in the reply; facts still records each one.
     """
-    if not reply:
+    if not reply or pasted_text_review:
         return reply, []
     corpus = collect_web_evidence(actions)
     if not corpus:
@@ -345,7 +351,12 @@ def verify_web_facts(reply: str, actions,
             if not ungrounded:
                 new_parts.append(sentence)
                 continue
-            new_parts.append(COULD_NOT_VERIFY_TEXT)
+            # Dedupe: a run of rewritten sentences shows the
+            # could-not-verify wording once, not once per sentence.
+            prev = (new_parts[-1] if new_parts
+                    else (out_lines[-1] if out_lines else ""))
+            if not prev.endswith(COULD_NOT_VERIFY_TEXT):
+                new_parts.append(COULD_NOT_VERIFY_TEXT)
             facts.append({"sentence": sentence,
                           "ungrounded": ungrounded,
                           "outcome": "rewritten"})

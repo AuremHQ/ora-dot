@@ -114,6 +114,49 @@ def route_override(message: str) -> str | None:
     return web_route(message) or note_route(message)
 
 
+# ---- pasted-text review -------------------------------------------------------
+# Dec 15 live turn: a pasted spec with "review this" took 209s to the
+# first visible token — the model searched past chats and the web
+# (both empty) before answering from the paste it already had. A long
+# message whose head or tail asks to review / check / explain THIS
+# text is answered from the pasted text itself: the agent strips
+# web_search + search_chats for that turn. An explicit web ask in the
+# head/tail wins — a search turn stays a search turn.
+
+_PASTE_MIN_CHARS = 1000
+_PASTE_EDGE_CHARS = 600
+_PASTE_REVIEW_RE = re.compile(
+    r"(?i)\b(?:review|check|explain|summari[sz]e|analy[sz]e|audit|"
+    r"critique|samjhao|samjha)\b[^.\n]{0,60}"
+    r"\b(?:this|it|ye|yeh|isko|isey|below|above|following|pasted)\b"
+    r"|\b(?:review|check|explain|summari[sz]e|analy[sz]e|audit)\s+"
+    r"(?:this|it|the\s+(?:spec|plan|text|document|doc|paste))\b"
+    r"|\b(?:ye|yeh|isko)\b[^.\n]{0,40}"
+    r"\b(?:check|review|sahi|samjhao|dekho|batao)\b"
+    r"|\bwhat\s+do\s+you\s+think\s+(?:of\s+)?(?:this|it)\b"
+    r"|\bis\s+(?:this|it)\s+(?:correct|right|good|ok|sahi)\b")
+_PASTE_WEB_ASK_RE = re.compile(
+    r"(?i)\b(?:search|google|look\s*up|browse)\b[^.\n]{0,40}"
+    r"\b(?:web|online|internet|google)\b"
+    r"|\b(?:web|online|internet)\b[^.\n]{0,40}"
+    r"\b(?:search|check|look|find)\b"
+    r"|\blatest\b[^.\n]{0,30}\b(?:news|price|weather|score)\b")
+
+
+def pasted_text_review(message: str | None) -> bool:
+    """True for a long pasted text with a review/check/explain-this
+    ask in its head or tail, and no explicit web ask there. Short
+    messages are never pastes; a long text with no such ask (a log
+    dump, a story) is not a review turn either."""
+    text = message or ""
+    if len(text) < _PASTE_MIN_CHARS:
+        return False
+    edges = text[:_PASTE_EDGE_CHARS] + "\n" + text[-_PASTE_EDGE_CHARS:]
+    if _PASTE_WEB_ASK_RE.search(edges):
+        return False
+    return bool(_PASTE_REVIEW_RE.search(edges))
+
+
 # ---- ambiguity ---------------------------------------------------------------
 
 _PRONOUNS = frozenset(
