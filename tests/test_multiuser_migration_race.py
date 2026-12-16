@@ -23,8 +23,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import multiuser_migration as mig  # noqa: E402
-from ora_dot.user_wall import MigrationError  # noqa: E402
+from ora_dot import multiuser_migration as mig
+from ora_dot.user_wall import MigrationError
 
 OWNER = "1"
 
@@ -293,12 +293,11 @@ def test_kill_mid_transaction_db_intact_then_resume(tmp_path):
     port = free_port()
     backend = Path(__file__).resolve().parents[1] / "backend"
     child = (
-        "import sys, time; sys.path.insert(0, %r);"
+        f"import sys, time; sys.path.insert(0, {str(backend)!r});"
         "from ora_dot import multiuser_migration as mig;"
-        "mig.apply_migration(%r, %r, %r, port=%d,"
-        " fail_hook=lambda stage: time.sleep(60))"
-        % (str(backend), str(db_path), str(tmp_path / "b"), OWNER,
-           port))
+        f"mig.apply_migration({str(db_path)!r},"
+        f" {str(tmp_path / 'b')!r}, {OWNER!r}, port={port},"
+        " fail_hook=lambda stage: time.sleep(60))")
     proc = subprocess.Popen([sys.executable, "-c", child])
     try:
         # lockfile aane tak ruko = guard pakda, transaction ke andar hai
