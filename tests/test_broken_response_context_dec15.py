@@ -10,8 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot.config import Settings
 from ora_dot import models
+from ora_dot.config import Settings
 
 
 def test_big_local_model_gets_large_context():

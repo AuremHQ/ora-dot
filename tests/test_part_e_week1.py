@@ -231,17 +231,17 @@ def test_agent_turn_reports_real_tokenizer(tmp_path):
 
 def test_num_ctx_for_tiers_and_overrides():
     s = Settings()
-    assert s.num_ctx_for("qwen3:8b") == 8192
+    assert s.num_ctx_for("qwen3:8b") == 16384
     assert s.num_ctx_for("qwen3:1.7b") == 32768
-    assert s.num_ctx_for("qwen3:14b") == 4096
-    assert s.num_ctx_for("qwen3:32b") == 4096
-    assert s.num_ctx_for("unknown-model") == 8192
-    assert s.num_ctx_for("qwen3:8b", "8.19B") == 8192
+    assert s.num_ctx_for("qwen3:14b") == 32768
+    assert s.num_ctx_for("qwen3:32b") == 32768
+    assert s.num_ctx_for("unknown-model") == 16384
+    assert s.num_ctx_for("qwen3:8b", "8.19B") == 16384
     assert s.num_ctx_for("qwen3:1.7b", "1.72B") == 32768
     # Overrides beat the tiers; a family prefix covers its quants.
     s2 = Settings(model_num_ctx={"qwen3:8b": 4096})
     assert s2.num_ctx_for("qwen3:8b") == 4096
-    assert s2.num_ctx_for("qwen3:4b") == 8192
+    assert s2.num_ctx_for("qwen3:4b") == 16384
     s3 = Settings(model_num_ctx={"qwen3": 2048})
     assert s3.num_ctx_for("qwen3:8b") == 2048
     # An explicitly set global window beats the tiers too.
@@ -278,7 +278,7 @@ def test_models_endpoint_reports_per_model_num_ctx(tmp_path):
     client = _client(tmp_path, DetailsAdapter())
     models = client.get("/api/models").json()["models"]
     by_name = {m["name"]: m for m in models}
-    assert by_name["qwen3:8b"]["num_ctx"] == 8192
+    assert by_name["qwen3:8b"]["num_ctx"] == 16384
     assert by_name["qwen3:1.7b"]["num_ctx"] == 32768
     assert by_name["qwen3:8b"]["parameter_size"] == "8.19B"
 
@@ -334,7 +334,7 @@ class RecordingAdapter(StreamAdapter):
 def test_single_too_long_message_rejected_before_model_call(tmp_path):
     adapter = RecordingAdapter()
     client = _client(tmp_path, adapter)
-    long_message = "word " * 25000  # ~31k estimated tokens, window 8192
+    long_message = "word " * 25000  # ~31k estimated tokens, window 16384
     run = client.post("/api/chat", json={"message": long_message}).json()
     final = _wait_for(client, run["run_id"], "done", timeout=10)
     # The model was never called — Ollama would have silently

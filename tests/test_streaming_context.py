@@ -412,7 +412,7 @@ def test_achat_stream_yields_chunks_with_first_chunk_prompt():
     # The streamed request carries the temp lock + num_ctx in options.
     assert fake.requests[0]["stream"] is True
     assert fake.requests[0]["options"]["temperature"] == 0
-    assert fake.requests[0]["options"]["num_ctx"] == 8192
+    assert fake.requests[0]["options"]["num_ctx"] == 16384
     assert "num_ctx" not in fake.requests[0]
 
 
@@ -436,7 +436,7 @@ def test_stream_payload_num_gpu(tmp_path, monkeypatch):
     adapter = OllamaAdapter(Settings(data_dir=tmp_path))
     adapter.chat([{"role": "user", "content": "hi"}])
     assert "num_gpu" not in seen["payload"]["options"]
-    assert seen["payload"]["options"]["num_ctx"] == 8192
+    assert seen["payload"]["options"]["num_ctx"] == 16384
     # All-GPU (999): num_gpu is sent.
     adapter = OllamaAdapter(Settings(data_dir=tmp_path, num_gpu=999))
     adapter.chat([{"role": "user", "content": "hi"}])
@@ -460,7 +460,7 @@ def test_agent_turn_reports_ttft_and_context(tmp_path):
     assert run["ttft_ms"] == result["ttft_ms"]
     # The context usage of the turn's prompt is reported.
     usage = result["context"]
-    assert usage["limit_tokens"] == 8192
+    assert usage["limit_tokens"] == 16384
     assert usage["used_tokens_est"] > 0
     assert usage["history_messages"] >= 1
     assert usage["dropped_messages"] == 0
@@ -664,7 +664,7 @@ def test_model_select_accepts_installed_refuses_unknown(tmp_path):
 def test_health_reports_num_ctx(tmp_path):
     client = _client(tmp_path, StreamAdapter())
     d = client.get("/api/health").json()
-    assert d["num_ctx"] == 8192
+    assert d["num_ctx"] == 16384
     assert d["num_gpu"] == -1
     assert d["model"] == "qwen3:8b"
 
@@ -675,7 +675,7 @@ def test_config_num_ctx_env(monkeypatch):
     monkeypatch.setenv("ORA_DOT_NUM_CTX", "4096")
     assert Settings.from_env().num_ctx == 4096
     monkeypatch.setenv("ORA_DOT_NUM_CTX", "not-a-number")
-    assert Settings.from_env().num_ctx == 8192
+    assert Settings.from_env().num_ctx == 16384
     monkeypatch.setenv("ORA_DOT_NUM_CTX", "512")
     assert Settings.from_env().num_ctx == 1024  # clamped, never below
     monkeypatch.setenv("ORA_DOT_NUM_GPU", "999")
