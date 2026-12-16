@@ -1,11 +1,28 @@
-import { useRef, useState } from "react";
-import { api, type CredentialTest } from "../api/client";
+import { useEffect, useRef, useState } from "react";
+import { api, type CredentialTest, type ServiceInfo } from "../api/client";
 
 const KIND_WORD: Record<string, string> = {
   pat: "personal access token (PAT)",
   token: "token",
   api_key: "API key",
 };
+
+const GITHUB_FALLBACK_HINT =
+  "Make a fine-grained token on GitHub for the organisation, read-only: " +
+  "Contents, Metadata and Pull requests set to Read, only the repositories " +
+  "Dot needs.";
+
+/** The hint for the service typed in the box: the catalog entry, else
+ * the generic "custom" entry; with no catalog, the old GitHub hint. */
+function hintFor(catalog: ServiceInfo[] | null, svc: string): string {
+  const key = svc.trim().toLowerCase();
+  if (catalog) {
+    const hit = catalog.find((s) => s.id === key && s.id !== "custom");
+    const entry = hit ?? catalog.find((s) => s.id === "custom");
+    return key && entry && typeof entry.hint === "string" ? entry.hint : "";
+  }
+  return key === "github" ? GITHUB_FALLBACK_HINT : "";
+}
 
 /** One status line after a save. Server text is shown only when it is
  * a string, and always as text. A flagged token (expired / not enough
@@ -44,6 +61,23 @@ export default function CredentialCard({
   const [secret, setSecret] = useState("");
   const [done, setDone] = useState(saved);
   const [test, setTest] = useState<CredentialTest | null>(null);
+  // CV-5: hints come from the service catalog (loaded once). If it
+  // cannot be loaded the card falls back to the built-in GitHub hint.
+  const [catalog, setCatalog] = useState<ServiceInfo[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const r = await api.vault.services();
+        if (live && Array.isArray(r?.services)) setCatalog(r.services);
+      } catch {
+        // keep the fallback hint
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -97,13 +131,9 @@ export default function CredentialCard({
         </p>
       ) : (
         <>
-          {svc.trim().toLowerCase() === "github" && (
+          {hintFor(catalog, svc) && (
             <p className="note">
-              <small>
-                Make a fine-grained token on GitHub for the organisation, read-only:
-                Contents, Metadata and Pull requests set to Read, only the repositories
-                Dot needs.
-              </small>
+              <small>{hintFor(catalog, svc)}</small>
             </p>
           )}
           <label>

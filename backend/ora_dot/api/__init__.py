@@ -71,6 +71,7 @@ from .. import (
     reminders,
     scheduler,
     screenshots,
+    service_catalog,
     shell_run,
     site_goal,
     skills,
@@ -4151,6 +4152,13 @@ def list_vault(request: Request):
     db = _db(request)
     return {"logins": vault.list_logins(db),
             "accounts": vault.list_accounts(db)}
+
+
+@vault_router.get("/api/vault/services")
+def list_vault_services():
+    """CV-5: the service catalog the credential card reads its hint
+    from. Names, hints and whether a test exists — no URLs, no secrets."""
+    return {"services": service_catalog.public_list()}
 
 
 @vault_router.post("/api/vault")
