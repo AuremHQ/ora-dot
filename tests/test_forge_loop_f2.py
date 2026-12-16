@@ -128,8 +128,13 @@ def test_gap_lock_one_forge_second_queues(tmp_path):
     def gen(prompt):
         order.append(prompt["gap_id"])
         gate.wait(10)
+        # F3 P7: trigger collision = register nahi, is liye har
+        # skill ka trigger alag (merged F2+F3 sach).
+        n = prompt['gap_id'][-1]
         return files(man=manifest(
-            name=f"skill-{prompt['gap_id'][-1]}-x"))
+            name=f"skill-{n}-x",
+            trigger={"keywords": [f"shout text {n}"],
+                     "examples": [f"shout this {n}"]}))
 
     reg, loop = make_loop(tmp_path, gen)
     j1 = loop.submit("gap-1", "pehla")

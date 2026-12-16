@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS forged_skills (
     enabled INTEGER NOT NULL DEFAULT 1,
     manifest_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    archived_at TEXT
 )
 """
 
@@ -62,6 +63,12 @@ class SkillRegistry:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute(_SCHEMA)
+            # F3 migration: purani registry DB me archived_at nahi hai.
+            cols = {r[1] for r in self._conn.execute(
+                "PRAGMA table_info(forged_skills)")}
+            if "archived_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE forged_skills ADD COLUMN archived_at TEXT")
             self._conn.commit()
 
     # -- write ------------------------------------------------------
@@ -93,10 +100,22 @@ class SkillRegistry:
             self._conn.commit()
         return self.get(manifest["name"])
 
+    def set_enabled(self, name: str, enabled: bool) -> dict:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE forged_skills SET enabled = ?, updated_at = ? "
+                "WHERE name = ?", (1 if enabled else 0, _now(), name))
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise RegistryError(f"unknown skill {name!r}")
+        return self.get(name)
+
     def update_manifest(self, manifest_data) -> dict:
-        """Naya pinned version: manifest badlo, use/fail counts aur
-        feedback bache rahen, gate statuses pending par wapas
-        (F2 version pinning; F3 lifecycle snapshot iske upar hai)."""
+        """Naya pinned version store karo (rollback history lifecycle
+        me hai). Manifest phir se poora validate hota hai, use/fail
+        counts aur feedback bache rahen, gate statuses pending par
+        wapas (F2 version pinning) — update ke raaste koi gate
+        bypass nahi hota."""
         manifest = validate_manifest(manifest_data)
         with self._lock:
             cur = self._conn.execute(
@@ -116,11 +135,13 @@ class SkillRegistry:
                     f"unknown skill {manifest['name']!r}")
         return self.get(manifest["name"])
 
-    def set_enabled(self, name: str, enabled: bool) -> dict:
+    def set_archived(self, name: str, archived: bool) -> dict:
+        """P8 archive: routing se bahar, registry se hati nahi."""
         with self._lock:
             cur = self._conn.execute(
-                "UPDATE forged_skills SET enabled = ?, updated_at = ? "
-                "WHERE name = ?", (1 if enabled else 0, _now(), name))
+                "UPDATE forged_skills SET archived_at = ?, "
+                "updated_at = ? WHERE name = ?",
+                (_now() if archived else None, _now(), name))
             self._conn.commit()
             if cur.rowcount == 0:
                 raise RegistryError(f"unknown skill {name!r}")
@@ -198,6 +219,8 @@ class SkillRegistry:
             "forge_cost": row["forge_cost"],
             "feedback": json.loads(row["feedback_json"]),
             "enabled": bool(row["enabled"]),
+            "archived": row["archived_at"] is not None,
+            "archived_at": row["archived_at"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -212,7 +235,8 @@ class SkillRegistry:
     def list(self, enabled_only: bool = False) -> list:
         query = "SELECT * FROM forged_skills"
         if enabled_only:
-            query += " WHERE enabled = 1"
+            # Routing ke liye: disabled AUR archived dono bahar (P8).
+            query += " WHERE enabled = 1 AND archived_at IS NULL"
         query += " ORDER BY name"
         with self._lock:
             rows = self._conn.execute(query).fetchall()
