@@ -4157,6 +4157,20 @@ def enable_mcp_server_endpoint(name: str, request: Request):
     return result
 
 
+@mcp_router.post("/api/mcp/servers/{name}/pin")
+def pin_mcp_server_endpoint(name: str, request: Request):
+    """The user approves the server's tools as they are now."""
+    denied = _local_only(request, "MCP server changes")
+    if denied is not None:
+        return denied
+    result = mcp_servers.pin_server_tools(_settings(request), name)
+    audit.log_event(_db(request), actor="user", kind="mcp",
+                    action="pin_server", target=name,
+                    detail=str(result.get("error") or "")[:300],
+                    status="ok" if result.get("ok") else "failed")
+    return result
+
+
 @mcp_router.post("/api/mcp/servers/{name}/disable")
 def disable_mcp_server_endpoint(name: str, request: Request):
     denied = _local_only(request, "MCP server changes")

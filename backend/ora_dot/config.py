@@ -181,6 +181,9 @@ class Settings:
     # the default is 30 minutes. Env: ORA_DOT_KEEP_ALIVE (e.g. 5m, 2h,
     # 90s, or -1 for "never unload"); anything else is ignored.
     keep_alive: str = "30m"
+    # M0: the global MCP switch. Off = no MCP tool is offered or run.
+    # Env: ORA_DOT_MCP_ENABLED.
+    mcp_enabled: bool = True
     # Load the model in the background when Dot starts, so the first
     # message does not wait for it. Env: ORA_DOT_WARM_MODEL=0 turns it
     # off (tests, a PC that should stay idle).
@@ -311,6 +314,9 @@ class Settings:
             v = v.strip()
             if re.fullmatch(r"-1|\d{1,6}[smh]", v):
                 s.keep_alive = v
+        if (v := _pick("ORA_DOT_MCP_ENABLED")) is not None:
+            s.mcp_enabled = v.strip().lower() not in (
+                "0", "false", "no", "off")
         if (v := _pick("ORA_DOT_WARM_MODEL")) is not None:
             s.warm_model_on_start = v.strip().lower() not in (
                 "0", "false", "no", "off")
