@@ -408,7 +408,10 @@ export default function App() {
 
   useEffect(() => {
     try {
-      if (conversationId) {
+      // An old read-only chat is a view, never the restored main
+      // chat: keeping its id here trapped every reload in the
+      // disabled "Old chat — read-only" input (2026-12-15).
+      if (conversationId && !readOnly) {
         window.localStorage.setItem(
           "ora-dot-conversation-id",
           conversationId,
@@ -419,7 +422,7 @@ export default function App() {
     } catch {
       // Storage unavailable — the chat still works this session.
     }
-  }, [conversationId]);
+  }, [conversationId, readOnly]);
 
   function newChat() {
     // Explicit user action only — nothing ever clears a chat on its own.
@@ -730,6 +733,7 @@ export default function App() {
     if (fresh) {
       setChat([]);
       setConversationId(null);
+      setReadOnly(false);
     }
     if (voice) {
       setSection("voice");
@@ -956,6 +960,7 @@ export default function App() {
             }
             if (s.result.conversation_id) {
               setConversationId(s.result.conversation_id);
+              setReadOnly(false);
               // Lane B: the server now knows the message ids — merge
               // them into the local messages by position, so Edit /
               // Regenerate can target one exact message. Actions and
@@ -1640,7 +1645,10 @@ export default function App() {
       );
       // A temporary chat has no stored conversation — its throwaway
       // id is never kept.
-      if (r.conversation_id && !temporary) setConversationId(r.conversation_id);
+      if (r.conversation_id && !temporary) {
+        setConversationId(r.conversation_id);
+        setReadOnly(false);
+      }
       setRunning(r);
     } catch (e) {
       // Part E spec 8: a turn that never started gets a failure
@@ -1672,6 +1680,8 @@ export default function App() {
     if (running || sending) return;
     setChat([]);
     setConversationId(null);
+    // Clear returns to the main chat — its input is always writable.
+    setReadOnly(false);
     setError("");
   }
 
@@ -1813,6 +1823,10 @@ export default function App() {
         })),
       );
       setConversationId(d.id);
+      // Read-only belongs to the opened chat only: a normal chat
+      // opened after an old one must be writable again, and an old
+      // one opened here must be read-only.
+      setReadOnly(!!d.read_only);
       // Phase 1: same as loadConversation — the thread's bot wins.
       setActiveBotId(d.bot_id || "main");
       // Lane A (3.2): reopening a chat with a stored summary shows
@@ -3319,6 +3333,26 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                {readOnly && (
+                  <p className="note" role="status">
+                    Old chat — read-only. New messages go in the main
+                    chat.{" "}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="read-only-back"
+                      onClick={() => {
+                        newChat();
+                        window.setTimeout(
+                          () => composerRef.current?.focus(),
+                          0,
+                        );
+                      }}
+                    >
+                      Back to the main chat
+                    </button>
+                  </p>
+                )}
                 <div className="input-row">
                   <span className="plus-wrap">
                     <button
@@ -3440,7 +3474,13 @@ export default function App() {
                       bots={bots}
                       activeBotId={activeBotId}
                       disabled={!!running || sending}
-                      onSelect={switchBot}
+                      onSelect={(id: string) => {
+                        switchBot(id);
+                        window.setTimeout(
+                          () => composerRef.current?.focus(),
+                          0,
+                        );
+                      }}
                       onEdit={(id) => {
                         if (sidebarCollapsed) toggleSidebar();
                         setBotEditRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
@@ -3537,7 +3577,10 @@ export default function App() {
                 )}
                 <ComposerVoice
                   conversationId={conversationId}
-                  onConversationId={setConversationId}
+                  onConversationId={(id: string) => {
+                    setConversationId(id);
+                    setReadOnly(false);
+                  }}
                   onVoiceUser={(text) =>
                     setChat((c) => [...c, { role: "user", content: text }])
                   }
