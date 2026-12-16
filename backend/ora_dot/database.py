@@ -343,6 +343,18 @@ CREATE TABLE IF NOT EXISTS site_permissions (
     PRIMARY KEY (site, tool)
 );
 
+-- CV-1: the result of the last test of a saved credential, per
+-- site + account. Status and a fixed message only; never the secret.
+-- Version-neutral (no migration): CREATE IF NOT EXISTS.
+CREATE TABLE IF NOT EXISTS credential_status (
+    site TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (site, account_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);
 CREATE INDEX IF NOT EXISTS idx_memory_status ON memory_items(status, id);
