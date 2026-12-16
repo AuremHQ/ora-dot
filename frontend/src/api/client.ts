@@ -30,6 +30,10 @@ export interface CredentialRequest {
   kind: string;
   reason: string;
   saved: boolean;
+  // CV-6: how many times the user cancelled this card, and whether
+  // Dot now skips this service in this chat.
+  cancelled?: number;
+  skipped?: boolean;
 }
 
 export interface PersistedCard {
@@ -1652,6 +1656,24 @@ export const api = {
   },
   // Conversations (Dot v2 chat table-stakes): list, reopen, move to
   // a project, edit one of your messages + re-run, regenerate.
+  credentials: {
+    // CV-6: the user pressed Cancel on a credential card. Names and
+    // counts only; no secret is ever sent or returned.
+    cancel: (conversationId: string, service: string, cardId?: number) =>
+      req<{
+        ok: boolean;
+        cancels?: number;
+        skipped?: boolean;
+        message?: { id: number | null; role: string; content: string } | null;
+      }>("/api/credentials/cancel", {
+        method: "POST",
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          service,
+          card_id: cardId ?? null,
+        }),
+      }),
+  },
   conversations: {
     // Sidebar v3 chunk 0: save a card's latest state (merge patch).
     cardState: (conversationId: string, cardId: number, patch: Record<string, unknown>) =>

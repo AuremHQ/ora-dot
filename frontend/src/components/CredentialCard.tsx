@@ -18,13 +18,21 @@ export default function CredentialCard({
   kind = "token",
   reason = "",
   saved = false,
+  cancelled = 0,
+  skipped = false,
   onSaved,
+  onCancel,
 }: {
   service?: string;
   kind?: string;
   reason?: string;
   saved?: boolean;
+  cancelled?: number;
+  skipped?: boolean;
   onSaved?: () => void;
+  /** Cancel pressed. Resolves with the server's count, or null when
+   * it could not be recorded. */
+  onCancel?: () => Promise<{ cancels: number; skipped: boolean } | null>;
 }) {
   const asked = service !== "";
   const [svc, setSvc] = useState(service);
@@ -34,6 +42,30 @@ export default function CredentialCard({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const [cancels, setCancels] = useState(cancelled);
+  const [skip, setSkip] = useState(skipped);
+
+  async function cancel() {
+    if (busyRef.current || !onCancel) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const r = await onCancel();
+      if (r) {
+        setCancels(r.cancels);
+        setSkip(r.skipped);
+        setSecret("");
+      } else {
+        setError("Could not record the cancel. Try again.");
+      }
+    } catch {
+      setError("Could not record the cancel. Try again.");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
 
   async function save() {
     if (busyRef.current) return;
@@ -77,6 +109,19 @@ export default function CredentialCard({
         It is saved in your vault on this PC. Dot never sees it.
       </p>
       {reason && <p className="note">Why: {reason}</p>}
+      {!done && skip ? (
+        <p className="note" role="status">
+          Skipped — token missing. Dot will not use {svc || service || "this service"} in this chat.
+          Type a token below any time to turn it back on.
+        </p>
+      ) : (
+        !done &&
+        cancels > 0 && (
+          <p className="note" role="status">
+            Cancelled. Dot is asking whether to go on without it or wait.
+          </p>
+        )
+      )}
       {done ? (
         <p className="note" role="status">
           Saved in your vault as {svc || service}. Dot can use it now.
@@ -130,6 +175,11 @@ export default function CredentialCard({
           <button type="button" className="btn" disabled={busy} onClick={() => void save()}>
             Save
           </button>
+          {onCancel && !skip && (
+            <button type="button" className="btn" disabled={busy} onClick={() => void cancel()}>
+              Cancel
+            </button>
+          )}
         </>
       )}
       <p className="note" style={{ marginTop: 8 }}>

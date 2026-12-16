@@ -34,6 +34,7 @@ from .. import (
     citations,
     connectors,
     context,
+    credential_skip,
     customer_goal,
     customer_mail,
     diagnostics,
@@ -4225,10 +4226,31 @@ def save_vault_card_credential(body: VaultCardCredential,
     if not result.get("ok"):
         return result
     account = result["account"]
+    for svc in {body.platform.strip().lower(), account["site"]}:
+        credential_skip.clear(db, svc)
     audit.log_event(db, actor="user", kind="vault", action="card-save",
                     target=f"{account['site']} {account['account_id']}",
                     detail="", status="ok")
     return result
+
+
+class CredentialCancel(BaseModel):
+    conversation_id: str
+    service: str
+    card_id: int | None = None
+
+
+@chat_router.post("/api/credentials/cancel")
+def cancel_credential_card(body: CredentialCancel, request: Request):
+    """CV-6: the user pressed Cancel on a credential card. No secret is
+    ever in this request or its answer."""
+    res = credential_skip.cancel(
+        _db(request), _settings(request), body.conversation_id,
+        body.service, body.card_id, actor=access.request_actor(request))
+    if not res.get("ok"):
+        return JSONResponse({"ok": False, "error": res["error"]},
+                            status_code=res.get("status", 200))
+    return res
 
 
 @vault_router.delete("/api/vault/{login_id}")
