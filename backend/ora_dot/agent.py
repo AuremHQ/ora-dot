@@ -168,6 +168,30 @@ SELF_ABILITY_RULE = (
     "the skill list, not from a generic refusal."
 )
 
+# Camera sach (Teji 2026-12-16): Dot ne camera maangne par mana
+# kiya tha 'camera access ki ability nahi hai' — galat. Chat me
+# camera button hai; click par popup khulta hai, browser user se
+# permission maangta hai, live feed sirf user ke browser me
+# dikhta hai (server par stream nahi). Photo capture chat me
+# attach hota hai. Vision (photo samajhna) alag cheez hai — uska
+# sach skill list se bolo, camera ka sach is rule se.
+CAMERA_RULE = (
+    "You DO have camera access in this chat: there is a camera "
+    "button next to the message box. When the user asks for the "
+    "camera or a live feed, tell them to tap the camera button — "
+    "a popup opens, the browser asks them for permission, and "
+    "the live feed shows in the popup, only in their browser "
+    "(nothing streams to the server). 'Photo lo' captures a "
+    "photo into the chat as an attachment. "
+    "Never say you have no camera access or ability. "
+    "Camera (live feed) "
+    "and vision (understanding a photo) are different: for "
+    "whether you can understand an attached photo, answer from "
+    "the skill list, and never claim you saw a photo you did "
+    "not actually process."
+)
+
+
 # Plain-language words for each tool, so the model is told what its
 # tools CAN do instead of guessing from JSON schemas. Only tools in
 # KNOWN_TOOLS get a line — a tool that does not exist is never claimed.
@@ -1393,6 +1417,8 @@ async def _run_chat_async_core(
         + LOCATION_RULE
         + "\n\n"
         + SELF_ABILITY_RULE
+        + "\n\n"
+        + CAMERA_RULE
         + "\n\n"
         + machine_context_text(
             settings,
