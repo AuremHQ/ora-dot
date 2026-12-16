@@ -9,6 +9,8 @@
 ;   - Desktop + Start Menu shortcuts to launch-ora-dot.bat, which starts
 ;     Ollama, pulls the default model qwen3:8b on first run, starts the
 ;     server on http://127.0.0.1:8898, and opens the browser.
+;   - Registers the "ORA Dot Watchdog" scheduled task (logon +
+;     every 2 minutes) so a crashed/closed server restarts hidden.
 ;   - The model download (~5 GB) happens on first launch, not during
 ;     install, so the installer itself stays small and fast.
 ;
@@ -187,6 +189,20 @@ Section "ORA dot" SecMain
     WriteRegStr HKCU "Software\Classes\Directory\shell\AskDot" "" "Ask Dot"
     WriteRegStr HKCU "Software\Classes\Directory\shell\AskDot\command" "" '"$INSTDIR\venv\Scripts\pythonw.exe" "$INSTDIR\desktop\ask_dot.py" "%1"'
 
+    ; Watchdog (Dec 16 root cause): server pehle minimized console
+    ; window me chalta tha - window band/crash = Dot band, koi restart
+    ; nahi, log bhi nahi. Ab "ORA Dot Watchdog" scheduled task logon
+    ; par + har 2 minute watchdog.ps1 chalata hai; health 200/401 na
+    ; mile to wo server ko pythonw hidden dobara start karta hai aur
+    ; data\watchdog.log me likhta hai. Register fail ho to install
+    ; abort nahi hota - sirf warning, Dot launcher se phir bhi chalta hai.
+    ; Register logic watchdog.ps1 -Register me hai (quoting saaf).
+    DetailPrint "Registering the ORA Dot Watchdog task (auto-restart)..."
+    ExecWait 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\watchdog.ps1" -Register' $0
+    ${If} $0 != 0
+        DetailPrint "WARNING: watchdog task register nahi hua (code $0) - Dot crash ho to launcher dobara chalana padega."
+    ${EndIf}
+
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ORA dot" "DisplayName" "${APP_NAME} ${VERSION}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ORA dot" "DisplayVersion" "${VERSION}"
@@ -200,6 +216,10 @@ SectionEnd
 ; --- Uninstall -------------------------------------------------------------
 
 Section "Uninstall"
+    ; Watchdog sabse pehle band karo, warna uninstall ke beech me wo
+    ; server dobara start kar dega. Task + script dono delete.
+    ExecWait 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\watchdog.ps1" -Unregister' $0
+    Delete "$INSTDIR\watchdog.ps1"
     Delete "$DESKTOP\ORA dot.lnk"
     Delete "$SMPROGRAMS\ORA dot\ORA dot.lnk"
     RMDir "$SMPROGRAMS\ORA dot"

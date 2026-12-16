@@ -19,6 +19,7 @@ REM Install folder = the folder this file lives in.
 set "INSTALL_DIR=%~dp0"
 set "INSTALL_DIR=%INSTALL_DIR:~0,-1%"
 set "VENV_PY=%INSTALL_DIR%\venv\Scripts\python.exe"
+set "VENV_PYW=%INSTALL_DIR%\venv\Scripts\pythonw.exe"
 set "DATA_DIR=%LOCALAPPDATA%\ORA dot\data"
 set "ORA_DOT_DATA_DIR=%DATA_DIR%"
 set "PYTHONPATH=%INSTALL_DIR%\backend"
@@ -124,7 +125,15 @@ if errorlevel 1 (
     echo WARNING: the start-lock check failed. Continuing without it.
 )
 echo Starting ORA dot on http://127.0.0.1:8898 ...
-start "ORA dot" /min "%VENV_PY%" -m ora_dot.main
+REM Server pythonw hidden chalta hai, koi console window nahi - window
+REM band hone se server nahi marta (Dec 16 root cause). Output data
+REM folder ke server.log / server.err.log me jata hai. Crash ho jaye
+REM to "ORA Dot Watchdog" scheduled task 2 minute ke andar restart
+REM kar deta hai. pythonw na mile to python.exe hidden fallback hai.
+if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
+set "SERVER_EXE=%VENV_PYW%"
+if not exist "%SERVER_EXE%" set "SERVER_EXE=%VENV_PY%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%SERVER_EXE%' -ArgumentList '-m','ora_dot.main' -WorkingDirectory '%INSTALL_DIR%' -WindowStyle Hidden -RedirectStandardOutput '%DATA_DIR%\server.log' -RedirectStandardError '%DATA_DIR%\server.err.log'"
 
 REM --- 4. Wait until the server answers, then open the browser. ---
 REM Poll the real health endpoint (GET /api/health returns 200 when the
@@ -155,7 +164,7 @@ for /L %%i in (1,1,48) do (
     ping -n 6 127.0.0.1 >nul 2>nul
 )
 echo ORA dot did not start within 4 minutes.
-echo Check the separate "ORA dot" window for an error, then run this launcher again.
+echo Check %DATA_DIR%\server.err.log for an error, then run this launcher again.
 "%VENV_PY%" -m ora_dot.single_instance release
 pause
 exit /b 1
@@ -170,7 +179,7 @@ REM when the server goes away, and it never acts on its own: a hotkey
 REM only opens Dot in the browser. pythonw, so no console window.
 if exist "%INSTALL_DIR%\desktop\dot_companion.py" start /min "ORA dot tray" "%INSTALL_DIR%\venv\Scripts\pythonw.exe" "%INSTALL_DIR%\desktop\dot_companion.py"
 start "" "http://127.0.0.1:8898"
-echo ORA dot is running. To stop it, close the separate "ORA dot" window.
+echo ORA dot is running hidden - no server window to close. The watchdog restarts it if it crashes.
 echo This window can be closed now — the app keeps running.
 pause
 endlocal
@@ -178,9 +187,9 @@ exit /b 0
 
 :already_running
 echo ORA dot is already running. Opening it in the browser...
-echo To restart it, close the separate "ORA dot" window first, then run this launcher again.
+echo It runs hidden and the watchdog keeps it alive - no window to close.
 if exist "%INSTALL_DIR%\desktop\dot_companion.py" start /min "ORA dot tray" "%INSTALL_DIR%\venv\Scripts\pythonw.exe" "%INSTALL_DIR%\desktop\dot_companion.py"
 start "" "http://127.0.0.1:8898"
-echo ORA dot is running in its own window. This window can be closed now.
+echo ORA dot is running hidden. This window can be closed now.
 pause
 endlocal
