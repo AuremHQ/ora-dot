@@ -1428,15 +1428,6 @@ export default function App() {
     }
   }
 
-  // Part E spec 18: the user message that started the turn a given
-  // assistant message belongs to — for the trace receipt's Retry.
-  function promptForMessage(index: number): string {
-    for (let j = index - 1; j >= 0; j--) {
-      if (chat[j].role === "user") return chat[j].content;
-    }
-    return "";
-  }
-
   // P2: open the actual excerpt for one citation, from the server —
   // the passage is re-read from the store, so it works after a
   // restart too. A passage that no longer resolves says so plainly.
@@ -2730,22 +2721,9 @@ export default function App() {
                           onRunActiveChange={handleInlineBrowserRun}
                         />
                       )}
-                      {m.ran && (
-                        <p className="ran-note">
-                          What actually ran:{" "}
-                          {m.ran.ran.length > 0
-                            ? m.ran.ran.join(", ")
-                            : "no tools ran — plain reply"}
-                          {m.ran.waiting_approval.length > 0 &&
-                            ` · waiting for approval: ${m.ran.waiting_approval.join(", ")}`}
-                          {m.ran.failed.length > 0 &&
-                            ` · failed: ${m.ran.failed.join(", ")}`}
-                        </p>
-                      )}
-                      {/* Lane A (10.1): measured reply timing. */}
-                      {m.timing && (
-                        <p className="reply-timing">{m.timing}</p>
-                      )}
+                      {/* Plain reply (Dec 15): no ran/timing/steps
+                          blocks in chat — that data stays in the
+                          audit log and diagnostics. */}
                       {/* Part E spec 8/20: the failure card — what
                           happened, what is safe, Retry. */}
                       {m.failure && (
@@ -2760,49 +2738,6 @@ export default function App() {
                           onRetryWithModel={retryWithModel}
                           onEditPrompt={editPrompt}
                         />
-                      )}
-                      {/* Part E spec 18: the trace receipt — the live
-                          lines above, collapsed once the turn is done.
-                          A failed call gets a red tick + Retry. */}
-                      {m.trace && m.trace.length > 0 && (
-                        <details className="trace-receipt">
-                          <summary>
-                            Steps taken ({m.trace.length}) —{" "}
-                            {
-                              m.trace.filter((t) => t.status === "done")
-                                .length
-                            }{" "}
-                            done
-                            {m.trace.some((t) => t.status === "failed")
-                              ? `, ${m.trace.filter((t) => t.status === "failed").length} failed`
-                              : ""}
-                          </summary>
-                          {m.trace.map((t, j) => (
-                            <p key={j} className={`trace-line ${t.status}`}>
-                              {t.status === "done"
-                                ? "✓ "
-                                : t.status === "failed"
-                                  ? "✗ "
-                                  : "… "}
-                              {t.label}
-                              {t.status === "failed" && t.error
-                                ? ` — ${t.error}`
-                                : ""}
-                              {t.status === "failed" && (
-                                <button
-                                  type="button"
-                                  className="btn trace-retry"
-                                  onClick={() => {
-                                    const prompt = promptForMessage(i);
-                                    if (prompt) retryTurn(prompt);
-                                  }}
-                                >
-                                  Retry
-                                </button>
-                              )}
-                            </p>
-                          ))}
-                        </details>
                       )}
                       {m.citations && m.citations.length > 0 && (
                         <div className="sources">

@@ -162,15 +162,25 @@ class Run:
         self.task: asyncio.Task | None = None
         self._lock = threading.Lock()
 
+    def note_first_chunk(self) -> None:
+        """Stamp TTFT on the first streamed chunk of ANY kind —
+        content or tool_calls. A tool-call first chunk used to leave
+        TTFT unset until visible prose arrived after every tool
+        round, so the number hid the tool time inside it."""
+        with self._lock:
+            if self.ttft_ms is None:
+                self.ttft_ms = round(
+                    _now_ms() - self.started_monotonic_ms, 1)
+                self.first_token_at = _now_iso()
+
     def set_partial(self, text: str) -> None:
         """Record streamed text so far (house rule 4). Thread-safe;
         never blocks generation. The first non-empty text also stamps
         the time-to-first-token (lane A)."""
         with self._lock:
             self.partial_reply = text or ""
-            if self.ttft_ms is None and (text or ""):
-                self.ttft_ms = round(_now_ms() - self.started_monotonic_ms, 1)
-                self.first_token_at = _now_iso()
+        if text:
+            self.note_first_chunk()
 
     # -- tool-call trace (Part E spec 18) --------------------------------
     def trace_start(self, tool: str, label: str) -> int:

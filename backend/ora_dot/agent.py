@@ -1062,6 +1062,10 @@ async def _call_adapter_inner(adapter, messages: list[dict],
                 if first["ms"] is None and (
                         chunk.get("content") or chunk.get("tool_calls")):
                     first["ms"] = (time.monotonic() - t0) * 1000
+                    if run is not None:
+                        # TTFT = first chunk of any kind, not first
+                        # visible prose after the tool rounds.
+                        run.note_first_chunk()
                 if run is not None and chunk.get("content"):
                     # L3: streamed partial is user-visible too —
                     # never show reasoning/tool/envelope text live.
@@ -1214,6 +1218,20 @@ async def run_chat_async(
     with contextlib.suppress(ImportError, AttributeError):
         from . import mcp_servers
         skill_tools = skill_tools + mcp_servers.tool_schemas(settings)
+    # Pasted-text review (Dec 15): a long paste with a review/check/
+    # explain-this ask is answered from the pasted text itself. The
+    # search tools are stripped for this turn only — searching the
+    # web / past chats for what the user just pasted cost 209s to
+    # first token live. An explicit skill pick or a scheduled /
+    # browser-agent run is never rerouted.
+    pasted_review = bool(
+        skill_name is None
+        and actor not in ("schedule", "browser-agent")
+        and intent_rules.pasted_text_review(message))
+    if pasted_review:
+        skill_tools = [s for s in skill_tools
+                       if s["function"]["name"]
+                       not in ("web_search", "search_chats")]
     # The previous assistant message, before this turn's user message
     # (which is already saved in history). It drives the repeat check
     # and the Browser Agent handoff confirmation below.
@@ -1242,6 +1260,7 @@ async def run_chat_async(
     # button. The model is never the only carrier of the offer.
     offer_browser_agent = bool(
         skill.name == "general-assistant"
+        and not pasted_review
         and handoff_run_id is None
         and claim_guard.wants_browser_offer(
             message, prev_assistant, skills.BROWSER_TASK_SIGNALS))
@@ -1287,9 +1306,21 @@ async def run_chat_async(
         + "\n\n"
         + LOCATION_RULE
         + "\n\n"
-        + machine_context_text(settings, list(skill.tools or []),
-                               bot_id=bot_id)
+        + machine_context_text(
+            settings,
+            [s["function"]["name"] for s in skill_tools]
+            if pasted_review else list(skill.tools or []),
+            bot_id=bot_id)
     )
+    if pasted_review:
+        system_prompt += (
+            "\n\nThe user pasted a long text and asked you to review "
+            "it. The pasted text is the source: answer from it "
+            "directly, in plain words. Do not search the web or "
+            "past chats for it — those tools are not available "
+            "this turn. Numbers and names in the pasted text are "
+            "given by the user; quote them as they are."
+        )
     if offer_browser_agent:
         system_prompt += (
             "\n\nThe user is asking for something done in a browser or "
@@ -1889,7 +1920,8 @@ async def run_chat_async(
     # no search ran, so chat turns are unaffected.
     facts_rewritten = 0
     reply, _facts = citations.verify_web_facts(
-        reply, actions, user_message=message)
+        reply, actions, user_message=message,
+        pasted_text_review=pasted_review)
     facts_rewritten += sum(
         1 for f in _facts if f["outcome"] == "rewritten")
     # The Browser Agent offer is deterministic, not model-dependent:
@@ -1926,7 +1958,8 @@ async def run_chat_async(
             if claim_guard.NEXT_STEP_SENTENCE not in reply:
                 reply = (reply.rstrip() + "\n\n"
                          + claim_guard.NEXT_STEP_SENTENCE)
-        elif (not claim_guard.had_successful_web_search(actions)
+        elif (not pasted_review
+                and not claim_guard.had_successful_web_search(actions)
                 and not _sim_blocked("chat/refusal", _refusal_proposal)):
             _refusal_rationale = (
                 "reply refused a question the web could answer; "
@@ -1977,7 +2010,8 @@ async def run_chat_async(
                     # T3 Stage 1: the re-asked answer is a web-fact
                     # reply too — ground it against the same results.
                     reply, _retry_facts = citations.verify_web_facts(
-                        reply, actions, user_message=message)
+                        reply, actions, user_message=message,
+                        pasted_text_review=pasted_review)
                     facts_rewritten += sum(
                         1 for f in _retry_facts
                         if f["outcome"] == "rewritten")
@@ -2166,7 +2200,8 @@ async def run_chat_async(
             # T3 Stage 1: the repeat-retry answer is checked the same
             # way as the main reply (no-op when no search ran).
             reply, _retry_facts = citations.verify_web_facts(
-                reply, actions, user_message=message)
+                reply, actions, user_message=message,
+                pasted_text_review=pasted_review)
             retry_facts_rewritten = sum(
                 1 for f in _retry_facts if f["outcome"] == "rewritten")
         if not retry_reply or claim_guard.is_repeat(reply, prev_assistant):
