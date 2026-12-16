@@ -1152,6 +1152,15 @@ export interface CredentialRow {
   created_at: string;
 }
 
+// CV-5: one entry of the service catalog the credential card reads.
+export interface ServiceInfo {
+  id: string;
+  name: string;
+  hint: string;
+  kind: string;
+  testable: boolean;
+}
+
 export interface ApprovalFile {
   path: string;
   size_bytes: number;
@@ -2564,6 +2573,7 @@ export const api = {
         `/api/vault/${id}/test`,
         { method: "POST" },
       ),
+    services: () => req<{ services: ServiceInfo[] }>("/api/vault/services"),
     cardCredential: (
       platform: string,
       account_id: string,

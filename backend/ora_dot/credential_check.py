@@ -16,10 +16,11 @@ own API host. ``record`` stores status + message (no secret) per
 site + account so the vault list can show it later.
 """
 
-from . import github
+from . import service_catalog
 from .audit import now_iso
 from .config import Settings
 from .database import Database
+from .http_ping import ping_get  # noqa: F401 — re-exported for catalog entries
 
 _MAX_TOKEN = 4000
 
@@ -45,37 +46,15 @@ def _result(status: str) -> dict:
             "flagged": status in FLAGGED}
 
 
-def _github(token: str) -> dict:
-    transport = github._FAKE_TRANSPORT or github._HttpxTransport()
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Authorization": f"Bearer {token}",
-    }
-    try:
-        status, _data = transport.request(
-            "GET", f"{github.API_BASE}/user", headers, None)
-    except Exception:  # noqa: BLE001 — a failed call is data
-        return _result("network")
-    if status == 200:
-        return _result("works")
-    if status == 401:
-        return _result("expired")
-    if status == 403:
-        return _result("insufficient")
-    return _result("network")
-
-
-# site -> tester. CV-5 grows this into the service catalog.
-_TESTERS = {"github.com": _github}
-
-
 def check(site: str, token: str, settings: Settings) -> dict:
-    tester = _TESTERS.get((site or "").strip().lower())
+    """Test one credential against its service (looked up in the
+    catalog by vault site). Unknown service, no ping, or an unusable
+    token -> ``untested``, and no call is made."""
+    svc = service_catalog.lookup(site)
     token = token.strip() if isinstance(token, str) else ""
-    if tester is None or not token or len(token) > _MAX_TOKEN:
+    if svc.ping is None or not token or len(token) > _MAX_TOKEN:
         return _result("untested")
-    return tester(token)
+    return _result(svc.ping(token))
 
 
 def record(db: Database, site: str, account_id: str, result: dict) -> None:
