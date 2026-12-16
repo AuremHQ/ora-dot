@@ -7,8 +7,10 @@
  * /api/ request and every page load goes straight to the network.
  * If the PC is off, the browser shows its own offline error —
  * honest, not a fake cached Dot. */
-const CACHE = "ora-dot-pwa-v1";
-const STATIC = ["/icon.svg", "/manifest.webmanifest"];
+const CACHE = "ora-dot-pwa-v2";
+const STATIC = ["/icon.svg", "/icon-192.png", "/icon-512.png",
+  "/icon-maskable-512.png", "/apple-touch-icon.png",
+  "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

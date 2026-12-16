@@ -58,7 +58,9 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
   overflow-x: hidden;
   border-right: 1px solid var(--line);
 }
-.brand { color: var(--ink); font-weight: 700; font-size: 20px; min-height: 44px; display: flex; align-items: center; padding: 0 10px; white-space: nowrap; }
+.brand { color: var(--ink); font-weight: 700; font-size: 20px; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 10px; white-space: nowrap; }
+.brand-logo { height: 36px; width: 36px; object-fit: contain; flex: none; }
+.header-logo { height: 28px; width: 28px; object-fit: contain; flex: none; }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-group { margin-bottom: 18px; }
 .nav-group-label {
