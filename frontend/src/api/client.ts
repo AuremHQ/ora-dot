@@ -1170,6 +1170,10 @@ export interface Approval {
   grantable?: boolean;
   grant_scope?: string | null;
   deny_reason?: string;
+  // AR-5: the recorded outcome of an executed approval (masked by the
+  // server). result_ok false = it ran and FAILED.
+  result_ok?: boolean;
+  result?: Record<string, unknown> | null;
 }
 
 export interface ApprovalResult {
