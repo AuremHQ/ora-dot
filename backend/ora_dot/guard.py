@@ -23,6 +23,8 @@ import os
 import re
 from pathlib import Path
 
+from . import secret_shapes
+
 # Files in the data folder that tools must never read, write or delete:
 # the desktop token, the vault key, local.env (client secrets) and the
 # database with its sidecars. The browser profile (cookies) is a folder.
@@ -454,7 +456,7 @@ def _secret_values(settings) -> list[str]:
     return sorted(vals, key=len, reverse=True)
 
 
-def _mask_text(text: str, values: list[str]) -> str:
+def _mask_text(text: str, values: list[str], pairs: bool = True) -> str:
     if not text:
         return text
     for v in values:
@@ -462,7 +464,8 @@ def _mask_text(text: str, values: list[str]) -> str:
             text = text.replace(v, REDACTED)
     for rx in _SECRET_SHAPES:
         text = rx.sub(REDACTED, text)
-    return _BEARER_TOKEN.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _BEARER_TOKEN.sub(lambda m: m.group(1) + REDACTED, text)
+    return secret_shapes.mask(text, pairs=pairs)
 
 
 def mask_secrets(settings, text: str) -> str:
@@ -472,7 +475,47 @@ def mask_secrets(settings, text: str) -> str:
                       _secret_values(settings))
 
 
-def mask_result(settings, obj):
+def redact_stored(db, settings) -> dict:
+    """AR-3: clean rows that already hold a cookie or key=value secret —
+    approval results, chat messages, audit details. Only rows that
+    change are written. The report (counts only, never a value) goes to
+    the audit log; nothing is cleaned silently."""
+    values = _secret_values(settings)
+    counts = {"approvals": 0, "messages": 0, "audit_events": 0}
+    # Fixed statements per table (no SQL built from text).
+    plan = (
+        ("approvals",
+         "SELECT id, result_json AS v FROM approvals",
+         "UPDATE approvals SET result_json = ? WHERE id = ?"),
+        ("messages",
+         "SELECT id, content AS v FROM messages",
+         "UPDATE messages SET content = ? WHERE id = ?"),
+        ("audit_events",
+         "SELECT id, detail AS v FROM audit_events",
+         "UPDATE audit_events SET detail = ? WHERE id = ?"),
+    )
+    for key, select_sql, update_sql in plan:
+        for row in db.query(select_sql):
+            old = row["v"]
+            if not isinstance(old, str) or not old:
+                continue
+            new = _mask_text(old, values)
+            if new != old:
+                db.execute(update_sql, (new, row["id"]))
+                counts[key] += 1
+    if any(counts.values()):
+        from . import audit
+        audit.log_event(
+            db, actor="ora-dot", kind="security", action="redact-stored",
+            target="stored rows",
+            detail=(f"cleaned {counts['approvals']} approval result(s), "
+                    f"{counts['messages']} message(s), "
+                    f"{counts['audit_events']} audit row(s)"),
+            status="ok")
+    return counts
+
+
+def mask_result(settings, obj, pairs: bool = True):
     """A masked COPY of a tool result (dict / list / tuple / str);
     other types pass through. Cycles and absurd nesting are cut, not
     followed."""
@@ -480,7 +523,7 @@ def mask_result(settings, obj):
 
     def walk(o, depth: int, path: frozenset):
         if isinstance(o, str):
-            return _mask_text(o, values)
+            return _mask_text(o, values, pairs)
         if not isinstance(o, (dict, list, tuple)):
             return o
         if depth > _MAX_DEPTH:

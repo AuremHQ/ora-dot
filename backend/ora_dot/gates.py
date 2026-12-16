@@ -114,6 +114,7 @@ READ_TOOLS = {
     # Opens a card for the user to type a secret into; changes
     # nothing and holds no secret itself.
     "request_credential",
+    "approval_status",
     "browser_open", "browser_read", "browser_screenshot",
     "browser_snapshot", "browser_wait",
 }
@@ -562,6 +563,28 @@ def _public(row, settings=None) -> dict:
         "grantable": grant_target is not None,
         "grant_scope": grant_scope,
     }
+
+
+def find_pending(db: Database, tool: str, args: dict,
+                 conversation_id: str | None, settings=None) -> dict | None:
+    """AR-2: a card already waiting for exactly this tool + these args
+    in this conversation (arg order does not matter). A decided card
+    never matches; another chat's card never matches."""
+    rows = db.query(
+        "SELECT * FROM approvals WHERE tool = ? AND status IN "
+        "('pending', 'awaiting_second') AND "
+        "COALESCE(conversation_id, '') = ? ORDER BY id ASC",
+        (tool, conversation_id or ""))
+    want = json.dumps(args, default=str, sort_keys=True)
+    for row in rows:
+        try:
+            got = json.dumps(json.loads(row["args_json"] or "{}"),
+                             default=str, sort_keys=True)
+        except (TypeError, ValueError):
+            continue
+        if got == want:
+            return _public(row, settings)
+    return None
 
 
 def create_approval(db: Database, *, tool: str, args: dict, what: str,
