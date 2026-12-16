@@ -14,6 +14,12 @@ from . import router as skill_router
 
 router = APIRouter()
 
+# F4+F5 routes (Darja 2 card P2/P9, quota P18, feedback P19,
+# monthly health, capability summary D9) — alag module, yahi wiring.
+from .api_f45 import router as _f45_router  # noqa: E402
+
+router.include_router(_f45_router)
+
 
 def _registry(request: Request) -> SkillRegistry:
     reg = getattr(request.app.state, "forge_registry", None)
