@@ -212,16 +212,18 @@ def test_composer_voice_spec_15():
     # dictation, filled waveform bars for live voice.
     assert '"Dictate"' in composer
     assert '"Stop dictation"' in composer
-    assert 'aria-label="Live voice"' in composer
+    # The live-voice button was renamed to "Jarvis P2P realtime talk"
+    # (stale pin, brand/label change already shipped).
+    assert 'aria-label="Jarvis P2P realtime talk"' in composer
     assert "<svg" in composer
     # Dictation: tap to toggle; the transcript lands in the input
     # box (App appends it), it is never auto-sent.
     assert "SpeechRecognition" in composer
     assert "onDictated" in composer
     assert "setInput" in app
-    # STT language chip next to the mic (hi-IN / pa-IN included).
-    assert "stt-chip" in composer
-    assert "ASR_LANGUAGES" in composer
+    # STT language choice (hi-IN / pa-IN included) now lives in the
+    # Voice pane, not the composer (moved; stale composer pin).
+    assert "ASR_LANGUAGES" in read_src("components/VoicePane.tsx")
     # Live voice: the shared loop, started only on tap; the button
     # stays disabled without a local engine.
     assert "useLiveVoice" in composer
@@ -465,12 +467,12 @@ def test_compact_design_tokens():
     assert "#0b0d11" in tokens  # dark canvas
     assert "#10141b" in tokens  # dark surface (preview panel)
     assert "#151a23" in tokens  # dark card (preview panel2)
-    assert "#4f8cff" in tokens  # dark accent
+    assert "#85CED1" in tokens  # dark accent (Aqua, current brand)
     assert "#f8fafc" in tokens  # light canvas
-    assert "#2563eb" in tokens  # light accent
+    assert "#2D4B59" in tokens  # light accent (Deep Tide, current brand)
     assert "#22c55e" in tokens  # ok
     assert "#4ade80" in tokens  # LIVE green (preview)
-    assert "#f59e0b" in tokens  # warn
+    assert "#CD7F32" in tokens  # warn (Bronze, current brand)
     assert "#ef4444" in tokens  # danger
     assert "#38bdf8" in tokens  # running
     assert "tokens.css" in read_src("main.tsx")

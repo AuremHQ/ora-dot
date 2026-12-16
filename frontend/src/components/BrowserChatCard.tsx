@@ -459,7 +459,7 @@ export default function BrowserChatCard({
                 ? `Screenshot of ${shot.title}`
                 : "Screenshot of the open page"
             }
-            style={{ maxWidth: "100%", border: "1px solid var(--line)" }}
+            className="browser-shot-img"
           />
           {shot?.url && shot.url !== url && (
             <figcaption className="note">{shot.url}</figcaption>
