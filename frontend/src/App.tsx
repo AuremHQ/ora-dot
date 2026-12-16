@@ -401,6 +401,9 @@ export default function App() {
   // first status answer — the pin button then says the companion is
   // not running instead of pretending it works.
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // Sidebar v3 chunk 6: true when the palette was opened by typing "/"
+  // as the first character of an empty composer.
+  const [paletteBySlash, setPaletteBySlash] = useState(false);
   const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
   const [autoListen, setAutoListen] = useState(false);
   // (composerRef already exists on main — lane B/C; D's duplicate
@@ -2149,6 +2152,7 @@ export default function App() {
           t.isContentEditable);
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setPaletteBySlash(false);
         setPaletteOpen((v) => !v);
         return;
       }
@@ -2275,6 +2279,13 @@ export default function App() {
       label: "Open Media card",
       group: "Cards",
       run: () => void openCard("media"),
+    },
+    // Chunk 6: Settings itself (GO_TO_COMMANDS is a pinned registry).
+    {
+      id: "go-settings",
+      label: "Go to Settings",
+      group: "Go to",
+      run: () => handleSelect("settings", null),
     },
     ...GO_TO_COMMANDS.map((c) => ({
       id: c.id,
@@ -3615,6 +3626,11 @@ export default function App() {
                   </p>
                 )}
                 {chat.length === 0 && !running && !ollamaDown && (
+                  <p className="note" data-testid="palette-hint">
+                    Type / or Ctrl+K for commands
+                  </p>
+                )}
+                {chat.length === 0 && !running && !ollamaDown && (
                   <div className="chat-suggestions">
                     <button
                       type="button"
@@ -3804,6 +3820,20 @@ export default function App() {
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
+                      // Chunk 6: "/" opens the palette only as the first
+                      // character of an empty box, and is not typed.
+                      if (
+                        e.key === "/" &&
+                        input === "" &&
+                        !e.ctrlKey &&
+                        !e.metaKey &&
+                        !e.altKey
+                      ) {
+                        e.preventDefault();
+                        setPaletteBySlash(true);
+                        setPaletteOpen(true);
+                        return;
+                      }
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         send();
@@ -4002,7 +4032,15 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         commands={paletteCommands}
-        onClose={() => setPaletteOpen(false)}
+        closeOnEmptyBackspace={paletteBySlash}
+        onClose={() => {
+          setPaletteOpen(false);
+          // Give the keyboard back to the composer.
+          if (paletteBySlash) {
+            setPaletteBySlash(false);
+            window.setTimeout(() => composerRef.current?.focus(), 0);
+          }
+        }}
         footerNote={
           desktop
             ? `Global hotkey ${desktop.hotkey} summons Dot from anywhere on your PC`
