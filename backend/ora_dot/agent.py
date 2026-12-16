@@ -513,6 +513,11 @@ def get_history(db: Database, conversation_id: str) -> list[dict]:
     return [{"role": r["role"], "content": r["content"]} for r in rows]
 
 
+def _tool_name(schema: dict) -> str:
+    """The function name of one tool schema (typed, so mypy can index it)."""
+    return str(schema["function"]["name"])
+
+
 def get_history_with_ids(db: Database, conversation_id: str) -> list[dict]:
     """History with the database id of each message — the UI needs
     the id to edit or regenerate from one exact message."""
@@ -1230,7 +1235,7 @@ async def run_chat_async(
         and intent_rules.pasted_text_review(message))
     if pasted_review:
         skill_tools = [s for s in skill_tools
-                       if s["function"]["name"]
+                       if _tool_name(s)
                        not in ("web_search", "search_chats")]
     # The previous assistant message, before this turn's user message
     # (which is already saved in history). It drives the repeat check
@@ -1308,7 +1313,7 @@ async def run_chat_async(
         + "\n\n"
         + machine_context_text(
             settings,
-            [s["function"]["name"] for s in skill_tools]
+            [_tool_name(s) for s in skill_tools]
             if pasted_review else list(skill.tools or []),
             bot_id=bot_id)
     )

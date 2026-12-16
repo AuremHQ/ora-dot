@@ -335,7 +335,7 @@ def verify_web_facts(reply: str, actions,
     user_padded = " " + user_norm + " " if user_norm else ""
     facts: list[dict] = []
     lines = (reply or "").split("\n")
-    out_lines = []
+    out_lines: list[str] = []
     for line in lines:
         parts = _FACTS_SENTENCE_SPLIT_RE.split(line)
         new_parts = []
