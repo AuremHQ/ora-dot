@@ -10,8 +10,15 @@ const KIND_WORD: Record<string, string> = {
 /** One status line after a save. Server text is shown only when it is
  * a string, and always as text. A flagged token (expired / not enough
  * permission) is saved but NOT called usable. */
-function testLine(test: CredentialTest | null, name: string): string {
+function testLine(
+  test: CredentialTest | null,
+  name: string,
+  reloaded: boolean,
+): string {
+  // Reloaded card: the box is empty and stays empty — the secret is
+  // never kept, only the fact that it was saved.
   const base = `Saved in your vault as ${name}.`;
+  if (reloaded && !test) return `Token saved ✓ ${base}`;
   if (!test || typeof test.message !== "string" || !test.message) {
     return `${base} Dot can use it now.`;
   }
@@ -100,8 +107,12 @@ export default function CredentialCard({
         setError("Could not save. Check the service name and try again.");
         return;
       }
+      // Never show server text that contains what was just typed (a
+      // sloppy service reply must not put the secret on the page).
+      const echoed =
+        typeof r.test?.message === "string" && r.test.message.includes(secret);
       setSecret("");
-      setTest(r.test ?? null);
+      setTest(r.test && !echoed ? r.test : null);
       setDone(true);
       onSaved?.();
     } catch {
@@ -138,7 +149,7 @@ export default function CredentialCard({
       )}
       {done ? (
         <p className="note" role="status">
-          {testLine(test, svc || service)}
+          {testLine(test, svc || service, saved)}
         </p>
       ) : (
         <>
