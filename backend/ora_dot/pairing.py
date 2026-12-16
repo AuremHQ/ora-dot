@@ -209,12 +209,20 @@ def claim_pairing_code(db: Database, code: str, device_name: str) -> dict:
         "SELECT id, expires_at, used FROM pairing_codes WHERE code_hash = ?",
         (_hash(code),),
     )
-    if row is None:
-        return {"ok": False, "error": "unknown pairing code"}
-    if row["used"]:
-        return {"ok": False, "error": "pairing code already used"}
-    if _is_expired(row["expires_at"]):
-        return {"ok": False, "error": "pairing code expired"}
+    # One generic error for unknown / used / expired: the claim
+    # endpoint is public, so it must not tell a guesser which part
+    # failed (Chunk 2 brute-force limits live in sessions.py).
+    if row is None or row["used"] or _is_expired(row["expires_at"]):
+        return {"ok": False, "error": "invalid or expired pairing code"}
+    # Chunk 2: at most 5 active devices. Checked before the code is
+    # consumed, so revoking a device makes the same code work again.
+    from .sessions import MAX_DEVICES
+    active = db.query_one(
+        "SELECT COUNT(*) AS n FROM devices WHERE revoked = 0")["n"]
+    if active >= MAX_DEVICES:
+        return {"ok": False, "error":
+                f"device limit reached ({MAX_DEVICES}) — "
+                "revoke a device on this computer first"}
     token = _new_device_token()
     now = now_iso()
     db.execute(
@@ -300,6 +308,9 @@ def revoke_device(db: Database, device_id: int) -> dict:
     if row["revoked"]:
         return {"ok": False, "error": "device is already revoked"}
     db.execute("UPDATE devices SET revoked = 1 WHERE id = ?", (device_id,))
+    # Chunk 2: its browser sessions die with it, at once.
+    from . import sessions
+    sessions.revoke_device_sessions(db, device_id)
     return {"ok": True, "device": {"id": row["id"], "name": row["name"]}}
 
 

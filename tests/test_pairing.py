@@ -291,8 +291,10 @@ def test_api_pairing_claim_flow(tmp_path):
     assert r.json()["ok"] is True
     token = r.json()["token"]
     assert token.startswith("odt_")
-    # The claim set the device cookie, so the same client is paired now.
-    assert r.cookies.get("od_device") == token
+    # Chunk 2: the claim set the 90-day session cookie (not the raw
+    # device token), so the same client is paired now.
+    assert r.cookies.get("od_session", "").startswith("ods_")
+    assert "Max-Age=7776000" in r.headers.get("set-cookie", "")
 
     # With the cookie, the phone gets the app and the API.
     r = client.get("/api/audit", headers=PHONE_HOST)

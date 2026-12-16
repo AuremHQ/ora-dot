@@ -75,7 +75,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import audit, pairing
+from . import audit, pairing, sessions
 from .config import Settings
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -329,6 +329,21 @@ def _log_denied(request: Request, reason: str) -> None:
                         status="denied")
 
 
+def is_https_request(request: Request, settings: Settings) -> bool:
+    """True when the browser reached us over HTTPS — directly, via the
+    tunnel's forwarded-proto header, or on the configured public
+    (https) host. Decides the Secure flag on the session cookie."""
+    if request.url.scheme == "https":
+        return True
+    forwarded = (request.headers.get("x-forwarded-proto") or "").lower()
+    if forwarded.split(",")[0].strip() == "https":
+        return True
+    public = _public_hostname(settings)
+    host, _ = _split_host(request.headers.get("host", ""))
+    return bool(public and host == public
+                and (settings.public_url or "").startswith("https://"))
+
+
 class DeviceAuthMiddleware(BaseHTTPMiddleware):
     """Host check, Origin check, per-install token on every route."""
 
@@ -356,10 +371,31 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             desktop_token_of(request), desktop_token)
         db = getattr(request.app.state, "db", None)
         device = None
+        session = None
+        legacy_cookie_device = None
         if not desktop_ok and db is not None:
-            token = device_token_of(request)
-            if token:
-                device = pairing.verify_device_token(db, token)
+            # Chunk 2: the 90-day browser session cookie is the normal
+            # way a paired phone proves itself now.
+            session_token = request.cookies.get(sessions.SESSION_COOKIE)
+            if session_token:
+                session = sessions.verify_session(db, session_token)
+            if session is not None:
+                device = {"id": session["device_id"],
+                          "name": session["device_name"]}
+                request.state.session = session
+            else:
+                token = device_token_of(request)
+                if token:
+                    device = pairing.verify_device_token(db, token)
+                # A phone paired before Chunk 2 holds only the legacy
+                # od_device cookie. Remember it so the response can
+                # migrate it to a session instead of logging it out.
+                if (device is not None
+                        and not request.headers.get(DEVICE_HEADER)
+                        and not (request.headers.get("authorization") or "")
+                        .lower().startswith("bearer ")
+                        and request.cookies.get(DEVICE_COOKIE)):
+                    legacy_cookie_device = device
 
         path = request.url.path
         is_hook = path.startswith(_HOOK_PATH_PREFIX)
@@ -401,7 +437,10 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             request.state.device = device
             request.state.auth_kind = "device"
             pairing.touch_device(db, device["id"])
-            return await call_next(request)
+            response = await call_next(request)
+            self._apply_session_cookie(request, response, settings, db,
+                                       session, legacy_cookie_device)
+            return response
 
         # 4. Token auth on every /api/ and docs route.
         if desktop_ok:
@@ -416,7 +455,10 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             request.state.device = device
             request.state.auth_kind = "device"
             pairing.touch_device(db, device["id"])
-            return await call_next(request)
+            response = await call_next(request)
+            self._apply_session_cookie(request, response, settings, db,
+                                       session, legacy_cookie_device)
+            return response
 
         _log_denied(request, "authentication required")
         return JSONResponse(
@@ -424,6 +466,39 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
                       "or send the desktop token"},
             status_code=401,
         )
+
+    @staticmethod
+    def _apply_session_cookie(request, response, settings, db,
+                              session, legacy_cookie_device):
+        """Chunk 2 cookie upkeep on a successful device response.
+
+        - Sliding expiry: a session inside its last 45 days was just
+          extended server-side; re-set the cookie so the browser's
+          90-day Max-Age matches.
+        - Legacy migration: a pre-Chunk-2 phone presenting only the
+          od_device cookie gets a real 90-day session minted and the
+          legacy cookie cleared — no re-pairing, and from here the
+          session expiry rules apply to it.
+        """
+        if response.status_code >= 400 or db is None:
+            return
+        secure = is_https_request(request, settings)
+        if session is not None and session.get("refresh"):
+            token = request.cookies.get(sessions.SESSION_COOKIE)
+            if token:
+                response.set_cookie(
+                    sessions.SESSION_COOKIE, token,
+                    **sessions.cookie_kwargs(secure=secure))
+            return
+        if legacy_cookie_device is not None:
+            created = sessions.create_session(
+                db, legacy_cookie_device["id"],
+                user_agent=request.headers.get("user-agent", ""))
+            if created.get("ok"):
+                response.set_cookie(
+                    sessions.SESSION_COOKIE, created["token"],
+                    **sessions.cookie_kwargs(secure=secure))
+                response.delete_cookie(DEVICE_COOKIE, path="/")
 
     @staticmethod
     def _set_desktop_cookie(request, response, desktop_token, had_cookie):

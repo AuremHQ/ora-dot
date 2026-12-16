@@ -74,6 +74,7 @@ from .. import (
     reminders,
     scheduler,
     screenshots,
+    sessions,
     service_catalog,
     shell_run,
     site_goal,
@@ -2168,10 +2169,40 @@ def create_code(request: Request):
     }
 
 
+def _claim_client_ip(request: Request) -> str:
+    """Caller IP for the claim rate limit. Behind the Cloudflare
+    Tunnel every request lands from loopback, so the real address is
+    in CF-Connecting-IP / X-Forwarded-For. A LAN caller could spoof
+    those headers to dodge the per-IP limit — the global backstop in
+    sessions.claim_rate_status still bounds total guessing."""
+    for header in ("cf-connecting-ip", "x-forwarded-for"):
+        value = (request.headers.get(header) or "").split(",")[0].strip()
+        if value:
+            return value
+    return request.client.host if request.client else "unknown"
+
+
 @pairing_router.post("/api/pairing/claim")
 def claim_code(body: PairingClaim, request: Request):
     db = _db(request)
+    ip = _claim_client_ip(request)
+    # Chunk 2 brute-force limit: checked before the code is looked at,
+    # so a locked-out guesser learns nothing and burns nothing.
+    rate = sessions.claim_rate_status(db, ip)
+    if not rate["allowed"]:
+        audit.log_event(db, actor="pairing", kind="auth",
+                        action="claim_rate_limited",
+                        target="/api/pairing/claim",
+                        detail="too many failed pairing attempts",
+                        status="denied")
+        return JSONResponse(
+            {"ok": False,
+             "error": "too many failed attempts — try again later",
+             "retry_after_seconds": rate["retry_after_seconds"]},
+            status_code=429,
+            headers={"Retry-After": str(rate["retry_after_seconds"])})
     result = pairing.claim_pairing_code(db, body.code, body.device_name)
+    sessions.record_claim_attempt(db, ip, success=bool(result.get("ok")))
     if not result.get("ok"):
         # 10.5: a failed claim leaves a trace — never the code tried.
         audit.log_event(db, actor="pairing", kind="auth",
@@ -2181,13 +2212,19 @@ def claim_code(body: PairingClaim, request: Request):
     device = result["device"]
     audit.log_event(db, actor="user", kind="pairing", action="claim",
                     target=device["name"], detail="", status="ok")
-    # The token is also set as a cookie, so the phone's browser sends
-    # it on every later request by itself.
+    # Chunk 2: the browser gets a 90-day server-side session cookie
+    # (sliding, 1-year absolute cap, revocable) instead of the raw
+    # device token. The device token in the JSON stays for
+    # non-browser clients.
+    created = sessions.create_session(
+        db, device["id"],
+        user_agent=request.headers.get("user-agent", ""))
     response = JSONResponse(result)
-    response.set_cookie(
-        access.DEVICE_COOKIE, result["token"],
-        httponly=True, samesite="lax", path="/",
-    )
+    if created.get("ok"):
+        response.set_cookie(
+            sessions.SESSION_COOKIE, created["token"],
+            **sessions.cookie_kwargs(
+                secure=access.is_https_request(request, _settings(request))))
     return response
 
 
@@ -2198,7 +2235,9 @@ def list_paired_devices(request: Request):
             {"error": "device list is only visible on this computer"},
             status_code=403,
         )
-    return {"devices": pairing.list_devices(_db(request))}
+    # Chunk 2: each device carries its sessions (last seen, expiry)
+    # so the desktop list can show and revoke the right one.
+    return {"devices": sessions.list_device_sessions(_db(request))}
 
 
 @pairing_router.post("/api/pairing/devices/{device_id}/revoke")
@@ -2215,6 +2254,41 @@ def revoke_paired_device(device_id: int, request: Request):
     audit.log_event(db, actor="user", kind="pairing", action="revoke",
                     target=result["device"]["name"], detail="", status="ok")
     return result
+
+
+@pairing_router.post("/api/pairing/sessions/{session_id}/revoke")
+def revoke_paired_session(session_id: int, request: Request):
+    if not access.is_desktop(request):
+        return JSONResponse(
+            {"ok": False, "error": "sessions can only be revoked on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    result = sessions.revoke_session(db, session_id)
+    if not result.get("ok"):
+        return result
+    audit.log_event(db, actor="user", kind="pairing",
+                    action="session_revoke", target=str(session_id),
+                    detail="", status="ok")
+    return result
+
+
+@pairing_router.post("/api/session/logout")
+def session_logout(request: Request):
+    """Log this browser out: revoke its session and clear the cookie.
+    The device itself stays paired (header-token clients unaffected);
+    re-pairing is only needed after the 1-year cap or a revoke."""
+    db = _db(request)
+    session = getattr(request.state, "session", None)
+    if session is not None:
+        sessions.revoke_session(db, session["session_id"])
+        audit.log_event(db, actor=access.request_actor(request),
+                        kind="pairing", action="logout", target="",
+                        detail="", status="ok")
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(sessions.SESSION_COOKIE, path="/")
+    response.delete_cookie(access.DEVICE_COOKIE, path="/")
+    return response
 
 
 @pairing_router.get("/pair", response_class=HTMLResponse)
