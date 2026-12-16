@@ -663,7 +663,10 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 .send {
   flex: none;
-  align-self: stretch;
+  /* Fixed height, bottom-pinned: the card may grow, Send may not
+   * (Teji screenshot, 2026-12-15). 42px = textarea one-line height. */
+  align-self: flex-end;
+  height: 42px;
   padding: 0 18px;
   border-radius: var(--radius-md);
   border: 1px solid var(--accent);
@@ -674,7 +677,8 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .send:disabled { opacity: 0.5; cursor: not-allowed; }
 .chat-clear {
   flex: none;
-  align-self: stretch;
+  align-self: flex-end;
+  height: 42px;
   font-size: 15px;
   color: var(--muted);
   background: transparent;
@@ -1179,6 +1183,9 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   .composer-voice { margin-top: 2px; }
   .projects-bar { padding-top: 4px; }
   .input-row textarea { min-height: 34px; padding-top: 7px; padding-bottom: 7px; }
+  .input-row .plus-wrap, .input-row .plus, .input-row .mic-slot,
+  .input-row .jarvis-slot, .input-row .jarvis-toggle,
+  .input-row .send, .input-row .chat-clear { height: 34px; }
   :root { --topbar-h: 40px; }
 }
 
@@ -1815,9 +1822,9 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 /* Jarvis P2P realtime talk toggle — inside the input card next to
  * Send (Teji, 2026-12-14). Existing colour vars only. */
-.jarvis-slot { display: inline-flex; align-self: stretch; }
+.jarvis-slot { display: inline-flex; align-self: flex-end; height: 42px; }
 /* Dictation mic inside the input card next to + (Teji, 2026-12-14). */
-.mic-slot { display: inline-flex; align-self: stretch; }
+.mic-slot { display: inline-flex; align-self: flex-end; height: 42px; align-items: center; }
 .mic-controls {
   display: inline-flex;
   align-items: center;
@@ -1827,7 +1834,8 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  align-self: stretch;
+  align-self: flex-end;
+  height: 42px;
   padding: 0 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--line);
@@ -1872,11 +1880,12 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 /* Plus menu (Teji, 2026-12-14): the wide + toggle holds attach,
  * Prompts, Past chats, Temporary, Export, Copy last answer and
  * Clear — the old bottom tools box is gone. Existing colours only. */
-.plus-wrap { position: relative; display: inline-flex; align-self: stretch; flex: none; }
+.plus-wrap { position: relative; display: inline-flex; align-self: flex-end; height: 42px; flex: none; }
 .plus {
   width: 48px;
   min-width: 48px;
-  align-self: stretch;
+  align-self: flex-end;
+  height: 42px;
   font-size: 24px;
   line-height: 1;
   color: var(--ink);
