@@ -128,6 +128,7 @@ class ForgeLoop:
                 "gap_id": gap_id,
                 "description": mask_secrets(str(description))[:500],
                 "status": "queued", "model_calls": 0,
+                "stage": "queued", "progress_percent": 5,
                 "failure_kind": "", "message": "queue me hai",
                 "skill_name": "", "task_continues_without_skill": False,
                 "deadline_at": (now + deadline_seconds
@@ -138,6 +139,7 @@ class ForgeLoop:
                 verdict = authorize(source, description, external_text)
                 if not verdict.get("allowed"):
                     job["status"] = "failed"
+                    job["stage"] = "failed"
                     job["failure_kind"] = "injection_blocked"
                     job["message"] = verdict.get("failure", {}).get(
                         "detail", "forge trigger user ka task nahi")
@@ -156,6 +158,11 @@ class ForgeLoop:
 
     def _public_locked(self, job: dict) -> dict:
         out = dict(job)
+        # Popup (Teji 2026-12-16): purane job me bhi stage/percent
+        # hamesha mile, taaki progress kabhi khaali na dikhe.
+        out.setdefault("stage", out.get("status", "queued"))
+        out.setdefault("progress_percent",
+                       100 if out.get("status") in _DONE else 5)
         if out["status"] in _ACTIVE and out.get("deadline_at") \
                 and self._clock() >= out["deadline_at"]:
             out["task_continues_without_skill"] = True
@@ -247,6 +254,12 @@ class ForgeLoop:
                 message: str = "", skill_name: str = "") -> None:
         with self._lock:
             job.update(status=status, failure_kind=kind,
+                       stage=status,
+                       progress_percent=(100 if status in
+                                         ("registered",
+                                          "awaiting_opt_in")
+                                         else job.get(
+                                             "progress_percent", 5)),
                        message=mask_secrets(message)[:500],
                        skill_name=skill_name,
                        updated_at=self._clock())
@@ -270,7 +283,7 @@ class ForgeLoop:
         """P11: user turn khatm hone tak ruko. False = budget time
         khatm, forge aage nahi badh sakta."""
         while self._user_turn.is_set() and not self._stopped:
-            self._update(job, status="paused_yield",
+            self._update(job, status="paused_yield", stage="paused",
                          message="user turn pehle — forge paused (P11)")
             if self._clock() >= deadline:
                 return False
@@ -286,7 +299,9 @@ class ForgeLoop:
                          "3 lagatar forge fail — 24h cooldown chal "
                          "raha hai, model call nahi hoga")
             return
-        self._update(job, status="running", message="forge chal raha hai")
+        self._update(job, status="running", stage="starting",
+                     progress_percent=15,
+                     message="forge chal raha hai")
         started = self._clock()
         deadline = started + self.budget.max_seconds
         history = []
@@ -301,8 +316,13 @@ class ForgeLoop:
                     last_kind, last_detail = "timeout", \
                         "user turn yield me budget time khatm (P11)"
                     break
-                self._update(job, status="running",
-                             model_calls=job["model_calls"] + 1)
+                self._update(
+                    job, status="running", stage="writing",
+                    # Likhna 15-50% band me; gates 55% se aage.
+                    progress_percent=min(
+                        50, 15 + job["model_calls"] * 5),
+                    message="skill likh raha hai",
+                    model_calls=job["model_calls"] + 1)
                 try:
                     files = self.generator({
                         "gap_id": job["gap_id"],
@@ -363,10 +383,18 @@ class ForgeLoop:
                 f"{manifest['name']} {existing['version']} pehle se " \
                 f"hai; naya version zyada hona chahiye (pinning)"
         code = str(files.get("skill.py", ""))
-        for result in (gates.static_scan(code, manifest),
-                       gates.lint_gate(code),
-                       gates.run_schema_tests(files),
-                       gates.behavior_probe(code, manifest)):
+        for stage, percent, label, run_gate in (
+                ("scan", 60, "safety scan",
+                 lambda: gates.static_scan(code, manifest)),
+                ("lint", 70, "lint check",
+                 lambda: gates.lint_gate(code)),
+                ("test", 80, "test chal rahe hain",
+                 lambda: gates.run_schema_tests(files)),
+                ("probe", 90, "asal chala kar probe",
+                 lambda: gates.behavior_probe(code, manifest))):
+            self._update(job, stage=stage, progress_percent=percent,
+                         message=label)
+            result = run_gate()
             if not result.ok:
                 return result.kind, result.detail
         with self._lock:
@@ -383,6 +411,8 @@ class ForgeLoop:
         """Register F3 register_gate se (maujood ho to), warna F2
         gates ke baad seedha registry. Version update snapshot-
         wala rasta F3 lifecycle se, warna registry.update_manifest."""
+        self._update(job, stage="registering", progress_percent=95,
+                     message="register ho raha hai")
         _, register_gate = _f3_doors()
         try:
             if register_gate is not None and \

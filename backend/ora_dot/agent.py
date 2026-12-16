@@ -152,6 +152,22 @@ LOCATION_RULE = (
     "place. Never guess a city."
 )
 
+# Self-Ability sach (Teji 2026-12-16): model ne kaha tha 'I don't
+# have a self-healing feature' — galat. Forge asal me hai; model ko
+# ye sach har turn mile taaki wo apni hi ability se mana na kare.
+SELF_ABILITY_RULE = (
+    "You DO have a self-ability (self-healing / forge) system: when "
+    "an ability is missing, Dot recognises the gap, forges a new "
+    "skill in its own codebase, tests it, safety-checks it, and "
+    "keeps it. Never say you have no self-healing feature, never "
+    "say you are not developing a capability, and never refuse a "
+    "task only because the ability is missing today — name the "
+    "gap; the forge starts automatically and its job status is "
+    "reported to the user. If the user asks whether you got eyes / "
+    "vision or self-healing, answer truthfully from this rule and "
+    "the skill list, not from a generic refusal."
+)
+
 # Plain-language words for each tool, so the model is told what its
 # tools CAN do instead of guessing from JSON schemas. Only tools in
 # KNOWN_TOOLS get a line — a tool that does not exist is never claimed.
@@ -1376,6 +1392,8 @@ async def _run_chat_async_core(
         + "\n\n"
         + LOCATION_RULE
         + "\n\n"
+        + SELF_ABILITY_RULE
+        + "\n\n"
         + machine_context_text(
             settings,
             [_tool_name(s) for s in skill_tools]
@@ -2342,6 +2360,14 @@ async def _run_chat_async_core(
     # gap-check ID, and leaves carrying that ID; a missing ability
     # is named as a recognised gap, never a bare mana. Normal
     # replies pass untouched.
+    # Forge auto-start (Teji 2026-12-16): ABILITY_MISSING gap par
+    # forge job yahin submit hota hai — pehle sirf sentence badalta
+    # tha, isliye 'banao' par kuch develop nahi hua.
+    def _forge_starter(_result, _message):
+        from . import forge_bridge
+        return forge_bridge.start_forge_for_gap(
+            _result, _message, settings=settings, adapter=adapter)
+
     # Reply-quality self-healing (Teji 2026-12-16): gap gate sirf
     # ability-missing pakadta tha, isliye model ka repetition loop
     # (ek hi line 40+ baar) bina pakde nikal gaya. Ab final reply
@@ -2357,7 +2383,8 @@ async def _run_chat_async_core(
             status="ok", duration_ms=timer.ms())
     reply, _gap_result = gap_detection.apply_gap_gate(
         reply, message=message, registry=registry, actions=actions,
-        matched_skill=skill.name, db=db, persist=persist, actor=actor)
+        matched_skill=skill.name, db=db, persist=persist, actor=actor,
+        forge_starter=_forge_starter if persist else None)
     if persist:
         save_message(db, cid, "assistant", reply)
         turn_memory.record(db, settings, cid, actor, actions)

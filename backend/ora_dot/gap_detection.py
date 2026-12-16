@@ -173,7 +173,20 @@ _REFUSAL_PHRASES = (
     "nahi kar sakta", "nahi kar sakti", "kar nahi sakta",
     "mere paas ye ability nahi", "ye ability nahi hai",
     "cannot see", "can t see", "nahi dekh sakta",
+    # Teji 2026-12-16: model ne self-healing/vision par in shabdon
+    # me mana kiya aur gate se nikal gaya.
+    "don t have the ability", "do not have the ability",
+    "not currently developing", "still under development",
+    "under development", "only do what you ask",
+    "using the tools listed",
 )
+
+# "I don't have a <feature/ability/...>" — narrow on purpose so
+# "I don't have a problem" never trips the gate.
+_MANA_HAVE_RE = re.compile(
+    r"\b(?:don t|do not|doesn t|does not) have (?:a |an |the )?"
+    r"(?:\w+ )?(?:feature|ability|capability|capabilities|vision|"
+    r"eyes|access|tool|skill)\b")
 
 
 def is_mana_reply(reply: str) -> bool:
@@ -182,7 +195,8 @@ def is_mana_reply(reply: str) -> bool:
     norm = _norm(reply)
     if not norm:
         return False
-    return any(p in norm for p in _REFUSAL_PHRASES)
+    return (any(p in norm for p in _REFUSAL_PHRASES)
+            or bool(_MANA_HAVE_RE.search(norm)))
 
 
 def _registry_names(registry) -> list[str]:
@@ -195,8 +209,13 @@ def _registry_names(registry) -> list[str]:
 
 def _has_vision_skill(registry) -> bool:
     names = " ".join(_registry_names(registry)).lower()
+    # Asli skill naam bhi: describe-image / read-image-text
+    # (vision/skills) — pehle ye match nahi hote the, isliye OCR
+    # hote hue bhi gate 'vision missing' bolta tha (2026-12-16).
     return any(w in names for w in ("vision", "image-understand",
-                                     "image_understand", "ocr"))
+                                     "image_understand", "ocr",
+                                     "describe-image", "read-image",
+                                     "image-text"))
 
 
 def _failed_actions(actions) -> list[dict]:
@@ -351,7 +370,7 @@ _GATE_SENTENCES = {
 def apply_gap_gate(reply: str, *, message: str, registry=None,
                    actions=None, matched_skill: str = "", db=None,
                    persist: bool = True, actor: str = "ora-dot",
-                   classifier=None, log_fn=None):
+                   classifier=None, log_fn=None, forge_starter=None):
     """The F0 gate at the final-reply boundary.
 
     Returns ``(reply, result_or_None)``. A normal reply passes
@@ -387,6 +406,27 @@ def apply_gap_gate(reply: str, *, message: str, registry=None,
 
     sentence = _GATE_SENTENCES[result.category].format(
         reason=result.reason, id=result.id)
+    # Teji 2026-12-16 root-cause fix: sirf sentence badalna kaafi
+    # nahi tha — forge asal me shuru hi nahi hota tha, isliye
+    # 'banao' par model mana karta raha. ABILITY_MISSING par forge
+    # job yahin submit hota hai; starter fail ho to chat nahi
+    # rukta, sentence sach bolta hai ki shuru nahi ho paya.
+    if result.category == ABILITY_MISSING and forge_starter is not None:
+        job = None
+        try:
+            job = forge_starter(result, message)
+        except Exception:  # noqa: BLE001 — forge fail != chat fail
+            job = None
+        if job and job.get("id"):
+            sentence += (
+                f" Forge shuru kar diya hai (job {job['id']}, "
+                f"status {job.get('status', 'queued')}) — skill ban "
+                "kar test hogi, phir ye kaam usi se hoga. Update "
+                "maangne par isi job ka status milega.")
+        else:
+            sentence += (
+                " Forge abhi shuru nahi ho paya (opt-out ya loop "
+                "band hai) — jhootha vaada nahi kar raha.")
     if result.category in (ABILITY_MISSING, ABILITY_BROKEN,
                            ABILITY_FAILED_THIS_TIME):
         # The mana wording itself goes: gap pehchana + bola, mana nahi.

@@ -83,6 +83,7 @@ import StructuredAnswer, {
 } from "./components/StructuredAnswer";
 import StudioPane from "./components/StudioPane";
 import ToastCenter from "./components/ToastCenter";
+import ForgeProgressPopup from "./components/ForgeProgressPopup";
 import VaultPane from "./components/VaultPane";
 import VoicePane from "./components/VoicePane";
 import { SECTIONS, type SectionId } from "./sections";
@@ -4138,6 +4139,9 @@ export default function App() {
       {/* Dot v2 lane H — in-app toasts (item 7.8): the delivery that
           always works, on every OS. Mounted once, at the app root. */}
       <ToastCenter />
+      {/* Forge progress (Teji 2026-12-16): gap fill hote waqt
+          top-middle compact popup, finish par vanish. */}
+      <ForgeProgressPopup />
       <CommandPalette
         open={paletteOpen}
         commands={paletteCommands}
