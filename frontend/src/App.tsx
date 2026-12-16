@@ -223,6 +223,11 @@ export default function App() {
   // Part E G23: the SSE cancel, so Stop drops the browser's stream
   // at once instead of waiting for the stop round-trip.
   const streamCancelRef = useRef<(() => void) | null>(null);
+  // Reply-once (Teji, 2026-12-16 phone screenshot): the run whose
+  // terminal state already printed its reply. A poll slower than
+  // the 700 ms interval overlaps the next one, and two in-flight
+  // polls can both see "done" — only the first may append.
+  const handledRunRef = useRef<string | null>(null);
   // Part E spec 8: the prompt of the running turn, so a failure
   // card can Retry it without retyping; and the failure count per
   // prompt, so the second failure changes the offer.
@@ -934,14 +939,22 @@ export default function App() {
   }, [chat.length, section]);
 
   // Poll a running chat run for its real stage; append the reply only
-  // when the run reaches a terminal state.
+  // when the run reaches a terminal state. Keyed on the run id, not
+  // the run object: setRunning(s) replaces the object every poll,
+  // and keying on it rebuilt the interval (and the SSE stream below)
+  // every 700 ms while in-flight polls kept running.
+  const runningId = running?.run_id ?? null;
   useEffect(() => {
-    if (!running) return;
+    if (!runningId) return;
     const t = setInterval(async () => {
       try {
-        const s = await api.chatRun(running.run_id);
+        const s = await api.chatRun(runningId);
+        if (handledRunRef.current === runningId) return;
         setRunning(s);
         if (s.status === "done" || s.status === "error" || s.status === "cancelled") {
+          // Exactly once: an overlapping poll that also sees the
+          // terminal state returns above instead of appending again.
+          handledRunRef.current = runningId;
           clearInterval(t);
           setLiveText("");
           setLiveTrace([]);
@@ -1091,13 +1104,14 @@ export default function App() {
           loadAudit();
         }
       } catch (e) {
+        if (handledRunRef.current === runningId) return;
         clearInterval(t);
         setError(String(e));
         setRunning(null);
       }
     }, 700);
     return () => clearInterval(t);
-  }, [running, loadAudit]);
+  }, [runningId, loadAudit]);
 
   // Lane A (1.1): live token stream for the running turn. The SSE
   // endpoint sends each new slice as it arrives; the poll loop above
@@ -1106,10 +1120,10 @@ export default function App() {
   // falling back to the polled partial_reply. Part E spec 18: the
   // tool-call trace rides the same stream.
   useEffect(() => {
-    if (!running) return;
+    if (!runningId) return;
     setLiveText("");
     setLiveTrace([]);
-    const cancel = api.chatStream(running.run_id, (e) => {
+    const cancel = api.chatStream(runningId, (e) => {
       if (e.type === "token" && typeof e.text === "string") {
         setLiveText((prev) => (e.reset ? e.text! : prev + e.text!));
       } else if (e.type === "tool" && Array.isArray(e.trace)) {
@@ -1125,7 +1139,7 @@ export default function App() {
       streamCancelRef.current = null;
       cancel();
     };
-  }, [running]);
+  }, [runningId]);
 
   // Undo countdown: starts at Approve (60 seconds), ticks down once
   // a second. At zero the card shows the action as final.
