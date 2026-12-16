@@ -17,7 +17,8 @@ export type ItemKind =
   | { kind: "pane"; section: SectionId }
   | { kind: "settings-pages" }
   | { kind: "goals" }
-  | { kind: "bots" };
+  | { kind: "bots" }
+  | { kind: "forged-skills" };
 
 export interface SettingsItem {
   /** Anchor id: settings.<group>.<item>. */
@@ -74,6 +75,7 @@ export const GROUPS: SettingsGroup[] = [
       it("library", "documents", "Documents", "files upload search pdf", { kind: "pane", section: "documents" }),
       it("library", "notes", "Notes", "note write", { kind: "pane", section: "notes" }),
       it("library", "plugins", "Plugins", "skills extensions install", { kind: "pane", section: "skills" }),
+      it("library", "forged-skills", "Forged skills", "forged self-made skills disable delete registry", { kind: "forged-skills" }),
       it("library", "media", "Media", "studio image audio video", { kind: "pane", section: "studio" }),
     ],
   },
