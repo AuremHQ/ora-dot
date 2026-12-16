@@ -1,12 +1,12 @@
 # ORA Dot — full documentation for LLMs
 
-> This file is the full companion to `llms.txt`. Everything below is drawn from the repo's own README.md and SPEC.md (main, 24 Nov 2026). Where the README states an honest limit, it is repeated here — do not present those items as finished.
+> This file is the full companion to `llms.txt`. Everything below is drawn from the repo's own README.md and SPEC.md (main, 16 Dec 2026). Where the README states an honest limit, it is repeated here — do not present those items as finished.
 
 ## 1. What ORA Dot is
 
 ORA Dot is a local-first AI workspace by Aurem™ (trademark application pending, CIPO application 2492318) that lives on the user's own computer. You talk to it in plain words and it does the work — chat, documents, coding, research, files, notes, tasks, memory, and actions — on open-source models (Ollama first). It is a standalone product, not a feature of another app: its own repo, database, installer, and release cycle. Related product: Ora by Aurem (https://auremcto.com/).
 
-Dot is not a cloud service and not a website. It has no public website, so there is no sitemap.xml, robots.txt, or canonical URL for Dot itself. The frontend is served by the backend on loopback only (http://127.0.0.1:8898).
+Dot is not a cloud service and not a website. It has a permanent paired-phone link (https://dot.auremcto.com) but no public marketing website, so there is no sitemap.xml, robots.txt, or canonical URL for Dot itself. The frontend is served by the backend on loopback only (http://127.0.0.1:8898).
 
 ## 2. Stack
 
@@ -15,7 +15,7 @@ Dot is not a cloud service and not a website. It has no public website, so there
 | Backend | Python 3.12 / 3.13, FastAPI + Uvicorn |
 | Frontend | React + TypeScript + Vite 8.3.8 |
 | Database | SQLite, WAL mode, migrations |
-| Model runtime | Ollama first (default model `qwen3:8b`) |
+| Model runtime | Ollama first (founder-PC default Qwen4-35B-A3B; `qwen3:8b` fast option) |
 | Alternative runtime | OpenAI-compatible local endpoint (e.g. llama.cpp server) |
 | Live updates | SSE + snapshot recovery |
 | Packaging | Windows installer first (NSIS 3, `installer/ORADotSetup.exe`), Linux next |
@@ -112,7 +112,7 @@ Honest limit: the gate tells the desktop from the phone by the Host header (the 
 
 ## 12. Windows installer (Phase 6)
 
-A real Windows installer: `installer/ORADotSetup.exe` (NSIS 3, built on the VM with `makensis` — see `installer/BUILD.md`). Double-click it on a Windows PC. It installs per-user, no admin, into `%LOCALAPPDATA%\ORA dot`. It checks for Python 3.12+ and Ollama and installs whichever is missing, creates a Python venv, installs the dependencies, installs Chromium for the browser worker, and puts shortcuts on the Desktop and Start Menu. First launch starts Ollama, pulls the default model `qwen3:8b` (~5 GB, once only), starts the server on `http://127.0.0.1:8898`, and opens the browser. Uninstall from Settings → Apps — it asks before deleting your data.
+A real Windows installer: `installer/ORADotSetup.exe` (NSIS 3, built on the VM with `makensis` — see `installer/BUILD.md`). Double-click it on a Windows PC. It installs per-user, no admin, into `%LOCALAPPDATA%\ORA dot`. It checks for Python 3.12+ and Ollama and installs whichever is missing, creates a Python venv, installs the dependencies, installs Chromium for the browser worker, and puts shortcuts on the Desktop and Start Menu. First launch starts Ollama, pulls the founder-PC default Qwen4-35B-A3B; `qwen3:8b` fast option (~5 GB, once only), starts the server on `http://127.0.0.1:8898`, and opens the browser. Uninstall from Settings → Apps — it asks before deleting your data.
 
 Honest limit: the `.exe` was verified on the VM past compiling (PE32 / Nullsoft Installer; 7z lists and extracts all 38 payload files, manifest hashes 38/38 clean) — but it has not been run on a Windows PC yet. That install run is still owed.
 
@@ -147,3 +147,9 @@ Suite on main: 134 passed / 8 skipped / 0 failed (24 Nov 2026); the v2 branch ad
 - `SPEC.md` — product specification, phases 0–6 (note: SPEC.md §2 records the Nov 15 full-access decision, which the Nov 24 permission-model v2 decision in the README supersedes — the README is current)
 - `docs/dot-browser-agent-design.md` — browser agent design
 - `docs/schema.jsonld` — machine-readable brand and product facts (schema.org JSON-LD)
+
+## Self-Ability F0-F5 (merged 16 Dec 2026)
+
+Gap detection (F0) bans bare refusals; sandbox dev loop (F0.5) proves skills before registration; template + registry (F1) enforces dependency whitelist, injection scan, duplicate refusal; broker + isolation (F1.5) keeps tokens out of skill processes; forge loop (F2) runs under gap-lock, 25 calls / 15 minutes / 500 MB budget, 3 failures = 24-hour cooldown, user turn always wins; safety (F3) blocks injection-triggered forges and broken registrations; vision OCR uses Windows built-in engine (0 GB), VLM behind a download card; code-diff approval (F4) makes unapproved bigger changes impossible; learning + quotas (F5) cap disk at 200 MB per skill, 5 GB global. Regression 117/117 pass, PRs #198-#206. F6 Darja-3 not built, separate GO. Real-model forge and screen eye-checks pending after PC deploy; CI not claimed green.
+
+Phone: https://dot.auremcto.com permanent link, PC pairing code (QR/8-char, 10-minute expiry, one use), 90-day session, installable PWA named Ora with glass-dotted logo. Phone data/app access not built; per-user codes/links/gated data designed, not built.

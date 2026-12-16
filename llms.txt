@@ -1,6 +1,6 @@
 # ORA Dot
 
-> ORA Dot is a local-first AI workspace by Aurem™ that lives on the user's own computer. You talk to it in plain words and it does the work — chat, documents, coding, research, files, notes, tasks, memory, and actions — on open-source models (Ollama first, default model qwen3:8b). It runs on the user's own PC (FastAPI backend on loopback port 8898, React + TypeScript frontend, SQLite database). Answers to research questions cite their sources. Full PC control works only with user approval gates — Dot never acts on its own. No data leaves the machine except when the user asks for web research or a cloud model with their own key.
+> ORA Dot is a local-first AI workspace by Aurem™ that lives on the user's own computer. You talk to it in plain words and it does the work — chat, documents, coding, research, files, notes, tasks, memory, and actions — on open-source models (Ollama first, founder-PC default Qwen4-35B-A3B, qwen3:8b as the fast option). It runs on the user's own PC (FastAPI backend on loopback port 8898, React + TypeScript frontend, SQLite database). Answers to research questions cite their sources. Full PC control works only with user approval gates — Dot never acts on its own. No data leaves the machine except when the user asks for web research or a cloud model with their own key.
 
 ## About ORA Dot
 
@@ -13,8 +13,8 @@
 
 - **Maker:** Aurem™ (trademark application pending, CIPO application 2492318). Related product: Ora by Aurem (https://auremcto.com).
 - **What it is:** a local-first desktop AI assistant / AI workspace. Standalone product, not a feature of another app: its own repo, database, installer, and release cycle.
-- **What it is not:** not a cloud service, not a website, not a chatbot that answers from memory alone. Dot has no public website, so there is no sitemap.xml, robots.txt, or canonical URL for Dot itself.
-- **Stack:** Python FastAPI backend + Uvicorn, React + TypeScript + Vite frontend, SQLite (WAL mode), Ollama (default model qwen3:8b). Windows installer first (NSIS, `installer/ORADotSetup.exe`); Linux next.
+- **What it is not:** not a cloud service, not a website, not a chatbot that answers from memory alone. Dot has a permanent paired-phone link (https://dot.auremcto.com, installable app named Ora) but no public marketing website, so there is no sitemap.xml, robots.txt, or canonical URL for Dot itself.
+- **Stack:** Python FastAPI backend + Uvicorn, React + TypeScript + Vite frontend, SQLite (WAL mode), Ollama (founder-PC default Qwen4-35B-A3B, qwen3:8b as the fast option). Windows installer first (NSIS, `installer/ORADotSetup.exe`); Linux next.
 - **Permission model v2 (24 Nov 2026):** full PC control WITH user approval gates. No autonomous action. The user asks for data and Dot fetches it; the user asks for a change and Dot does it after approval; delete needs two confirmations; a scheduled task is a standing approval. Per-install token, host validation, Origin allowlist. Every action is written to an audit log.
 - **Citations:** research answers cite their sources (page URLs). P1 + P2 citations work is merged on main.
 - **Skills:** 15-skill starter pack (general-assistant, code-explain, code-write, code-fix, code-review, test-author, document-summarize, document-draft, document-compare, research-public-web, workspace-plan, notes-organize, files-organize, spreadsheet-analyze, schedule-task). One skill per request; the model answers as one JSON object with the skill's fields.
@@ -26,3 +26,10 @@
 ## Optional
 
 - [Full documentation (llms-full.txt)](llms-full.txt)
+
+## Self-Ability (merged 16 Dec 2026, F0-F5)
+
+- "Ability nahi hai" is never the final answer: Dot detects the capability gap (F0), builds the missing skill in a sandbox dev loop (F0.5), registers it through a template + registry with dependency whitelist and injection scan (F1), runs it with broker-injected credentials so the skill process never holds a token (F1.5), forges under a hard budget of 25 calls / 15 minutes / 500 MB with gap-lock and cooldown (F2), refuses injected or broken skills (F3), shows an exact code-diff approval card for bigger changes (F4), and learns from user feedback under disk quotas (F5).
+- Vision: OCR uses the Windows built-in engine (0 GB download); a VLM is offered via a download card and is not downloaded without owner GO.
+- Regression 117/117 pass at merge (PRs #198-#206). F6 Darja-3 autonomy is not built and needs a separate GO. CI is not claimed green.
+- Phone: permanent link https://dot.auremcto.com, pairing code from the PC (10-minute expiry, one use), 90-day session, installable PWA named Ora. Phone app/data access is not built yet.
