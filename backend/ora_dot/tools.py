@@ -86,6 +86,7 @@ from urllib.parse import quote_plus, urlparse
 
 from . import (
     audit,
+    auth_pause,
     browser,
     chat_history,
     documents,
@@ -1922,10 +1923,25 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     args, refusal = _resolve_ref_args(settings, name, args)
     if refusal is not None:
         return refusal
+    # CV-2: a service whose token was rejected earlier in this run stays
+    # paused (no call, no approval card) until a new token is saved.
+    svc = auth_pause.service_for_tool(name)
+    if svc is not None and auth_pause.is_paused(svc[0], _run_key(gate)):
+        return {"ok": False, "paused": True, "auth_failed": True,
+                "error": f"{svc[0]} token expire/invalid hai — {svc[0]} "
+                         "work is paused for this task until a new token "
+                         "is saved in the card. Other work can go on."}
     with browser.bot_scope(getattr(gate, "bot_id", None)):
         result = _run_tool_dispatch(
             db, settings, name, args, actor=actor, gate=gate,
             skill=skill, audit_events=audit_events)
+    if (svc is not None and isinstance(result, dict)
+            and result.get("auth_failed") is True):
+        auth_pause.pause(svc[0], _run_key(gate))
+        audit.log_event(
+            db, actor=actor, kind="credential", action="auth-failed",
+            target=svc[0], detail=f"auth failed for {svc[0]}, "
+                                  "re-auth requested", status="error")
     # CAPTURE: nothing a tool returns reaches the model, the chat
     # history or the screen with a secret in it (the audit log was the
     # only place masked before).

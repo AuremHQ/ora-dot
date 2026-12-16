@@ -30,6 +30,7 @@ from datetime import datetime
 
 from . import (
     audit,
+    auth_pause,
     bots,
     citations,
     claim_guard,
@@ -342,7 +343,21 @@ def credential_requests_from_actions(actions) -> list[dict]:
     found: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for a in actions or []:
-        if not isinstance(a, dict) or a.get("tool") != "request_credential":
+        if not isinstance(a, dict):
+            continue
+        # CV-2: a service rejected the saved token — reopen the card.
+        # The service comes from the TOOL NAME (github_*), never from
+        # the result text, so a page cannot name another service.
+        svc = auth_pause.service_for_tool(str(a.get("tool") or ""))
+        r0 = a.get("result")
+        if (svc is not None and isinstance(r0, dict)
+                and r0.get("auth_failed") is True):
+            if svc not in seen:
+                seen.add(svc)
+                found.append({"service": svc[0], "kind": svc[1],
+                              "reason": "token expire/invalid hai"})
+            continue
+        if a.get("tool") != "request_credential":
             continue
         res = a.get("result")
         if not isinstance(res, dict) or res.get("ok") is not True:
