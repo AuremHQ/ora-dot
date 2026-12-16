@@ -2342,6 +2342,19 @@ async def _run_chat_async_core(
     # gap-check ID, and leaves carrying that ID; a missing ability
     # is named as a recognised gap, never a bare mana. Normal
     # replies pass untouched.
+    # Reply-quality self-healing (Teji 2026-12-16): gap gate sirf
+    # ability-missing pakadta tha, isliye model ka repetition loop
+    # (ek hi line 40+ baar) bina pakde nikal gaya. Ab final reply
+    # par loop check pehle chalta hai; loop mila to kaat kar ek
+    # baar rakhta hai aur audit me event likhta hai.
+    from . import reply_quality
+    reply, _loop_info = reply_quality.apply_reply_quality(reply)
+    if _loop_info is not None and persist:
+        audit.log_event(
+            db, actor=actor, kind="reply_quality",
+            action="repetition_loop_cut", target=cid,
+            detail=f"sentence repeated {_loop_info['count']}x, cut to 1",
+            status="ok", duration_ms=timer.ms())
     reply, _gap_result = gap_detection.apply_gap_gate(
         reply, message=message, registry=registry, actions=actions,
         matched_skill=skill.name, db=db, persist=persist, actor=actor)
