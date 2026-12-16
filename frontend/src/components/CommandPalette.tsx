@@ -23,6 +23,10 @@ interface Props {
   /** Optional line under the list — App passes the live global
    * summon hotkey here so users discover Alt+Space. */
   footerNote?: string;
+  /** Opened by typing "/" in the composer: Backspace on an empty
+   * search then closes the palette, like deleting the "/" would. A
+   * Ctrl+K palette ignores Backspace. Esc always closes. */
+  closeOnEmptyBackspace?: boolean;
 }
 
 export default function CommandPalette({
@@ -30,6 +34,7 @@ export default function CommandPalette({
   commands,
   onClose,
   footerNote,
+  closeOnEmptyBackspace = false,
 }: Props) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
@@ -100,6 +105,13 @@ export default function CommandPalette({
             } else if (e.key === "Enter") {
               e.preventDefault();
               runSelected();
+            } else if (
+              e.key === "Backspace" &&
+              closeOnEmptyBackspace &&
+              query === ""
+            ) {
+              e.preventDefault();
+              onClose();
             } else if (e.key === "Escape") {
               e.preventDefault();
               onClose();
