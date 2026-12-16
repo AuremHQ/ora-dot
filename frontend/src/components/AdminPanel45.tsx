@@ -11,7 +11,7 @@ type AdminUser = {
 };
 
 function csrf(): string {
-  const m = document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);
+  const m = document.cookie.match(/(?:^|; )od_csrf=([^;]*)/);
   return m ? decodeURIComponent(m[1]) : "";
 }
 
@@ -67,6 +67,12 @@ export default function AdminPanel45() {
   return (
     <section>
       <h2>Admin — users</h2>
+      {/* Device pairing != invite: paired device = owner-level full
+          access. Users hamesha member invite se aayein, pairing se
+          kabhi nahi — ye galti silent hoti hai. */}
+      <p role="note">⚠️ Device pairing = owner access. Naye user ko
+        hamesha yahan se member invite bhejo — kisi ka phone paired
+        device mat banao.</p>
       {error && <p role="alert">{error}</p>}
       {notice && <p>{notice}</p>}
       <form onSubmit={(e) => { e.preventDefault();

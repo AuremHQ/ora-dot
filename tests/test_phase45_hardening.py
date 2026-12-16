@@ -131,7 +131,7 @@ def test_api_csrf_and_admin_gate():
     assert r.status_code == 403
     # with matching double-submit: works, session dies
     token = store.create_session(member.user_id)
-    client.cookies.set("csrf_token", "tok123")
+    client.cookies.set("od_csrf", "tok123")  # wiring: Phase 0 CSRF cookie
     r = client.post(f"/api/admin45/users/{member.user_id}/suspend",
                     json={}, headers={"X-CSRF-Token": "tok123"})
     assert r.status_code == 200 and r.json()["sessions_revoked"] == 1
