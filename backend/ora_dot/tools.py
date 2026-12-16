@@ -89,6 +89,7 @@ from . import (
     auth_pause,
     browser,
     chat_history,
+    credential_check,
     credential_skip,
     documents,
     gates,
@@ -1632,6 +1633,8 @@ def _github_read_client(db: Database, settings: Settings):
     from . import vault as _vault
 
     token = _vault.get_github_token(db, settings.data_dir)
+    if token:
+        credential_check.touch_used(db, _vault.GITHUB_TOKEN_SITE)
     return github.GitHubClient(settings, token=token or "")
 
 
@@ -1664,6 +1667,8 @@ def _github_set_repo_visibility(db: Database, settings: Settings,
     from . import vault as _vault
 
     token = _vault.get_github_token(db, settings.data_dir)
+    if token is not None:
+        credential_check.touch_used(db, _vault.GITHUB_TOKEN_SITE)
     if token is None:
         return {"ok": False,
                 "error": "GitHub not connected — no token in the vault, "

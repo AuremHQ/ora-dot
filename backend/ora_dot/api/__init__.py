@@ -4257,6 +4257,7 @@ class VaultCardCredential(BaseModel):
     platform: str
     account_id: str
     credential: str
+    kind: str = ""
 
 
 @vault_router.post("/api/vault/card-credential")
@@ -4286,6 +4287,8 @@ def save_vault_card_credential(body: VaultCardCredential,
         account["site"], body.credential, _settings(request))
     credential_check.record(db, account["site"], account["account_id"],
                             test)
+    credential_check.record_meta(db, account["site"],
+                                 account["account_id"], body.kind)
     result["test"] = test
 
     # CV-2: a fresh token un-pauses that service.
@@ -4303,6 +4306,39 @@ def save_vault_card_credential(body: VaultCardCredential,
                     detail=f"test={test['status']}",
                     status="ok" if test["status"] == "works" else "warn")
     return result
+
+
+@vault_router.get("/api/vault/credentials")
+def list_vault_credentials(request: Request):
+    """CV-3: the manage list — service, name, kind, status, last used.
+    No secret in any form."""
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    return {"credentials": credential_check.list_view(_db(request))}
+
+
+@vault_router.post("/api/vault/{login_id}/test")
+def test_vault_login(login_id: int, request: Request):
+    """CV-3: Test now. The stored secret is decrypted in memory, sent
+    only to its own service, and never returned."""
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    db = _db(request)
+    found = vault.login_secret(db, _settings(request).data_dir, login_id)
+    if found is None:
+        return JSONResponse(
+            {"ok": False, "error": f"login {login_id} not found"},
+            status_code=404)
+    site, username, secret = found
+    test = credential_check.check(site, secret, _settings(request))
+    credential_check.record(db, site, username, test)
+    audit.log_event(db, actor="user", kind="credential", action="test-now",
+                    target=f"{site} {username}",
+                    detail=f"test={test['status']}",
+                    status="ok" if test["status"] == "works" else "warn")
+    return {"ok": True, "test": test}
 
 
 class CredentialCancel(BaseModel):
@@ -4349,6 +4385,7 @@ def delete_vault_login(login_id: int, body: VaultDelete | None = None,
     result = vault.delete_login(db, login_id)
     if not result.get("ok"):
         return result
+    credential_check.forget(db, target["site"], target["username"])
     audit.log_event(db, actor="user", kind="vault", action="delete",
                     target=target["site"], detail="", status="ok")
     return result
