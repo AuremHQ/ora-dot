@@ -14,6 +14,7 @@ import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from . import secret_shapes
 from .database import Database
 
 _SECRET_KEY = re.compile(
@@ -51,7 +52,8 @@ def audit_suppressed() -> bool:
 
 
 def redact(text: str) -> str:
-    text = _AUTH_HEADER.sub(r"\1[REDACTED]", text or "")
+    text = secret_shapes.mask(text or "")
+    text = _AUTH_HEADER.sub(r"\1[REDACTED]", text)
     text = _BEARER.sub(r"\1[REDACTED]", text)
     return _SECRET_KEY.sub(
         lambda m: re.split(r"[:=]", m.group(0), maxsplit=1)[0] + "=[REDACTED]",
