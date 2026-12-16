@@ -10,6 +10,7 @@ pytest>=8.0
 browser-use==1.0.6
 # Part E G25: the real Qwen tokenizer (HuggingFace `tokenizers`),
 # so context % is counted, not guessed from chars/4.
-tokenizers>=0.21
+# <1: tokenizers 1.0.0 (Dec 2026) removed Tokenizer.encode + trainers.
+tokenizers>=0.21,<1
 # Web search (no-refusal lane): ddgs, pinned to the version tested.
 ddgs==9.16.1
