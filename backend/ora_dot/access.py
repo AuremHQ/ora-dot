@@ -92,8 +92,13 @@ DESKTOP_TOKEN_FILE = "desktop-token"
 
 # Paths any caller may use without a token: the pairing flow itself
 # (claim + status) and the setup status the pairing page reads.
+# The three PWA files are public static assets with no data in
+# them: Chrome fetches the manifest without cookies, and an
+# unpaired phone otherwise gets the pairing page for them, which
+# would make "Install on home screen" impossible (2026-12-16).
 _PUBLIC_PATHS = ("/api/pairing/claim", "/api/pairing/status",
-                 "/api/setup/status", "/pair")
+                 "/api/setup/status", "/pair",
+                 "/manifest.webmanifest", "/sw.js", "/icon.svg")
 # Phase 2 (triggers): the loopback webhook receiver lives under
 # this prefix. The desktop token is NOT the auth there — each hook
 # has its own secret, verified by the route. The route itself
