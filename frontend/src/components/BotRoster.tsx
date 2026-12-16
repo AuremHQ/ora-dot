@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   Bot,
+  BotCustomSkill,
   ModelInfo,
   PlaybookApplied,
   PlaybookPreview,
@@ -34,6 +35,8 @@ export interface BotDraft {
   skills: string[];
   // Phase 6: the bot's own local Piper voice id; "" = default.
   voice: string;
+  // Skill/plugin files added to this one bot only.
+  custom_skills: BotCustomSkill[];
 }
 
 interface RosterProps {
@@ -106,8 +109,11 @@ export default function BotRoster({
     model: "",
     skills: [],
     voice: "",
+    custom_skills: [],
   });
   const [saving, setSaving] = useState(false);
+  const [skillNote, setSkillNote] = useState("");
+  const skillFile = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [deleteArm, setDeleteArm] = useState<string | null>(null);
   // Phase 6 playbook import: file text + previewed plan wait here
@@ -142,7 +148,9 @@ export default function BotRoster({
       model: "",
       skills: [],
       voice: "",
+      custom_skills: [],
     });
+    setSkillNote("");
     setError("");
     setDeleteArm(null);
     setEditing("new");
@@ -156,7 +164,9 @@ export default function BotRoster({
       model: bot.model,
       skills: [...bot.skills],
       voice: bot.voice || "",
+      custom_skills: [...(bot.custom_skills || [])],
     });
+    setSkillNote("");
     setError("");
     setDeleteArm(null);
     setEditing(bot.id);
@@ -168,6 +178,64 @@ export default function BotRoster({
       skills: d.skills.includes(name)
         ? d.skills.filter((s) => s !== name)
         : [...d.skills, name],
+    }));
+  }
+
+  async function addSkillFile(file: File) {
+    // One skill/plugin file for THIS bot only (.md/.txt/.json).
+    // It rides as instructions in this bot's prompt — code in the
+    // file is never run. Saving scans it with SkillSpector first;
+    // a blocked scan refuses the save with the reason.
+    setSkillNote("");
+    if (!/\.(md|txt|json)$/i.test(file.name)) {
+      setSkillNote(
+        "Sirf .md, .txt ya .json skill file chalegi — code file run nahi hoti.",
+      );
+      return;
+    }
+    if (draft.custom_skills.length >= 5) {
+      setSkillNote("Ek bot par zyada se zyada 5 custom skills.");
+      return;
+    }
+    const content = await file.text();
+    if (!content.trim()) {
+      setSkillNote("File khali hai.");
+      return;
+    }
+    if (content.length > 20000) {
+      setSkillNote("File bahut badi hai — 20,000 characters tak chalegi.");
+      return;
+    }
+    const name = file.name
+      .replace(/\.(md|txt|json)$/i, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64);
+    if (!name) {
+      setSkillNote("File ka naam slug jaisa hona chahiye, jaise proofchain.md");
+      return;
+    }
+    if (draft.custom_skills.some((c) => c.name === name)) {
+      setSkillNote(`'${name}' pehle se is bot par hai — pehle use hatao.`);
+      return;
+    }
+    setDraft((d) => ({
+      ...d,
+      custom_skills: [
+        ...d.custom_skills,
+        { name, filename: file.name, content },
+      ],
+    }));
+    setSkillNote(
+      `'${name}' add ho gaya — Save par SkillSpector scan hoga, phir sirf is bot par lagega.`,
+    );
+  }
+
+  function removeSkillFile(name: string) {
+    setDraft((d) => ({
+      ...d,
+      custom_skills: d.custom_skills.filter((c) => c.name !== name),
     }));
   }
 
@@ -511,6 +579,56 @@ export default function BotRoster({
                 {s.name}
               </label>
             ))}
+          </fieldset>
+          <fieldset className="bot-skills">
+            <legend>
+              Apni skill / plugin file — sirf is bot ke liye
+            </legend>
+            <p className="playbook-note">
+              .md / .txt / .json file add karo. Ye sirf is bot ke
+              har jawab me lagegi, dusre bots ko nahi milegi. Code
+              run nahi hoga — file instructions ke roop me lagegi.
+              Save par SkillSpector scan hoga.
+            </p>
+            {draft.custom_skills.map((c) => (
+              <div key={c.name} className="bot-skill">
+                <span>
+                  {c.name} ({c.filename})
+                </span>{" "}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label={`Remove skill ${c.name}`}
+                  onClick={() => removeSkillFile(c.name)}
+                >
+                  Hatao
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => skillFile.current?.click()}
+            >
+              + Add skill / plugin file
+            </button>
+            <input
+              ref={skillFile}
+              type="file"
+              accept=".md,.txt,.json,text/markdown,text/plain,application/json"
+              hidden
+              aria-label="Skill or plugin file for this bot"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void addSkillFile(file);
+              }}
+            />
+            {skillNote && (
+              <p className="playbook-note" role="status">
+                {skillNote}
+              </p>
+            )}
           </fieldset>
           {error && (
             <p className="bot-error" role="alert">

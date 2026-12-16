@@ -1169,6 +1169,14 @@ def delete_prompt_endpoint(prompt_id: int, request: Request):
 bots_router = APIRouter()
 
 
+class BotCustomSkill(BaseModel):
+    # A skill/plugin file the user added to this one bot in the
+    # editor. Instructions only — never executed as code.
+    name: str
+    filename: str
+    content: str
+
+
 class BotCreate(BaseModel):
     name: str
     job: str = ""
@@ -1178,6 +1186,7 @@ class BotCreate(BaseModel):
     # Phase 6: the bot's own local Piper voice id; "" = the
     # reply-language default voice.
     voice: str = ""
+    custom_skills: list[BotCustomSkill] | None = None
 
 
 class BotUpdate(BaseModel):
@@ -1187,6 +1196,7 @@ class BotUpdate(BaseModel):
     model: str | None = None
     skills: list[str] | None = None
     voice: str | None = None
+    custom_skills: list[BotCustomSkill] | None = None
 
 
 class BotDeleteRequest(BaseModel):
@@ -1212,6 +1222,45 @@ def _skill_names(request: Request) -> set[str]:
     return set(request.app.state.skills)
 
 
+def _scan_custom_skills(request: Request, custom_skills,
+                        existing: list[dict] | None = None):
+    """SkillSpector gate for per-bot custom skill files.
+
+    Teji's hard rule: no skill loads unscanned. Every new or
+    changed file is written under data_dir and scanned; a blocked
+    scan (or a missing scanner) refuses the whole save with the
+    reason — nothing is stored. Unchanged files were scanned when
+    they were added, so they are not re-scanned. Returns an error
+    string, or None when every file may load.
+    """
+    if not custom_skills:
+        return None
+    clean, error = bots.clean_custom_skills(
+        [c.model_dump() if hasattr(c, "model_dump") else c
+         for c in custom_skills], _skill_names(request))
+    if error:
+        return error
+    already = {(e.get("name"), e.get("content"))
+               for e in (existing or [])}
+    import hashlib
+    base = Path(_settings(request).data_dir) / "plugin-scans" / "bot-skills"
+    for skill in clean:
+        if (skill["name"], skill["content"]) in already:
+            continue
+        digest = hashlib.sha256(
+            skill["content"].encode("utf-8")).hexdigest()[:12]
+        folder = base / f"{skill['name']}-{digest}"
+        folder.mkdir(parents=True, exist_ok=True)
+        source = folder / Path(skill["filename"]).name
+        source.write_text(skill["content"], encoding="utf-8")
+        scan = plugin_loader.scan_skill(
+            source, folder / "scan-report.json")
+        if scan.blocked:
+            return (f"custom skill '{skill['name']}' refused: "
+                    f"{scan.reason}")
+    return None
+
+
 @bots_router.get("/api/bots")
 def list_bots_endpoint(request: Request):
     return {"bots": bots.list_bots(_db(request))}
@@ -1224,10 +1273,15 @@ def create_bot_endpoint(body: BotCreate, request: Request):
                                                body.model)
     if error is not None:
         return JSONResponse({"error": error}, status_code=status)
+    scan_error = _scan_custom_skills(request, body.custom_skills)
+    if scan_error is not None:
+        return JSONResponse({"error": scan_error}, status_code=400)
     result = bots.create_bot(
         db, body.name, job=body.job, instructions=body.instructions,
         model=model, skills=body.skills,
-        skill_names=_skill_names(request), voice=body.voice)
+        skill_names=_skill_names(request), voice=body.voice,
+        custom_skills=[c.model_dump()
+                       for c in body.custom_skills or []])
     if not result.get("ok"):
         return JSONResponse({"error": result["error"]}, status_code=400)
     return result
@@ -1242,11 +1296,19 @@ def update_bot_endpoint(bot_id: str, body: BotUpdate, request: Request):
                                                    body.model)
         if error is not None:
             return JSONResponse({"error": error}, status_code=status)
+    existing_bot = bots.get_bot(db, bot_id)
+    scan_error = _scan_custom_skills(
+        request, body.custom_skills,
+        existing=(existing_bot or {}).get("custom_skills"))
+    if scan_error is not None:
+        return JSONResponse({"error": scan_error}, status_code=400)
     result = bots.update_bot(
         db, bot_id, name=body.name, job=body.job,
         instructions=body.instructions, model=model,
         skills=body.skills, skill_names=_skill_names(request),
-        voice=body.voice)
+        voice=body.voice,
+        custom_skills=([c.model_dump() for c in body.custom_skills]
+                       if body.custom_skills is not None else None))
     if not result.get("ok"):
         code = 404 if "not found" in result["error"] else 400
         return JSONResponse({"error": result["error"]}, status_code=code)

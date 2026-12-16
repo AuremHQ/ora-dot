@@ -23,6 +23,7 @@ const BOTS: Bot[] = [
     model: "",
     voice: "",
     skills: [],
+    custom_skills: [],
     created_at: "2026-12-10T00:00:00Z",
     updated_at: "2026-12-10T00:00:00Z",
   },
@@ -34,6 +35,7 @@ const BOTS: Bot[] = [
     model: "qwen3:8b",
     voice: "en_GB-alan-medium",
     skills: ["code-write", "general-assistant"],
+    custom_skills: [],
     created_at: "2026-12-10T00:00:00Z",
     updated_at: "2026-12-10T00:00:00Z",
   },
@@ -45,6 +47,7 @@ const BOTS: Bot[] = [
     model: "",
     voice: "",
     skills: [],
+    custom_skills: [],
     created_at: "2026-12-10T00:00:00Z",
     updated_at: "2026-12-10T00:00:00Z",
   },
@@ -205,5 +208,36 @@ describe("BotRoster", () => {
       "abc123",
     );
     expect(await screen.findByText(/Imported:/)).toBeTruthy();
+  });
+
+  it("adds a skill file to this bot only in the editor (Dec 16)", async () => {
+    const { onCreate } = renderRoster();
+    fireEvent.click(screen.getByText("+ New bot"));
+    const name = screen.getByPlaceholderText("Coder") as HTMLInputElement;
+    fireEvent.change(name, { target: { value: "Refiner" } });
+    expect(screen.getByText("+ Add skill / plugin file")).toBeTruthy();
+    const input = screen.getByLabelText(
+      "Skill or plugin file for this bot",
+    );
+    const file = new File(
+      ["# PROOFCHAIN\nHar claim ka proof do."],
+      "PROOFCHAIN.md",
+      { type: "text/markdown" },
+    );
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText(/proofchain \(PROOFCHAIN\.md\)/))
+      .toBeTruthy();
+    fireEvent.click(screen.getByText("Create bot"));
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Refiner",
+        custom_skills: [
+          expect.objectContaining({
+            name: "proofchain",
+            filename: "PROOFCHAIN.md",
+          }),
+        ],
+      }),
+    );
   });
 });

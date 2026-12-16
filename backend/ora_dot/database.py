@@ -79,7 +79,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -1001,6 +1001,9 @@ CREATE TABLE IF NOT EXISTS bots (
     -- table recreated by v21 (record deleted) is never missing it.
     voice TEXT NOT NULL DEFAULT '',
     skills_json TEXT NOT NULL DEFAULT '[]',
+    -- custom_skills_json arrived in v25; in the CREATE too, same
+    -- reason as voice above.
+    custom_skills_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -1120,6 +1123,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_reminders_seen
                 "ALTER TABLE bots ADD COLUMN voice "
                 "TEXT NOT NULL DEFAULT ''")
 
+    @staticmethod
+    def _migrate_v25(conn: sqlite3.Connection) -> None:
+        """Idempotent v25 migration: per-bot custom skill files.
+
+        bots.custom_skills_json holds the skill/plugin files the
+        user added to that one bot in the editor (JSON list of
+        {name, filename, content}; '[]' = none, exactly the old
+        behaviour). ALTER TABLE ... ADD COLUMN only when missing.
+        """
+        existing = {r[1] for r in conn.execute(
+            "PRAGMA table_info(bots)")}
+        if existing and "custom_skills_json" not in existing:
+            conn.execute(
+                "ALTER TABLE bots ADD COLUMN custom_skills_json "
+                "TEXT NOT NULL DEFAULT '[]'")
+
 
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
@@ -1152,6 +1171,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_reminders_seen
 #   trigger_events).
 #   v23 is Phase 4 (connected apps: calendar_reminders seen-set).
 #   v24 is Phase 6 (voices + playbooks: bots.voice).
+#   v25 is per-bot custom skill files (bots.custom_skills_json).
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
@@ -1170,6 +1190,7 @@ MIGRATIONS = [
     (22, Database._migrate_v22),
     (23, Database._migrate_v23),
     (24, Database._migrate_v24),
+    (25, Database._migrate_v25),
 ]
 
 

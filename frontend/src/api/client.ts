@@ -360,6 +360,14 @@ export interface Skill {
 // Phase 1 (bot roster): one named bot — persona + skill subset +
 // model + its own thread. `model` is "" when it means the default
 // model; `skills` is [] when it means all skills.
+export interface BotCustomSkill {
+  // A skill/plugin file added to this one bot in the editor.
+  // Instructions only — never executed as code.
+  name: string;
+  filename: string;
+  content: string;
+}
+
 export interface Bot {
   id: string;
   name: string;
@@ -370,6 +378,8 @@ export interface Bot {
   // reply-language default voice.
   voice: string;
   skills: string[];
+  // Server always sends it; optional so older fixtures typecheck.
+  custom_skills?: BotCustomSkill[];
   created_at: string;
   updated_at: string;
 }
@@ -1664,6 +1674,7 @@ export const api = {
       model?: string;
       skills?: string[];
       voice?: string;
+      custom_skills?: BotCustomSkill[];
     }) =>
       req<{ ok: boolean; bot?: Bot; error?: string }>("/api/bots", {
         method: "POST",
@@ -1678,6 +1689,7 @@ export const api = {
         model?: string;
         skills?: string[];
         voice?: string;
+        custom_skills?: BotCustomSkill[];
       },
     ) =>
       req<{ ok: boolean; bot?: Bot; error?: string }>(

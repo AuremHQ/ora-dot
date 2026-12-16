@@ -1421,6 +1421,13 @@ async def _run_chat_async_core(
         if (bot.get("instructions") or "").strip():
             parts.append((bot["instructions"] or "").strip()[:2000])
         bot_block = "\n\n" + " ".join(parts)
+    # Per-bot custom skill/plugin files (Dec 16): files the user
+    # added to THIS bot in the editor ride in its prompt on every
+    # turn. Other bots never see them; member turns have bot=None
+    # (G1 Lock 1 above), so they never leak there either. The main
+    # bot with none stays byte-identical to before.
+    if bot is not None and not _member:
+        bot_block += bots.custom_skills_block(bot)
     system_prompt = (
         SYSTEM_PROMPT
         + "\n\n" + HOUSE_RULES
