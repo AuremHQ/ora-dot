@@ -152,7 +152,14 @@ _HOOK_PATH_PREFIX = "/api/hooks/"
 # they keep Origin + auth_v2 rate limit, no CSRF token to bind to.
 USER_SESSION_COOKIE = "od_user_session"
 _PUBLIC_AUTH_PATHS = ("/auth/login", "/auth/invite/claim",
-                      "/auth/reset/request", "/auth/reset/confirm")
+                      "/auth/reset/request", "/auth/reset/confirm",
+                      "/auth/bootstrap-status")
+# G3: login/invite/reset page app shell hai (React AuthGate) — bina
+# login ke shell milna chahiye warna member login page tak pahunchega
+# hi nahi (pairing page aa jata tha). Shell me data nahi hota; har
+# /api/* aur /auth/* data route pehle jaisa gated hai. Invite/reset
+# token URL fragment (#token=) me aata hai, server tak jaata hi nahi.
+_PUBLIC_SHELL_PATHS = ("/login", "/invite", "/reset")
 
 
 def _member_allowed(path: str, method: str) -> bool:
@@ -220,7 +227,11 @@ def is_test_client(request) -> bool:
     """The FastAPI TestClient, and only it: testserver Host + the
     testclient peer together. Either one alone proves nothing."""
     host, _ = _split_host(request.headers.get("host", ""))
-    return host == TEST_HOST and peer_host(request) == "testclient"
+    # Forwarded headers ke saath testserver bhi remote hai — leak
+    # proof ne ye cell khula dikhaya tha (peer asal me testclient
+    # ho tab bhi proxy ke peeche wala caller desktop nahi hai).
+    return (host == TEST_HOST and peer_host(request) == "testclient"
+            and not via_proxy(request))
 
 
 def is_local_desktop_request(request) -> bool:
@@ -621,6 +632,15 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
                     or user_actor is not None
                     or path.startswith("/auth/")):
                 self._apply_csrf_cookie(request, response, settings)
+            return response
+
+        if path in _PUBLIC_SHELL_PATHS and device is None \
+                and not desktop_ok and not local_desktop:
+            # G3 shell only — AuthGate login/claim dikhata hai.
+            if user_actor is not None:
+                request.state.auth_kind = "user"
+            response = await call_next(request)
+            self._apply_csrf_cookie(request, response, settings)
             return response
 
         if not (path.startswith("/api/") or path.startswith("/auth/")

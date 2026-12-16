@@ -32,6 +32,7 @@ export default function AdminPanel45() {
   const [error, setError] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [notice, setNotice] = useState("");
+  const [backup, setBackup] = useState<any>(null);
 
   const load = () =>
     fetch("/api/admin45/users")
@@ -42,7 +43,11 @@ export default function AdminPanel45() {
       })
       .catch((e) => setError(String(e.message || e)));
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    fetch("/api/admin45/backup-status").then((r) => r.json())
+      .then(setBackup).catch(() => setBackup(null));
+  }, []);
 
   const act = (fn: () => Promise<unknown>, msg: string) =>
     fn().then(() => { setNotice(msg); setError(""); load(); })
@@ -77,7 +82,9 @@ export default function AdminPanel45() {
       {notice && <p>{notice}</p>}
       <form onSubmit={(e) => { e.preventDefault();
         act(() => post("/api/admin45/users/invite", { email: inviteEmail })
-          .then((d) => window.alert(`Invite token (shown once): ${d.invite_token}`)),
+          .then((d) => window.alert(
+                    `Invite link (shown once, 24h, one-time):\n` +
+                    `${window.location.origin}/invite#token=${d.invite_token}`)),
           "Invite created."); }}>
         <input value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)}
                placeholder="invite email" type="email" required />
@@ -124,6 +131,17 @@ export default function AdminPanel45() {
             </tr>))}
         </tbody>
       </table>
+      {backup && (
+        <p role="note">
+          Encrypted backup: {backup.configured
+            ? `${backup.backups} backup(s), latest ${backup.latest || "none yet"}, ` +
+              `${backup.retention_days}-day retention`
+            : "passphrase set nahi hai — PC par multiuser_backup " +
+              "set-passphrase chalao, tab tak daily backup nahi banta"}
+          {backup.last_error ? ` (last error: ${backup.last_error})` : ""}
+          <br />{backup.delete_semantics}
+        </p>
+      )}
       <p>{disclosure}</p>
       <p>
         <a href="/api/admin45/logs/export?format=csv">Export logs (CSV)</a>{" "}

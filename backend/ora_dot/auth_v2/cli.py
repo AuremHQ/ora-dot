@@ -1,18 +1,34 @@
-"""Owner recovery from the local console — the only recovery path.
+"""Owner bootstrap / recovery from the local console — G6.
 
 Run on the owner's own computer, where the database file lives:
 
+    # Pehli baar (owner nahi hai to hi chalega):
+    python -m ora_dot.auth_v2.cli --db <data_dir>/ora.sqlite3 bootstrap-owner
+
+    # Owner lock ho gaya / password bhool gaya:
     python -m ora_dot.auth_v2.cli --db <data_dir>/ora.sqlite3 recover-owner
+
+    # Haalat dekho (koi secret nahi):
+    python -m ora_dot.auth_v2.cli --db <data_dir>/ora.sqlite3 status
+
     python -m ora_dot.auth_v2.cli --db <data_dir>/ora.sqlite3 create-invite
 
-The password is read with getpass (never argv, never env, never
-logged). There is deliberately no network route to recovery:
-holding the DB file locally is the proof of ownership, the same
-trust model as the desktop-token file in access.py.
+Rules:
+- Password getpass se (kabhi argv/env/log nahi), do baar confirm.
+- bootstrap-owner sirf tab jab owner hai hi nahi; owner pehle se hai
+  to saaf mana — galti se dusra owner kabhi nahi banta.
+- recover-owner pehle maujooda owner dikhata hai aur RECOVER type
+  karwana padta hai; password badalte hi owner ke saare session +
+  reset token revoke. Naam kisi member se takraye to saaf error.
+- Dono audit log me likhte hain (auth_v2_audit_events, bina secret).
+- Network route koi nahi hai: DB file haath me hona hi proof hai,
+  desktop-token wala hi trust model. Link/email se owner recovery
+  kabhi nahi hogi — jiske haath link laga wo owner ban jata.
 """
 
 import argparse
 import getpass
+import json
 import sys
 from pathlib import Path
 
@@ -23,27 +39,69 @@ def recover_owner(db_path, name, password) -> dict:
     return AuthService(Path(db_path)).recover_owner(name, password)
 
 
+def _ask_password() -> str | None:
+    password = getpass.getpass("Owner password (10+ chars): ")
+    confirm = getpass.getpass("Repeat password: ")
+    if password != confirm:
+        print("passwords do not match", file=sys.stderr)
+        return None
+    return password
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="ora_dot.auth_v2.cli")
     parser.add_argument("--db", required=True,
                         help="path to ora.sqlite3 in the data dir")
     sub = parser.add_subparsers(dest="command", required=True)
-    rec = sub.add_parser("recover-owner",
-                         help="create the owner, or reset the owner "
-                              "password and revoke all sessions")
+    boot = sub.add_parser(
+        "bootstrap-owner",
+        help="create the FIRST owner (fails if an owner exists)")
+    boot.add_argument("--name", default=None)
+    rec = sub.add_parser(
+        "recover-owner",
+        help="reset the owner password and revoke all sessions "
+             "(local console only)")
     rec.add_argument("--name", default=None)
+    sub.add_parser("status", help="owner/users/sessions, no secrets")
     sub.add_parser("create-invite",
                    help="print a one-time 24h invite token")
     args = parser.parse_args(argv)
 
     svc = AuthService(Path(args.db))
     try:
-        if args.command == "recover-owner":
+        if args.command == "status":
+            print(json.dumps(svc.owner_status(), indent=2))
+            return 0
+        if args.command == "bootstrap-owner":
+            status = svc.owner_status()
+            if status["owner_exists"]:
+                print("owner pehle se hai "
+                      f"({status['owner']['name']}, id "
+                      f"{status['owner']['id']}) — bootstrap nahi "
+                      "chalega. Password bhool gaye ho to "
+                      "recover-owner chalao.", file=sys.stderr)
+                return 1
             name = args.name or input("Owner name: ").strip()
-            password = getpass.getpass("New owner password (min 10): ")
-            confirm = getpass.getpass("Repeat password: ")
-            if password != confirm:
-                print("passwords do not match", file=sys.stderr)
+            password = _ask_password()
+            if password is None:
+                return 2
+            user = svc.bootstrap_owner(name, password)
+            print(f"owner ready: {user['name']} (id {user['id']}). "
+                  "Ab invite banao: create-invite ya admin panel.")
+            return 0
+        if args.command == "recover-owner":
+            status = svc.owner_status()
+            if status["owner_exists"]:
+                print(f"Maujooda owner: {status['owner']['name']} "
+                      f"(id {status['owner']['id']}). Password "
+                      "badlega aur owner ke SAARE session band "
+                      "ho jayenge.")
+                if input("Pakka? type RECOVER: ").strip() != "RECOVER":
+                    print("ruk gaye, kuch nahi badla", file=sys.stderr)
+                    return 2
+            name = args.name or input("Owner name: ").strip()
+            password = _ask_password()
+            if password is None:
                 return 2
             user = svc.recover_owner(name, password)
             print(f"owner ready: {user['name']} (id {user['id']}); "
@@ -54,7 +112,8 @@ def main(argv=None) -> int:
                       if u["role"] == "owner"]
             invite = svc.create_invite(owners[0]["id"])
             print(invite["token"])
-            print(f"one-time, expires {invite['expires_at']}",
+            print(f"one-time, expires {invite['expires_at']}. "
+                  "Link: <public_url>/invite#token=<upar wala token>",
                   file=sys.stderr)
             return 0
     except (AuthError, ValidationError) as e:
@@ -68,7 +127,7 @@ def _owner_id(svc: AuthService) -> int:
         "SELECT id FROM auth_v2_users WHERE role='owner'"
         " ORDER BY id LIMIT 1").fetchone()
     if row is None:
-        raise AuthError("no owner yet — run recover-owner first")
+        raise AuthError("no owner yet — run bootstrap-owner first")
     return row[0]
 
 

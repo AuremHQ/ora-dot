@@ -353,7 +353,8 @@ def test_http_invite_claim_and_owner_only_invite(client, svc, owner):
                     json={"token": token, "name": "Member One", "password": PW2})
     assert r.status_code == 200
     assert client.get("/auth/me").json()["name"] == "Member One"
-    assert client.post("/auth/invites", json={}).status_code == 403
+    # G-leak-proof: member ko owner surface 404 (403 existence leak tha)
+    assert client.post("/auth/invites", json={}).status_code == 404
 
 
 def test_http_sessions_list_revoke_and_suspend(client, svc, owner):

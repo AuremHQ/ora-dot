@@ -188,6 +188,19 @@ class Settings:
     # message does not wait for it. Env: ORA_DOT_WARM_MODEL=0 turns it
     # off (tests, a PC that should stay idle).
     warm_model_on_start: bool = True
+    # G4 (multi-user): tunnel hop jiske forwarded headers maane
+    # jayein, comma-separated IP/CIDR. Khaali = koi proxy trusted
+    # nahi (default, fail closed). Teji ke setup me ye VPS ka
+    # Tailscale address hai jahan se Caddy PC ko connect karta hai.
+    # Env: ORA_DOT_TRUSTED_PROXIES. Galat value = koi trusted nahi.
+    trusted_proxies: str = ""
+    # G5 (multi-user): encrypted daily backup folder. Khaali =
+    # <data_dir>/backups-multiuser. Backup tabhi chalta hai jab
+    # owner ne passphrase set ki ho (multiuser_backup CLI) —
+    # passphrase bina plain backup kabhi nahi banta.
+    # Env: ORA_DOT_MU_BACKUP_DIR.
+    mu_backup_dir: str = ""
+
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
         """A gitignored local.env that survives updates: values set
@@ -320,6 +333,10 @@ class Settings:
         if (v := _pick("ORA_DOT_WARM_MODEL")) is not None:
             s.warm_model_on_start = v.strip().lower() not in (
                 "0", "false", "no", "off")
+        if v := _pick("ORA_DOT_TRUSTED_PROXIES"):
+            s.trusted_proxies = v.strip()
+        if v := _pick("ORA_DOT_MU_BACKUP_DIR"):
+            s.mu_backup_dir = v.strip()
         if v := _pick("ORA_DOT_NUM_GPU"):
             try:
                 s.num_gpu = int(v)

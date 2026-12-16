@@ -74,23 +74,34 @@ def _decrypt(data: bytes, passphrase: str) -> bytes:
 
 
 def build_backup(db_path: str | Path, extra_files: dict[str, Path],
-                 passphrase: str, now: datetime | None = None) -> bytes:
+                 passphrase: str, now: datetime | None = None,
+                 db_member: str = "db/admin45.sqlite3") -> bytes:
     """Consistent DB snapshot (sqlite backup API) + named extra files,
     zipped with a sha256 manifest, then encrypted. ``extra_files``
     keys are member names (validated); values are local paths."""
     if not passphrase or len(passphrase) < 10:
         raise Backup45Error("backup passphrase required (10+ chars)")
     now = now or datetime.now(UTC)
-    # Snapshot via backup API into memory.
+    # Snapshot via backup API to a temp file. In-memory serialize
+    # of a WAL-mode DB (real ora.sqlite3) cannot be deserialized
+    # back ("unable to open database file" — header says WAL, no
+    # -wal file beside it), so: backup to file, switch the copy to
+    # rollback journal, then read its bytes.
+    import tempfile
     src = sqlite3.connect(str(db_path))
     try:
-        snap = sqlite3.connect(":memory:")
-        src.backup(snap)
-        db_bytes = snap.serialize()
-        snap.close()
+        with tempfile.TemporaryDirectory() as td:
+            snap_path = Path(td) / "snapshot.sqlite3"
+            snap = sqlite3.connect(str(snap_path))
+            try:
+                src.backup(snap)
+                snap.execute("PRAGMA journal_mode=DELETE")
+            finally:
+                snap.close()
+            db_bytes = snap_path.read_bytes()
     finally:
         src.close()
-    members: dict[str, bytes] = {"db/admin45.sqlite3": db_bytes}
+    members: dict[str, bytes] = {safe_member_name(db_member): db_bytes}
     for name, path in extra_files.items():
         members[safe_member_name(name)] = Path(path).read_bytes()
     manifest = {
@@ -136,16 +147,22 @@ def _open_verified(data: bytes, passphrase: str) -> dict[str, bytes]:
 def restore_test(data: bytes, passphrase: str) -> dict:
     """Prove a backup restores, without touching live data."""
     members = _open_verified(data, passphrase)
-    db_blob = members.get("db/admin45.sqlite3")
-    if db_blob is None:
-        raise Backup45Error("db member missing")
+    db_names = [n for n in members
+                if n.startswith("db/") and n.endswith(".sqlite3")]
+    if len(db_names) != 1:
+        raise Backup45Error("db member missing or ambiguous")
+    db_blob = members[db_names[0]]
     conn = sqlite3.connect(":memory:")
     try:
-        conn.deserialize(db_blob)
-        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        try:
+            conn.deserialize(db_blob)
+            integrity = conn.execute(
+                "PRAGMA integrity_check").fetchone()[0]
+        except sqlite3.Error as e:
+            raise Backup45Error(f"restored db khul nahi raha: {e}") from e
         tables = [r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
-            " AND name LIKE 'admin45_%' ORDER BY name")]
+            " ORDER BY name")]
         counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in tables}
     finally:
@@ -157,7 +174,8 @@ def restore_test(data: bytes, passphrase: str) -> dict:
 
 
 def restore_to(data: bytes, passphrase: str, dest_dir: str | Path,
-               tombstones: list[dict] | None = None) -> dict:
+               tombstones: list[dict] | None = None,
+               tombstone_applier=None) -> dict:
     """Restore into dest_dir (staging). Caller swaps it live only
     after this succeeds. Tombstones are re-applied to the restored DB
     so deleted users stay deleted."""
@@ -171,22 +189,30 @@ def restore_to(data: bytes, passphrase: str, dest_dir: str | Path,
         target.write_bytes(blob)
         written.append(name)
     re_wiped = 0
-    if tombstones:
+    db_files = [dest / n for n in written
+                if n.startswith("db/") and n.endswith(".sqlite3")]
+    if tombstones and tombstone_applier is not None:
+        # Wired app: AuthV2AdminStore over the restored ora.sqlite3
+        # (mu_tombstones), not the reference Admin45Store.
+        re_wiped = tombstone_applier(db_files[0], tombstones)
+    elif tombstones:
         from .store import Admin45Store
         store = Admin45Store(dest / "db" / "admin45.sqlite3")
         try:
             re_wiped = store.apply_tombstones(tombstones)
         finally:
             store.close()
-    return {"restored": written, "tombstones_reapplied": re_wiped}
+    return {"restored": written, "tombstones_reapplied": re_wiped,
+            "db_path": str(db_files[0]) if db_files else None}
 
 
 def prune_old(backup_dir: str | Path, retention_days: int = RETENTION_DAYS,
-              now: datetime | None = None) -> list[str]:
+              now: datetime | None = None,
+              prefix: str = "admin45") -> list[str]:
     now = now or datetime.now(UTC)
     cutoff = now - timedelta(days=retention_days)
     removed = []
-    for f in Path(backup_dir).glob("admin45-*.dotbackup"):
+    for f in Path(backup_dir).glob(f"{prefix}-*.dotbackup"):
         mtime = datetime.fromtimestamp(f.stat().st_mtime, UTC)
         if mtime < cutoff:
             f.unlink()
@@ -197,19 +223,22 @@ def prune_old(backup_dir: str | Path, retention_days: int = RETENTION_DAYS,
 def run_daily_if_due(db_path: str | Path, backup_dir: str | Path,
                      passphrase: str, extra_files: dict[str, Path] | None = None,
                      tombstones: list[dict] | None = None,
-                     now: datetime | None = None) -> dict:
+                     now: datetime | None = None,
+                     db_member: str = "db/admin45.sqlite3",
+                     prefix: str = "admin45") -> dict:
     """Idempotent daily job: one backup per UTC day, restore-tested
     immediately, retention pruned, tombstones mirrored beside the
     backups (outside the encrypted file, so restore can re-apply)."""
     now = now or datetime.now(UTC)
     bdir = Path(backup_dir)
     bdir.mkdir(parents=True, exist_ok=True)
-    name = f"admin45-{now.date().isoformat()}.dotbackup"
+    name = f"{prefix}-{now.date().isoformat()}.dotbackup"
     target = bdir / name
     if target.exists():
         return {"ran": False, "reason": "today's backup exists",
                 "file": name}
-    data = build_backup(db_path, extra_files or {}, passphrase, now=now)
+    data = build_backup(db_path, extra_files or {}, passphrase,
+                        now=now, db_member=db_member)
     test = restore_test(data, passphrase)   # fail before writing junk
     tmp = target.with_suffix(".tmp")
     tmp.write_bytes(data)
@@ -217,6 +246,6 @@ def run_daily_if_due(db_path: str | Path, backup_dir: str | Path,
     if tombstones is not None:
         (bdir / "tombstones.json").write_text(
             json.dumps(tombstones, indent=2))
-    pruned = prune_old(bdir, now=now)
+    pruned = prune_old(bdir, now=now, prefix=prefix)
     return {"ran": True, "file": name, "bytes": len(data),
             "restore_test": test, "pruned": pruned}

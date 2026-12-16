@@ -615,7 +615,9 @@ def _me_router(state: dict) -> APIRouter:
 
 
 # ------------------------------------------------------------------ install
-def install(app, *, db_path, data_dir, secure_cookie: bool = True) -> dict:
+def install(app, *, db_path, data_dir, secure_cookie: bool = True,
+            trusted_proxies=(), backup_dir=None,
+            start_backup_scheduler: bool = True) -> dict:
     """main.py se ek call: auth + admin + /api/me mount, state set.
     Access middleware app.state.auth_v2 se od_user_session verify
     karta hai (har request DB check, suspend turant)."""
@@ -644,7 +646,50 @@ def install(app, *, db_path, data_dir, secure_cookie: bool = True) -> dict:
 
     app.state.auth_v2 = auth
     app.state.multiuser = state
-    app.include_router(make_router(auth, secure_cookie=secure_cookie))
+    app.include_router(make_router(
+        auth, secure_cookie=secure_cookie,
+        trusted_proxies=trusted_proxies))
     app.include_router(build_admin_router(admin_service, current_actor))
     app.include_router(_me_router(state))
+
+    # G5: encrypted daily backup. Scheduler tabhi jab backup_dir
+    # diya ho; passphrase set na ho to tick kuch nahi karta aur
+    # status sach bolta hai (plain backup kabhi nahi).
+    if backup_dir is not None:
+        from .multiuser_backup import (
+            BackupConfigError, BackupScheduler, backup_status,
+            run_backup_now)
+        scheduler = BackupScheduler(
+            db_path, data_dir, backup_dir,
+            tombstones_fn=admin_store.tombstones)
+        state["backup_scheduler"] = scheduler
+        state["backup_dir"] = Path(backup_dir)
+        if start_backup_scheduler:
+            scheduler.start()
+
+        backup_router = APIRouter(prefix="/api/admin45",
+                                  tags=["admin45-backup"])
+
+        @backup_router.get("/backup-status")
+        def backup_status_route(request: Request):
+            if current_actor(request) is None:
+                return JSONResponse({"error": "login required"},
+                                    status_code=401)
+            out = backup_status(data_dir, backup_dir)
+            out["last_error"] = scheduler.last_error
+            return out
+
+        @backup_router.post("/backup-run")
+        def backup_run_route(request: Request):
+            if current_actor(request) is None:
+                return JSONResponse({"error": "login required"},
+                                    status_code=401)
+            try:
+                return run_backup_now(
+                    db_path, data_dir, backup_dir,
+                    tombstones=admin_store.tombstones())
+            except BackupConfigError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+
+        app.include_router(backup_router)
     return state
