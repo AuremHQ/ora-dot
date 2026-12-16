@@ -23,7 +23,9 @@ from .. import (
     ad_plan,
     agent,
     app_settings,
+    approval_resume,
     audit,
+    auth_pause,
     bot_tags,
     bots,
     browser,
@@ -413,6 +415,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
                 system_addendum=system_addendum,
                 persist=run.persist,
                 bot=bot,
+                resume_actions=run.resume_actions,
             )
             _tag_run_messages(db, run)
             if result.get("status") == "cancelled":
@@ -2546,8 +2549,8 @@ class ApproveRequest(BaseModel):
 
 
 @approvals_router.post("/api/approvals/{approval_id}/approve")
-def approve_approval_endpoint(approval_id: int, request: Request,
-                              body: ApproveRequest | None = None):
+async def approve_approval_endpoint(approval_id: int, request: Request,
+                                    body: ApproveRequest | None = None):
     db = _db(request)
     settings = _settings(request)
     actor = access.request_actor(request)
@@ -2571,17 +2574,56 @@ def approve_approval_endpoint(approval_id: int, request: Request,
     approval_row = db.query_one(
         "SELECT conversation_id FROM approvals WHERE id = ?",
         (approval_id,))
-    return gates.approve(
-        db, settings, approval_id, actor=actor,
-        executor=_approval_executor(
-            db, settings, actor,
-            bot_id=_bot_id_for_conversation(
-                db, approval_row["conversation_id"]
-                if approval_row is not None else None)),
-        credential_authorized=bool(
-            body.credential_authorized) if body else False,
-        dont_ask_again=bool(body.dont_ask_again) if body else False,
-        for_task=bool(body.for_task) if body else False)
+
+    def _approve() -> dict:
+        return gates.approve(
+            db, settings, approval_id, actor=actor,
+            executor=_approval_executor(
+                db, settings, actor,
+                bot_id=_bot_id_for_conversation(
+                    db, approval_row["conversation_id"]
+                    if approval_row is not None else None)),
+            credential_authorized=bool(
+                body.credential_authorized) if body else False,
+            dont_ask_again=bool(body.dont_ask_again) if body else False,
+            for_task=bool(body.for_task) if body else False)
+
+    # The tool may take a while (a shell command): run it off the event
+    # loop so the app stays responsive while the card works.
+    result = await asyncio.to_thread(_approve)
+    if result.get("ok"):
+        run = _resume_after_approval(request.app, approval_id)
+        if run is not None:
+            result["resume_run_id"] = run.id
+            result["resume_run"] = run.public()
+            result["resume_note"] = run.message
+    return result
+
+
+def _resume_after_approval(app, approval_id: int):
+    """AR-1: an executed chat card wakes the chat. Saves the result as a
+    tool message and starts the agent's next turn on its own. Returns
+    the started Run, or None when this approval does not resume (a
+    delete's first confirmation, no conversation, a browser-agent card).
+    Never raises: a resume problem must not undo the approval."""
+    try:
+        db: Database = app.state.db
+        row = db.query_one("SELECT * FROM approvals WHERE id = ?",
+                           (approval_id,))
+        injected = approval_resume.inject(db, app.state.settings, row)
+        if injected is None:
+            return None
+        cid, note = injected
+        registry: RunRegistry = app.state.runs
+        bot_id, _err = _resolve_chat_bot(db, cid, None)
+        run = registry.create(message=note, conversation_id=cid,
+                              skill=None, actor="ora-dot", persist=True,
+                              bot_id=bot_id)
+        run.resume_actions = [approval_resume.action_entry(row)]
+        registry.start(run, _execute_run(app, run))
+        return run
+    except Exception:  # noqa: BLE001 — never undo an approval over this
+        return None
 
 
 class RejectRequest(BaseModel):
@@ -4236,6 +4278,11 @@ def save_vault_card_credential(body: VaultCardCredential,
     credential_check.record_meta(db, account["site"],
                                  account["account_id"], body.kind)
     result["test"] = test
+
+    # CV-2: a fresh token un-pauses that service.
+    paused_svc = auth_pause.service_for_site(account["site"])
+    if paused_svc:
+        auth_pause.clear(paused_svc)
     audit.log_event(db, actor="user", kind="vault", action="card-save",
                     target=f"{account['site']} {account['account_id']}",
                     detail="", status="ok")

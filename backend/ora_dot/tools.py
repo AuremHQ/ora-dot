@@ -86,6 +86,7 @@ from urllib.parse import quote_plus, urlparse
 
 from . import (
     audit,
+    auth_pause,
     browser,
     chat_history,
     credential_check,
@@ -188,6 +189,20 @@ TOOL_SCHEMAS = [
                     "reason": {"type": "string", "description": "Why you need it, in one short line (max 200 characters)."},
                 },
                 "required": ["service", "kind"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "approval_status",
+            "description": "Check what happened to an approval card in THIS chat: pending, executed, failed or cancelled, with a one-line result. Call it before saying a command ran or failed. Give an id for one card, or no id for the latest cards.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "description": "The approval number (optional)."},
+                },
+                "required": [],
             },
         },
     },
@@ -918,6 +933,56 @@ def _request_credential(db: Database, settings: Settings,
                     "in the chat."}
 
 
+_APPROVAL_STATUS = {"pending": "pending", "awaiting_second": "pending",
+                    "rejected": "cancelled", "expired": "cancelled",
+                    "undone": "cancelled"}
+
+
+def _approval_status(db: Database, settings: Settings,
+                     args: dict) -> dict:
+    """One honest answer to "what happened to that card?", from the
+    approvals table — the same source the claim guard reads. Scoped to
+    the chat the call came from (the conversation id is set by the
+    dispatcher, never taken from the model). Read-only; the result
+    text is masked."""
+    cid = args.get("_conversation_id")
+    want = args.get("id")
+    if want is not None and (isinstance(want, bool)
+                             or not isinstance(want, int)
+                             or not 0 < want < 2**31):
+        return {"ok": False, "error": "id must be a whole number"}
+    if not cid:
+        return {"ok": False, "error": "no chat to look in"}
+    if want is not None:
+        rows = db.query(
+            "SELECT * FROM approvals WHERE id = ? AND conversation_id = ?",
+            (want, cid))
+    else:
+        rows = db.query(
+            "SELECT * FROM approvals WHERE conversation_id = ? "
+            "ORDER BY id DESC LIMIT 10", (cid,))
+    out = []
+    for row in rows:
+        ap = gates._public(row, settings)
+        status = _APPROVAL_STATUS.get(ap["status"])
+        if status is None:
+            status = "executed" if ap["result_ok"] else "failed"
+        raw = ap.get("result")
+        res: dict = raw if isinstance(raw, dict) else {}
+        entry = {"id": ap["id"], "tool": ap["tool"], "status": status,
+                 "what": str(ap.get("what") or "")[:200],
+                 "args": ap.get("args") or {}}
+        if status == "executed":
+            entry["result"] = str(
+                res.get("stdout") or res.get("message")
+                or res.get("path") or "ok")[:300]
+        elif status == "failed":
+            entry["error"] = str(res.get("error") or "failed")[:300]
+        out.append(entry)
+    return {"ok": True,
+            "approvals": guard.mask_result(settings, out)}
+
+
 def _search_documents(db: Database, settings: Settings, args: dict) -> dict:
     matches = documents.search_documents(db, str(args.get("query", "")))
     return {"ok": True, "matches": matches}
@@ -1619,6 +1684,7 @@ _HANDLERS = {
     "list_dir": _list_dir,
     "remember": _remember,
     "request_credential": _request_credential,
+    "approval_status": _approval_status,
     "search_documents": _search_documents,
     "web_search": _web_search,
     "save_document": _save_document,
@@ -1862,14 +1928,31 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     args, refusal = _resolve_ref_args(settings, name, args)
     if refusal is not None:
         return refusal
+    # CV-2: a service whose token was rejected earlier in this run stays
+    # paused (no call, no approval card) until a new token is saved.
+    svc = auth_pause.service_for_tool(name)
+    if svc is not None and auth_pause.is_paused(svc[0], _run_key(gate)):
+        return {"ok": False, "paused": True, "auth_failed": True,
+                "error": f"{svc[0]} token expire/invalid hai — {svc[0]} "
+                         "work is paused for this task until a new token "
+                         "is saved in the card. Other work can go on."}
     with browser.bot_scope(getattr(gate, "bot_id", None)):
         result = _run_tool_dispatch(
             db, settings, name, args, actor=actor, gate=gate,
             skill=skill, audit_events=audit_events)
+    if (svc is not None and isinstance(result, dict)
+            and result.get("auth_failed") is True):
+        auth_pause.pause(svc[0], _run_key(gate))
+        audit.log_event(
+            db, actor=actor, kind="credential", action="auth-failed",
+            target=svc[0], detail=f"auth failed for {svc[0]}, "
+                                  "re-auth requested", status="error")
     # CAPTURE: nothing a tool returns reaches the model, the chat
     # history or the screen with a secret in it (the audit log was the
     # only place masked before).
-    return guard.mask_result(settings, result)
+    # AR-3: the text of a file the user asked to read keeps its name=value
+    # lines (that is the content asked for); cookies still never pass.
+    return guard.mask_result(settings, result, pairs=name != "read_file")
 
 
 def _run_tool_dispatch(db: Database, settings: Settings, name: str,
@@ -1932,6 +2015,11 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
     if _suppress_ctx is not None:
         _suppress_ctx.__enter__()
     handler = _HANDLERS.get(name)
+    if name == "approval_status":
+        # The chat comes from the gate (server-side), never the model.
+        args = {k: v for k, v in (args or {}).items()
+                if k != "_conversation_id"}
+        args["_conversation_id"] = getattr(gate, "conversation_id", None)
     # Lane G: MCP tools (mcp__<server>__<tool>) have no static
     # handler — they dispatch to mcp_servers.call_tool.
     is_mcp = name.startswith("mcp__")
@@ -2160,19 +2248,36 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                             with contextlib.suppress(ImportError):
                                 from . import browser as _browser
                                 dom = _browser.current_page(settings)
-                        what, why, files, kind = gates.describe_tool_call(
-                            name, args or {}, dom=dom)
-                        approval = gates.create_approval(
-                            db, tool=name, args=args or {}, what=what, why=why,
-                            files=files, kind=kind, source=gate.origin,
-                            run_id=gate.run_id,
-                            conversation_id=gate.conversation_id,
+                        # AR-2: the same command fired again while its card
+                        # is still waiting gets that card back — never a
+                        # second card, never a second execution.
+                        waiting = gates.find_pending(
+                            db, name, args or {}, gate.conversation_id,
                             settings=settings)
-                        result = {"ok": False,
-                                  "error": "needs approval — the user must approve "
-                                           "this exact action first",
-                                  "approval_id": approval["id"],
-                                  "approval": approval}
+                        if waiting is not None:
+                            result = {
+                                "ok": False,
+                                "error": "needs approval — already pending "
+                                         f"on card #{waiting['id']}: the "
+                                         "user must approve that card; no "
+                                         "new card was made",
+                                "approval_id": waiting["id"],
+                                "approval": waiting,
+                                "already_pending": True}
+                        else:
+                            what, why, files, kind = gates.describe_tool_call(
+                                name, args or {}, dom=dom)
+                            approval = gates.create_approval(
+                                db, tool=name, args=args or {}, what=what,
+                                why=why, files=files, kind=kind,
+                                source=gate.origin, run_id=gate.run_id,
+                                conversation_id=gate.conversation_id,
+                                settings=settings)
+                            result = {"ok": False,
+                                      "error": "needs approval — the user must "
+                                               "approve this exact action first",
+                                      "approval_id": approval["id"],
+                                      "approval": approval}
         else:
             # Direct execution: a direct API call (no gate), a schedule
             # (standing approval), or a read. Permission and injection

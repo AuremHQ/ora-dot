@@ -1,0 +1,132 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import ApprovalCard from "./ApprovalCard";
+import type { Approval } from "../api/client";
+
+afterEach(() => cleanup());
+
+function make(over: Partial<Approval>): Approval {
+  return {
+    id: 7,
+    kind: "change",
+    tool: "shell",
+    args: { command: "curl localhost" },
+    what: "Run: curl localhost",
+    why: "",
+    files: [],
+    total_bytes: 0,
+    status: "executed",
+    confirmations: 1,
+    confirmations_required: 1,
+    source: "chat",
+    run_id: "r1",
+    conversation_id: "c1",
+    undo_until: null,
+    undoable: false,
+    created_at: "2026-12-16T00:00:00Z",
+    ...over,
+  };
+}
+
+const noop = () => undefined;
+
+function show(a: Approval, extra: Record<string, unknown> = {}) {
+  return render(
+    <ApprovalCard approval={a} onApprove={noop} onReject={noop} onUndo={noop} {...extra} />,
+  );
+}
+
+describe("ApprovalCard final states (AR-5)", () => {
+  it("executed + ok: says executed with a one-line result", () => {
+    show(make({ result_ok: true, result: { ok: true, stdout: "hello\nsecond line" } }));
+    expect(screen.getByText(/Approved — Run: curl localhost/)).toBeTruthy();
+    expect(screen.getByText(/hello/)).toBeTruthy();
+    expect(screen.queryByText(/second line/)).toBeNull();
+    expect(screen.queryByText(/Failed/)).toBeNull();
+  });
+
+  it("executed but the run failed: says FAILED with the reason, not approved-ok", () => {
+    show(make({ result_ok: false, result: { ok: false, error: "connection refused" } }));
+    expect(screen.getByText(/Failed — Run: curl localhost/)).toBeTruthy();
+    expect(screen.getByText(/connection refused/)).toBeTruthy();
+  });
+
+  it("a decided card has no Approve or Deny button to click again", () => {
+    show(make({ result_ok: true, result: { ok: true } }));
+    expect(screen.queryByRole("button", { name: /^approve/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /deny/i })).toBeNull();
+  });
+
+  it("see in chat: shown only when the caller can open the chat, and calls it", () => {
+    const open = vi.fn();
+    show(make({ result_ok: true, result: { ok: true } }), { onSeeInChat: open });
+    fireEvent.click(screen.getByRole("button", { name: /see in chat/i }));
+    expect(open).toHaveBeenCalledWith("c1");
+    cleanup();
+    show(make({ result_ok: true, result: { ok: true } }));
+    expect(screen.queryByRole("button", { name: /see in chat/i })).toBeNull();
+  });
+
+  it("no see-in-chat link without a conversation id", () => {
+    show(make({ conversation_id: null, result_ok: true, result: { ok: true } }), {
+      onSeeInChat: vi.fn(),
+    });
+    expect(screen.queryByRole("button", { name: /see in chat/i })).toBeNull();
+  });
+
+  it("result text is shown as text, never as markup", () => {
+    show(make({ result_ok: true, result: { ok: true, stdout: "<img src=x onerror=alert(1)>" } }));
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("an old row with no recorded outcome still reads as approved", () => {
+    show(make({}));
+    expect(screen.getByText(/Approved — Run: curl localhost/)).toBeTruthy();
+    expect(screen.queryByText(/Failed/)).toBeNull();
+  });
+
+  it("rejected card still reads Denied", () => {
+    show(make({ status: "rejected" }));
+    expect(screen.getByText(/Denied — Run: curl localhost/)).toBeTruthy();
+  });
+});
+
+import { approveOutcome } from "./ApprovalCard";
+
+describe("approveOutcome (what the app tells the user after a click)", () => {
+  it("success only when it ran ok", () => {
+    const o = approveOutcome({ ok: true, approval: make({ result_ok: true, result: { ok: true } }) });
+    expect(o.kind).toBe("success");
+    expect(o.text).toMatch(/Successfully done/);
+  });
+  it("a failed run is NEVER called successful", () => {
+    const o = approveOutcome({
+      ok: true,
+      approval: make({ result_ok: false, result: { ok: false, error: "no such file" } }),
+    });
+    expect(o.kind).toBe("error");
+    expect(o.text).not.toMatch(/Successfully done/);
+    expect(o.text).toMatch(/failed/i);
+    expect(o.text).toMatch(/no such file/);
+  });
+  it("a second click on a finished card says already executed, nothing re-ran", () => {
+    const o = approveOutcome({ ok: false, error: "approval is already executed" });
+    expect(o.kind).toBe("info");
+    expect(o.text).toMatch(/already executed/i);
+    expect(o.text).toMatch(/not run again/i);
+  });
+  it("any other error is passed on as an error", () => {
+    const o = approveOutcome({ ok: false, error: "approval 9 not found" });
+    expect(o.kind).toBe("error");
+    expect(o.text).toMatch(/not found/);
+  });
+  it("first delete confirmation is not a success", () => {
+    const o = approveOutcome({
+      ok: true,
+      approval: make({ status: "awaiting_second", kind: "delete" }),
+      note: "First confirmation recorded — confirm once more to delete.",
+    });
+    expect(o.kind).toBe("info");
+  });
+});

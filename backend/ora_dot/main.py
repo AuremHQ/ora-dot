@@ -15,7 +15,16 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browser, google_calendar, models, pairing, scheduler, tokenizer, triggers
+from . import (
+    browser,
+    google_calendar,
+    guard,
+    models,
+    pairing,
+    scheduler,
+    tokenizer,
+    triggers,
+)
 from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router,
@@ -98,6 +107,11 @@ def create_app() -> FastAPI:
         # process guard in scheduler.start_scheduler_loop means a
         # second lifespan entry shares the one running loop instead
         # of starting a duplicate.
+        # AR-3: clean old rows that already hold a session cookie or a
+        # key=value secret. Reported in the audit log (counts only);
+        # never fatal to startup.
+        with contextlib.suppress(sqlite3.Error, OSError):
+            guard.redact_stored(app.state.db, app.state.settings)
         task = None
         poll_task = None
         calendar_task = None

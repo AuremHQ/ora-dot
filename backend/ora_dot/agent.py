@@ -30,12 +30,14 @@ from datetime import datetime
 
 from . import (
     audit,
+    auth_pause,
     bots,
     citations,
     claim_guard,
     context,
     documents,
     gates,
+    guard,
     guard_pipeline,
     intent_rules,
     memory,
@@ -341,7 +343,21 @@ def credential_requests_from_actions(actions) -> list[dict]:
     found: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for a in actions or []:
-        if not isinstance(a, dict) or a.get("tool") != "request_credential":
+        if not isinstance(a, dict):
+            continue
+        # CV-2: a service rejected the saved token — reopen the card.
+        # The service comes from the TOOL NAME (github_*), never from
+        # the result text, so a page cannot name another service.
+        svc = auth_pause.service_for_tool(str(a.get("tool") or ""))
+        r0 = a.get("result")
+        if (svc is not None and isinstance(r0, dict)
+                and r0.get("auth_failed") is True):
+            if svc not in seen:
+                seen.add(svc)
+                found.append({"service": svc[0], "kind": svc[1],
+                              "reason": "token expire/invalid hai"})
+            continue
+        if a.get("tool") != "request_credential":
             continue
         res = a.get("result")
         if not isinstance(res, dict) or res.get("ok") is not True:
@@ -544,7 +560,10 @@ def get_history(db: Database, conversation_id: str) -> list[dict]:
         "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id",
         (conversation_id,),
     )
-    return [{"role": r["role"], "content": r["content"]} for r in rows]
+    # A saved tool result (an approved card's outcome) goes to the model
+    # as a labelled note, never as an unlabelled user message.
+    return [{"role": "user" if r["role"] == "tool" else r["role"],
+             "content": r["content"]} for r in rows]
 
 
 def _tool_name(schema: dict) -> str:
@@ -1172,6 +1191,7 @@ async def _run_chat_async_core(
     bot: dict | None = None,
     sim_path: str | None = None,
     sim_new_reason: str | None = None,
+    resume_actions: list[dict] | None = None,
 ) -> dict:
     """Async chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -1236,10 +1256,12 @@ async def _run_chat_async_core(
         cid = "tmp-" + uuid.uuid4().hex[:12]
     if run is not None:
         run.conversation_id = cid
-    if persist:
+    # AR-1: a resumed turn (an approved card woke the chat) has no new
+    # user message — the tool-result note is already saved.
+    if persist and resume_actions is None:
         save_message(db, cid, "user", message)
     if run is not None:
-        run.user_message_saved = persist
+        run.user_message_saved = persist and resume_actions is None
 
     registry = skill_registry if skill_registry is not None else skills.load_skills()
     # A bot only sees its own skill subset (empty = all skills). The
@@ -1504,7 +1526,7 @@ async def _run_chat_async_core(
         # model gets only the system prompt and answers nothing —
         # a temp turn would silently reply to an empty question.
         messages.append({"role": "user", "content": message})
-    actions: list[dict] = []
+    actions: list[dict] = list(resume_actions or [])
     # The gate for this turn: a user chat by default, a schedule's
     # standing approval when the scheduler passes its own gate.
     if gate is None:
@@ -2310,6 +2332,9 @@ async def _run_chat_async_core(
     # actions / audit keep the tool details as metadata; the saved
     # and returned reply is clean natural text only.
     reply = sanitize_user_reply(reply, structured)
+    # AR-3: a cookie / key=value secret the model quoted never reaches
+    # the saved chat or the screen.
+    reply = guard.mask_secrets(settings, reply)
     if persist:
         save_message(db, cid, "assistant", reply)
         turn_memory.record(db, settings, cid, actor, actions)
