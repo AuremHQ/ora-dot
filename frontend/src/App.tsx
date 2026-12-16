@@ -415,7 +415,10 @@ export default function App() {
 
   useEffect(() => {
     try {
-      if (conversationId) {
+      // An old read-only chat is a view, never the restored main
+      // chat: keeping its id here trapped every reload in the
+      // disabled "Old chat — read-only" input (2026-12-15).
+      if (conversationId && !readOnly) {
         window.localStorage.setItem(
           "ora-dot-conversation-id",
           conversationId,
@@ -426,7 +429,7 @@ export default function App() {
     } catch {
       // Storage unavailable — the chat still works this session.
     }
-  }, [conversationId]);
+  }, [conversationId, readOnly]);
 
   function newChat() {
     // Explicit user action only — nothing ever clears a chat on its own.
@@ -747,6 +750,7 @@ export default function App() {
     if (fresh) {
       setChat([]);
       setConversationId(null);
+      setReadOnly(false);
     }
     if (voice) {
       setSection("voice");
@@ -973,6 +977,7 @@ export default function App() {
             }
             if (s.result.conversation_id) {
               setConversationId(s.result.conversation_id);
+              setReadOnly(false);
               // Lane B: the server now knows the message ids — merge
               // them into the local messages by position, so Edit /
               // Regenerate can target one exact message. Actions and
@@ -1657,7 +1662,10 @@ export default function App() {
       );
       // A temporary chat has no stored conversation — its throwaway
       // id is never kept.
-      if (r.conversation_id && !temporary) setConversationId(r.conversation_id);
+      if (r.conversation_id && !temporary) {
+        setConversationId(r.conversation_id);
+        setReadOnly(false);
+      }
       setRunning(r);
     } catch (e) {
       // Part E spec 8: a turn that never started gets a failure
@@ -1689,6 +1697,8 @@ export default function App() {
     if (running || sending) return;
     setChat([]);
     setConversationId(null);
+    // Clear returns to the main chat — its input is always writable.
+    setReadOnly(false);
     setError("");
   }
 
@@ -1830,6 +1840,10 @@ export default function App() {
         })),
       );
       setConversationId(d.id);
+      // Read-only belongs to the opened chat only: a normal chat
+      // opened after an old one must be writable again, and an old
+      // one opened here must be read-only.
+      setReadOnly(!!d.read_only);
       // Phase 1: same as loadConversation — the thread's bot wins.
       setActiveBotId(d.bot_id || "main");
       // Lane A (3.2): reopening a chat with a stored summary shows
@@ -2235,6 +2249,10 @@ export default function App() {
   const headerTitle =
     SECTIONS.find((s) => s.id === section)?.label ??
     (section === "settings" ? "Settings" : "Chat");
+  // Mic/Send merge (Teji, 2026-12-15, phone screenshot): one button
+  // slot at the end of the composer row. Empty input shows the
+  // dictation mic; typing (or attaching) converts it to Send.
+  const showSend = input.trim().length > 0 || attachments.length > 0;
 
   if (setupNeeded === null) {
     return (
@@ -2564,6 +2582,10 @@ export default function App() {
             {/* NOTE (rebase onto #45): no Scheduler pill here —
                 #45's preview-match test forbids it in the top bar;
                 scheduler state lives in ScheduledTasksPane. */}
+            {/* Jarvis talk lives in the top header (Teji,
+                2026-12-15) — ComposerVoice portals its toggle
+                into this slot; it no longer crowds the composer. */}
+            <span className="jarvis-slot" ref={setJarvisSlot} />
             <button
               type="button"
               className="icon-btn approvals-btn"
@@ -3369,6 +3391,26 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                {readOnly && (
+                  <p className="note" role="status">
+                    Old chat — read-only. New messages go in the main
+                    chat.{" "}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="read-only-back"
+                      onClick={() => {
+                        newChat();
+                        window.setTimeout(
+                          () => composerRef.current?.focus(),
+                          0,
+                        );
+                      }}
+                    >
+                      Back to the main chat
+                    </button>
+                  </p>
+                )}
                 <div className="input-row">
                   <span className="plus-wrap">
                     <button
@@ -3472,7 +3514,6 @@ export default function App() {
                       </span>
                     )}
                   </span>
-                  <span className="mic-slot" ref={setMicSlot} />
                   <input
                     ref={fileRef}
                     type="file"
@@ -3490,7 +3531,13 @@ export default function App() {
                       bots={bots}
                       activeBotId={activeBotId}
                       disabled={!!running || sending}
-                      onSelect={switchBot}
+                      onSelect={(id: string) => {
+                        switchBot(id);
+                        window.setTimeout(
+                          () => composerRef.current?.focus(),
+                          0,
+                        );
+                      }}
                       onEdit={(id) => {
                         if (sidebarCollapsed) toggleSidebar();
                         setBotEditRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
@@ -3535,24 +3582,23 @@ export default function App() {
                     aria-label="Ask Dot"
                     disabled={ollamaDown || liveVoiceActive || readOnly}
                   />
-                  <span
-                    className="jarvis-slot"
-                    ref={setJarvisSlot}
-                  />
-                  <button
-                    type="button"
-                    className="send"
-                    onClick={() => send()}
-                    disabled={
-                      (!input.trim() && attachments.length === 0) ||
-                      sending ||
-                      !!running ||
-                      ollamaDown ||
-                      liveVoiceActive
-                    }
-                  >
-                    Send
-                  </button>
+                  {showSend ? (
+                    <button
+                      type="button"
+                      className="send"
+                      onClick={() => send()}
+                      disabled={
+                        sending ||
+                        !!running ||
+                        ollamaDown ||
+                        liveVoiceActive
+                      }
+                    >
+                      Send
+                    </button>
+                  ) : (
+                    <span className="mic-slot" ref={setMicSlot} />
+                  )}
                 </div>
                 {/* Lane A (3.7): context meter — real usage of this
                     conversation against the window, from the server.
@@ -3587,7 +3633,10 @@ export default function App() {
                 )}
                 <ComposerVoice
                   conversationId={conversationId}
-                  onConversationId={setConversationId}
+                  onConversationId={(id: string) => {
+                    setConversationId(id);
+                    setReadOnly(false);
+                  }}
                   onVoiceUser={(text) =>
                     setChat((c) => [...c, { role: "user", content: text }])
                   }
@@ -3610,6 +3659,7 @@ export default function App() {
                   onLiveActiveChange={setLiveVoiceActive}
                   jarvisSlot={jarvisSlot}
                   micSlot={micSlot}
+                  micVisible={!showSend}
                   disabled={sending || !!running || ollamaDown}
                 />
               </div>

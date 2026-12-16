@@ -78,13 +78,18 @@ export interface ComposerVoiceProps {
   /** Live voice started / ended — the composer disables Send + the
    * input while live (the voice turn owns the run slot). */
   onLiveActiveChange: (active: boolean) => void;
-  /** Slot inside the input card next to Send where the Jarvis P2P
-   * talk toggle renders (Teji, 2026-12-14). Null until mounted —
-   * the toggle then renders inline in the voice row. */
+  /** Slot in the top header where the Jarvis P2P talk toggle
+   * renders (Teji, 2026-12-15). Null until mounted — the toggle
+   * then renders inline in the voice row. */
   jarvisSlot?: HTMLElement | null;
-  /** Slot inside the input card next to the + button where the
-   * dictation mic renders (Teji, 2026-12-14). */
+  /** Slot at the end of the composer row where the dictation mic
+   * renders while the input is empty (mic/Send merge, Teji
+   * 2026-12-15). */
   micSlot?: HTMLElement | null;
+  /** False while the merged button shows Send instead of the mic.
+   * Dictation already running keeps the mic visible so it can be
+   * stopped. Default true. */
+  micVisible?: boolean;
   /** A text run is running, or Ollama is down. */
   disabled: boolean;
 }
@@ -190,8 +195,8 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
     props.onTypeInstead();
   };
 
-  // Jarvis P2P realtime talk toggle (Teji, 2026-12-14): sits inside
-  // the input card next to Send, labelled so it is unmistakably the
+  // Jarvis P2P realtime talk toggle: sits in the top header
+  // (Teji, 2026-12-15), labelled so it is unmistakably the
   // Jarvis talk control. While the local speech engine is not
   // installed the toggle stays clickable and says so plainly —
   // it never fakes a live session.
@@ -270,9 +275,11 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
   return (
     <div className="composer-voice">
       <div className="composer-voice-row">
-        {props.micSlot
-          ? createPortal(micControls, props.micSlot)
-          : micControls}
+        {props.micVisible === false && !dictating
+          ? null
+          : props.micSlot
+            ? createPortal(micControls, props.micSlot)
+            : micControls}
         {props.jarvisSlot
           ? createPortal(jarvisToggle, props.jarvisSlot)
           : jarvisToggle}
