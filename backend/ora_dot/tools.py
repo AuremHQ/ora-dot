@@ -193,6 +193,20 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "approval_status",
+            "description": "Check what happened to an approval card in THIS chat: pending, executed, failed or cancelled, with a one-line result. Call it before saying a command ran or failed. Give an id for one card, or no id for the latest cards.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "description": "The approval number (optional)."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_documents",
             "description": "Search the document store by title, path, or content. Returns matching documents with a short snippet.",
             "parameters": {
@@ -917,6 +931,56 @@ def _request_credential(db: Database, settings: Settings,
                     "in the chat."}
 
 
+_APPROVAL_STATUS = {"pending": "pending", "awaiting_second": "pending",
+                    "rejected": "cancelled", "expired": "cancelled",
+                    "undone": "cancelled"}
+
+
+def _approval_status(db: Database, settings: Settings,
+                     args: dict) -> dict:
+    """One honest answer to "what happened to that card?", from the
+    approvals table — the same source the claim guard reads. Scoped to
+    the chat the call came from (the conversation id is set by the
+    dispatcher, never taken from the model). Read-only; the result
+    text is masked."""
+    cid = args.get("_conversation_id")
+    want = args.get("id")
+    if want is not None and (isinstance(want, bool)
+                             or not isinstance(want, int)
+                             or not 0 < want < 2**31):
+        return {"ok": False, "error": "id must be a whole number"}
+    if not cid:
+        return {"ok": False, "error": "no chat to look in"}
+    if want is not None:
+        rows = db.query(
+            "SELECT * FROM approvals WHERE id = ? AND conversation_id = ?",
+            (want, cid))
+    else:
+        rows = db.query(
+            "SELECT * FROM approvals WHERE conversation_id = ? "
+            "ORDER BY id DESC LIMIT 10", (cid,))
+    out = []
+    for row in rows:
+        ap = gates._public(row, settings)
+        status = _APPROVAL_STATUS.get(ap["status"])
+        if status is None:
+            status = "executed" if ap["result_ok"] else "failed"
+        raw = ap.get("result")
+        res: dict = raw if isinstance(raw, dict) else {}
+        entry = {"id": ap["id"], "tool": ap["tool"], "status": status,
+                 "what": str(ap.get("what") or "")[:200],
+                 "args": ap.get("args") or {}}
+        if status == "executed":
+            entry["result"] = str(
+                res.get("stdout") or res.get("message")
+                or res.get("path") or "ok")[:300]
+        elif status == "failed":
+            entry["error"] = str(res.get("error") or "failed")[:300]
+        out.append(entry)
+    return {"ok": True,
+            "approvals": guard.mask_result(settings, out)}
+
+
 def _search_documents(db: Database, settings: Settings, args: dict) -> dict:
     matches = documents.search_documents(db, str(args.get("query", "")))
     return {"ok": True, "matches": matches}
@@ -1614,6 +1678,7 @@ _HANDLERS = {
     "list_dir": _list_dir,
     "remember": _remember,
     "request_credential": _request_credential,
+    "approval_status": _approval_status,
     "search_documents": _search_documents,
     "web_search": _web_search,
     "save_document": _save_document,
@@ -1927,6 +1992,11 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
     if _suppress_ctx is not None:
         _suppress_ctx.__enter__()
     handler = _HANDLERS.get(name)
+    if name == "approval_status":
+        # The chat comes from the gate (server-side), never the model.
+        args = {k: v for k, v in (args or {}).items()
+                if k != "_conversation_id"}
+        args["_conversation_id"] = getattr(gate, "conversation_id", None)
     # Lane G: MCP tools (mcp__<server>__<tool>) have no static
     # handler — they dispatch to mcp_servers.call_tool.
     is_mcp = name.startswith("mcp__")
