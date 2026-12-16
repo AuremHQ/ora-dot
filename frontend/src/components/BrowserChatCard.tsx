@@ -405,7 +405,12 @@ export default function BrowserChatCard({
     ) ?? safeImgSrc(run?.screenshot_url);
 
   return (
-    <article className="approval" aria-label="Browser task">
+    <article
+      className="approval"
+      aria-label="Browser task"
+      id={run ? `browser-card-${run.id}` : initialRunId ? `browser-card-${initialRunId}` : undefined}
+      tabIndex={-1}
+    >
       <h4>
         Browser task{run ? ` #${run.id}` : ""} —{" "}
         {statusLabel(run, starting)}

@@ -211,6 +211,22 @@ def get_run(db: Database, run_id: int) -> dict | None:
     return _public(row) if row else None
 
 
+ACTIVE_LIMIT = 50
+
+
+def active_runs(db: Database) -> list[dict]:
+    """Runs that are not finished: the number behind the nav Browser
+    badge. A run waiting for approval counts (it still needs the user).
+    Only id / status / chat link leave here, never the task text."""
+    rows = db.query(
+        "SELECT id, status, conversation_id FROM browser_agent_runs "
+        "ORDER BY id DESC LIMIT 500")
+    live = [r for r in rows if r["status"] not in TERMINAL_STATUSES]
+    return [{"id": r["id"], "status": r["status"],
+             "conversation_id": r["conversation_id"]}
+            for r in live[:ACTIVE_LIMIT]]
+
+
 def list_runs(db: Database, limit: int = 20) -> list[dict]:
     rows = db.query(
         "SELECT * FROM browser_agent_runs ORDER BY id DESC LIMIT ?",

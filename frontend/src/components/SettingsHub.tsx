@@ -11,9 +11,13 @@ import {
 
 export default function SettingsHub({
   initialAnchor,
+  navKey,
   render,
 }: {
   initialAnchor?: string | null;
+  /** Bumps on every navigation request, so asking for the same
+   * anchor twice still re-opens it after the user moved away. */
+  navKey?: number;
   render: (item: SettingsItem) => ReactNode;
 }) {
   const [anchor, setAnchor] = useState<string>(
@@ -26,7 +30,7 @@ export default function SettingsHub({
 
   useEffect(() => {
     if (initialAnchor) setAnchor(initialAnchor);
-  }, [initialAnchor]);
+  }, [initialAnchor, navKey]);
 
   const group = groupOf(anchor) ?? GROUPS[0];
   const items = group.items;

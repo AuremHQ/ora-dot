@@ -938,24 +938,34 @@ class EditMessageRequest(BaseModel):
 
 
 def _rerun_from(db: Database, request: Request, conversation_id: str,
-                user_text: str, skill: str | None = None) -> dict:
+                user_text: str, skill: str | None = None,
+                message_bot: str | None = None) -> dict:
     """Start a fresh run with user_text in an existing conversation
     (edit / regenerate). The caller already truncated the history
     from the re-run message onward, so run_chat_async saves this
     text as the new user message and re-reads the kept history.
-    The run keeps the conversation's bot — a re-run never changes
-    which bot answers."""
+    The re-run is answered by the bot that wrote the message being
+    re-run (`message_bot`, from its tag); an untagged message (an old
+    thread) keeps the conversation's bot."""
     registry: RunRegistry = request.app.state.runs
     row = db.query_one(
         "SELECT bot_id FROM conversations WHERE id = ?",
         (conversation_id,))
+    bot_id = row["bot_id"] if row is not None else None
+    tag_bot = None
+    if message_bot and bots.get_bot(db, message_bot) is not None:
+        # A bot deleted since falls back to the thread's bot.
+        bot_id = tag_bot = message_bot
     run = registry.create(
         message=user_text,
         conversation_id=conversation_id,
         skill=skill,
         actor=access.request_actor(request),
-        bot_id=row["bot_id"] if row is not None else None,
+        bot_id=bot_id,
     )
+    if tag_bot is not None:
+        run.tag_bot_id = tag_bot
+        run.tag_floor = bot_tags.max_message_id(db, conversation_id)
     registry.start(run, _execute_run(request.app, run))
     return run.public()
 
@@ -985,8 +995,11 @@ async def regenerate_endpoint(conversation_id: str, request: Request):
         return JSONResponse(
             {"error": "no user message to regenerate from"},
             status_code=400)
+    message_bot = bot_tags.tags_for(db, conversation_id).get(
+        last_user["id"], {}).get("bot_id")
     agent.truncate_from(db, conversation_id, last_user["id"])
-    return _rerun_from(db, request, conversation_id, last_user["content"])
+    return _rerun_from(db, request, conversation_id, last_user["content"],
+                       message_bot=message_bot)
 
 
 @chat_router.post("/api/conversations/{conversation_id}/messages/{message_id}/edit",
@@ -1012,8 +1025,11 @@ async def edit_message_endpoint(conversation_id: str, message_id: int,
     if not text:
         return JSONResponse(
             {"error": "the edited message is empty"}, status_code=400)
+    message_bot = bot_tags.tags_for(db, conversation_id).get(
+        message_id, {}).get("bot_id")
     agent.truncate_from(db, conversation_id, message_id)
-    return _rerun_from(db, request, conversation_id, text)
+    return _rerun_from(db, request, conversation_id, text,
+                       message_bot=message_bot)
 
 
 # --- Dot v2 chat table-stakes: projects + prompt library --------------
@@ -2988,6 +3004,14 @@ async def retry_browser_agent_run(run_id: int, request: Request):
     return _start_browser_agent_run(
         request, row["task"],
         conversation_id=row.get("conversation_id"))
+
+
+@browser_agent_router.get("/api/browser-agent/active")
+def active_browser_agent_runs(request: Request):
+    """Unfinished runs, for the nav Browser badge (polled by the UI).
+    Same auth as every /api route; no task text."""
+    runs = browser_agent.active_runs(_db(request))
+    return {"count": len(runs), "runs": runs}
 
 
 @browser_agent_router.get("/api/browser-agent/runs")

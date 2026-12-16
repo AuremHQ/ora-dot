@@ -1924,6 +1924,13 @@ export const api = {
       }),
     list: () =>
       req<{ runs: BrowserAgentRun[] }>("/api/browser-agent/runs"),
+    /** Non-finished runs only (awaiting_approval counts). Same token
+     * auth as every /api route. Drives the sidebar Browser badge. */
+    active: () =>
+      req<{
+        count: number;
+        runs: { id: number; status: string; conversation_id: string | null }[];
+      }>("/api/browser-agent/active"),
     get: (id: number) =>
       req<BrowserAgentRun>(`/api/browser-agent/runs/${id}`),
     secret: (
