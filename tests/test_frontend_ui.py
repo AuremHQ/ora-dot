@@ -1099,8 +1099,13 @@ def test_part_e_failure_card_and_trace_present():
     red) and offers Retry / Try another way / Details."""
     app = read_src("App.tsx")
     assert "FailureCard" in app
-    assert "trace-receipt" in app
-    assert "Steps taken" in app
+    # SPEC CHANGE (PR #157, Dec 15): the collapsed "Steps taken"
+    # receipt was removed from the chat on purpose (plain replies; see
+    # test_reply_routing_dec15::test_chat_dom_has_no_ran_timing_steps_blocks).
+    # Old pin: "trace-receipt" and "Steps taken" present. New pin: absent.
+    # The live trace lines stay.
+    assert "trace-receipt" not in app
+    assert "Steps taken" not in app
     assert "trace-live" in app
     card = read_src("components/FailureCard.tsx")
     assert "Open Ollama" in card
