@@ -40,6 +40,7 @@ from .. import (
     dpapi,
     gates,
     gmail,
+    goal_list,
     goal_runner,
     google_calendar,
     guardrails,
@@ -1470,6 +1471,12 @@ def ads_validate(body: AdValidateRequest):
 def ads_budget_check(body: AdBudgetRequest, request: Request):
     """Dry run against the Phase B caps. Reserves nothing."""
     return ad_plan.budget_check(_settings(request), body.goal_id, body.cents)
+
+
+@tools_router.get("/api/goals")
+def goals_list(request: Request, limit: int = 30):
+    """Saved goals, newest first (read-only) — the Goals page list."""
+    return {"goals": goal_list.list_goals(_settings(request), limit=limit)}
 
 
 @tools_router.get("/api/goals/active")

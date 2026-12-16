@@ -19,6 +19,8 @@ export interface GoToEntry {
   home: NewHome;
   /** Pane App opens when the command runs today. */
   section: SectionId;
+  /** Settings anchor to focus when section is "settings". */
+  settingsAnchor?: string;
 }
 
 export const GO_TO_COMMANDS: GoToEntry[] = [
@@ -37,6 +39,8 @@ export const GO_TO_COMMANDS: GoToEntry[] = [
   { id: "go-devices", label: "Go to Devices", legacyId: "devices", home: "settings.connections.devices", section: "devices" },
   { id: "go-permissions", label: "Go to Permissions", legacyId: "permissions", home: "settings.security", section: "permissions" },
   { id: "go-profile", label: "Go to Profile", legacyId: "profile", home: "settings.general", section: "profile" },
+  { id: "go-goals", label: "Go to Goals", legacyId: "goals", home: "settings.automation.goals", section: "settings", settingsAnchor: "settings.automation.goals" },
+  { id: "go-bots", label: "Go to Bots & Playbook", legacyId: "bots", home: "settings.bots", section: "settings", settingsAnchor: "settings.bots.manage" },
 ];
 
 /** Internal consistency check used by the tests and by dev builds. */

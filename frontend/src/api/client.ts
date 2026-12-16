@@ -396,6 +396,23 @@ export interface AuditEvent {
   duration_ms: number;
 }
 
+// Sidebar v3 chunk 2a: one saved goal, as the Goals page shows it.
+export interface GoalSummary {
+  goal_id: string;
+  title: string;
+  status: string;
+  current_step: number;
+  steps_total: number;
+  budget: { max_steps: number; max_minutes: number; max_questions: number };
+  budget_used: { steps: number; minutes: number; questions: number };
+  paused_reason: string | null;
+  question: string | null;
+  fail_reason: string | null;
+  active: boolean;
+  interrupted: boolean;
+  updated_at: string;
+}
+
 export interface Health {
   status: string;
   model: string;
@@ -2877,5 +2894,41 @@ export const api = {
         `/api/autopilot/download/${encodeURIComponent(model)}/resume`,
         { method: "POST", body: JSON.stringify({ consent: true }) },
       ),
+  },
+  // Sidebar v3 chunk 2a: the goal runner (Phase A/B) and its skills
+  // (C website, D customers, E ads). Same endpoints as before.
+  goals: {
+    list: (limit = 30) =>
+      req<{ goals: GoalSummary[] }>(`/api/goals?limit=${limit}`),
+    active: () =>
+      req<{ active: string | null; state: Record<string, unknown> | null }>(
+        "/api/goals/active",
+      ),
+    stop: () => req<{ ok: boolean; error?: string }>("/api/goals/stop", { method: "POST" }),
+    answer: (text: string) =>
+      req<{ ok: boolean; error?: string }>("/api/goals/answer", {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      }),
+    resume: (goal_id: string) =>
+      req<{ ok: boolean; error?: string }>("/api/goals/resume", {
+        method: "POST",
+        body: JSON.stringify({ goal_id }),
+      }),
+    startWebsite: (b: { goal_id: string; site_dir: string; brief: string }) =>
+      req<{ ok: boolean; goal_id?: string; error?: string; errors?: string[] }>(
+        "/api/goals/website",
+        { method: "POST", body: JSON.stringify(b) },
+      ),
+    startCustomers: (b: { goal_id: string; max_mails?: number }) =>
+      req<{ ok: boolean; goal_id?: string; error?: string }>("/api/goals/customers", {
+        method: "POST",
+        body: JSON.stringify(b),
+      }),
+    startAds: (b: { goal_id: string; out_dir: string; brief: string; platform: string }) =>
+      req<{ ok: boolean; goal_id?: string; error?: string }>("/api/goals/ads", {
+        method: "POST",
+        body: JSON.stringify(b),
+      }),
   },
 };
