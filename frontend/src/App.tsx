@@ -59,6 +59,7 @@ import DevicesPane from "./components/DevicesPane";
 import DocumentsPane from "./components/DocumentsPane";
 import DropInboxPane from "./components/DropInboxPane";
 import Inspector from "./components/Inspector";
+import InstallPrompt from "./components/InstallPrompt";
 import { copyTextToClipboard } from "./clipboard";
 import MemoryPane from "./components/MemoryPane";
 import NotesPane from "./components/NotesPane";
@@ -352,15 +353,48 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [chatDragging, setChatDragging] = useState(false);
   const chatDragDepth = useRef(0);
-  // Plain-paper chat: the thread always stays scrolled to the
-  // newest message (Teji, 2026-11-26 22:13) — on every new message,
-  // unconditionally, not only when already near the bottom.
+  // Plain-paper chat scroll (Teji, 2026-12-16 phone screenshot):
+  // the Generating dock sticks to the bottom card and the thread
+  // above it scrolls free. The old rule — force scrollTop to the
+  // bottom on every chat/running change — fired on every 700ms
+  // run poll, so while Dot generated the user could not scroll up
+  // at all; the thread kept snapping to the last reply. Now the
+  // thread only follows the bottom while the user is pinned there
+  // (within 120px); scrolling up unpins, scrolling back to the
+  // bottom re-pins. Opening a conversation (session restart,
+  // returning to the link, picking a chat) always lands on the
+  // latest message at the bottom.
   const threadRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
+  const pinnedToBottomRef = useRef(true);
+  const scrollThreadToBottom = useCallback(() => {
     const t = threadRef.current;
     if (t) t.scrollTop = t.scrollHeight;
-  }, [chat, running]);
+  }, []);
+  useEffect(() => {
+    if (pinnedToBottomRef.current) scrollThreadToBottom();
+    // liveText: streamed reply text grows the thread between polls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat, running, liveText]);
+  const openedConversationRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!conversationId) {
+      openedConversationRef.current = null;
+      return;
+    }
+    if (openedConversationRef.current === conversationId) return;
+    openedConversationRef.current = conversationId;
+    pinnedToBottomRef.current = true;
+    scrollThreadToBottom();
+    // Once more after layout settles (cards/images sizing in), so a
+    // restored chat really opens on its newest message.
+    const raf = window.requestAnimationFrame?.(() => {
+      if (pinnedToBottomRef.current) scrollThreadToBottom();
+    });
+    return () => {
+      if (raf !== undefined) window.cancelAnimationFrame?.(raf);
+    };
+  }, [conversationId, chat, scrollThreadToBottom]);
   // Dot v2 approvals + scheduled tasks — real server state, polled
   // with the audit log. `remaining` is the client-side 24-hour Undo
   // countdown (lane K, 4.7 — seconds left), started at Approve and
@@ -1728,7 +1762,12 @@ export default function App() {
   async function startRun(text: string, appendUser: boolean,
                           force = false) {
     if (!text || sending || running || (ollamaDown && !force)) return;
-    if (appendUser) setChat((c) => [...c, { role: "user", content: text }]);
+    // Sending your own message re-pins to the bottom: you asked,
+    // you watch the answer arrive.
+    if (appendUser) {
+      pinnedToBottomRef.current = true;
+      setChat((c) => [...c, { role: "user", content: text }]);
+    }
     setSending(true);
     setError("");
     runPromptRef.current = text;
@@ -2927,6 +2966,11 @@ export default function App() {
               className={`thread dropzone${chatDragging ? " dragging" : ""}`}
               role="log"
               aria-label="Chat history"
+              onScroll={(e) => {
+                const t = e.currentTarget;
+                pinnedToBottomRef.current =
+                  t.scrollHeight - t.scrollTop - t.clientHeight <= 120;
+              }}
               onDragOver={(e) => {
                 e.preventDefault();
                 chatDragDepth.current += 1;
@@ -3513,9 +3557,12 @@ export default function App() {
                 })}
                 {running && (
                   <>
+                  {/* Live reply text + trace stay in the thread;
+                      the Generating status bar itself lives in the
+                      dock stuck to the bottom card below, outside
+                      this scrolling thread (Teji, 2026-12-16). */}
                   <div className="running">
                     <div className="step">
-                      <b>{running.stage_label || running.stage}</b>
                       {/* Lane A (1.1): the live streamed text — the
                           SSE stream first (fastest), the polled
                           partial_reply as fallback. The cursor marks
@@ -3562,29 +3609,7 @@ export default function App() {
                           ))}
                         </div>
                       )}
-                      <small>
-                        {running.status === "queued"
-                          ? "Queued"
-                          : "Working — the first answer can take a minute."}
-                      </small>
-                      <div className="bar" aria-hidden="true">
-                        {RUN_STEPS.map((s, i) => (
-                          <span
-                            key={s}
-                            className={
-                              i < stepIndex(running.stage)
-                                ? "done"
-                                : i === stepIndex(running.stage)
-                                  ? "now"
-                                  : ""
-                            }
-                          />
-                        ))}
-                      </div>
                     </div>
-                    <button type="button" className="stop" onClick={stop}>
-                      Stop
-                    </button>
                   </div>
                   {inThreadForRun(running.run_id).map((a) => (
                     <div key={a.id} className="in-thread-approval">
@@ -3616,7 +3641,39 @@ export default function App() {
                 ))}
               </div>
             </div>
+            {running && (
+              <div className="running-dock" data-testid="generating-dock">
+                <div className="running running-dock-inner">
+                  <div className="step">
+                    <b>{running.stage_label || running.stage}</b>
+                    <small>
+                      {running.status === "queued"
+                        ? "Queued"
+                        : "Working — the first answer can take a minute."}
+                    </small>
+                    <div className="bar" aria-hidden="true">
+                      {RUN_STEPS.map((s, i) => (
+                        <span
+                          key={s}
+                          className={
+                            i < stepIndex(running.stage)
+                              ? "done"
+                              : i === stepIndex(running.stage)
+                                ? "now"
+                                : ""
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <button type="button" className="stop" onClick={stop}>
+                    Stop
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="composer-wrap">
+              <InstallPrompt />
               <div className="composer">
                 {pendingFile && (
                   <span className="chip">
