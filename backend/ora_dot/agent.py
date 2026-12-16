@@ -36,6 +36,7 @@ from . import (
     context,
     documents,
     gates,
+    guard_pipeline,
     intent_rules,
     memory,
     notes,
@@ -1811,8 +1812,8 @@ async def _run_chat_async_core(
             elif handoff_run_id is not None:
                 reply = (
                     f"Started the Browser Agent — run #{handoff_run_id}. "
-                    "Open the Browser Agent section to follow it; it "
-                    "will ask you to approve each step before it runs."
+                    "Follow it on the card in this chat; it will ask "
+                    "you to approve each step before it runs."
                 )
             else:
                 reply = (claim_guard.summarize_actions(actions)
@@ -1920,7 +1921,10 @@ async def _run_chat_async_core(
     # Applies to scheduled runs too — never gated on actor.
     if run is not None:
         run.set_stage("verifying")
-    reply, _claims = claim_guard.verify_reply_structured(reply, actions)
+    _gout = guard_pipeline.apply_guard(message, reply, actions)
+    reply, _claims = _gout.reply, _gout.claims
+    if persist:
+        guard_pipeline.log_fire(db, _gout, actor=actor, cid=cid)
     claims_rewritten = sum(1 for c in _claims if c["outcome"] == "rewritten")
     claims_reframed = sum(1 for c in _claims if c["outcome"] == "reframed")
     # T3 Stage 1 (gap 1): for turns where a web_search succeeded,
@@ -2012,8 +2016,9 @@ async def _run_chat_async_core(
                                                 settings=settings)
                 retry_reply = retry_msg.get("content", "") or ""
                 if retry_reply and not claim_guard.is_refusal(retry_reply):
-                    reply, _retry_claims = claim_guard.verify_reply(
-                        retry_reply, actions)
+                    _rr = guard_pipeline.apply_guard(
+                        message, retry_reply, actions)
+                    reply, _retry_claims = _rr.reply, _rr.claims
                     claims_rewritten += sum(
                         1 for c in _retry_claims
                         if c["outcome"] == "rewritten")
@@ -2189,6 +2194,7 @@ async def _run_chat_async_core(
                     "browser_agent_run_id": handoff_run_id,
                     "browser_agent_task": handoff_task or None,
                     "claims_rewritten": claims_rewritten,
+                    "guard": _gout.info(),
                     "claims_reframed": claims_reframed,
                     "facts_mismatched": facts_rewritten,
                     "repeated_previous": repeated_previous,
@@ -2204,8 +2210,10 @@ async def _run_chat_async_core(
         retry_claims_rewritten = 0
         retry_claims_reframed = 0
         if retry_reply:
-            reply, _retry_claims = claim_guard.verify_reply(
-                retry_reply, actions)
+            _rgout = guard_pipeline.apply_guard(message, retry_reply, actions)
+            reply, _retry_claims = _rgout.reply, _rgout.claims
+            if persist:
+                guard_pipeline.log_fire(db, _rgout, actor=actor, cid=cid)
             retry_claims_rewritten = sum(
                 1 for c in _retry_claims if c["outcome"] == "rewritten")
             retry_claims_reframed = sum(
@@ -2300,6 +2308,7 @@ async def _run_chat_async_core(
             "browser_agent_run_id": handoff_run_id,
             "browser_agent_task": handoff_task or None,
             "claims_rewritten": claims_rewritten,
+            "guard": _gout.info(),
             "claims_reframed": claims_reframed,
             "facts_mismatched": facts_rewritten,
             "repeated_previous": repeated_previous,

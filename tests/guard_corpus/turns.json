@@ -1,0 +1,109 @@
+[
+ {
+  "id": "pasted-spec-refine-hinglish",
+  "message": "ORA Dot — Sidebar Compact Refactor spec. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. \n\nIsko refine karo, kya galat hai?",
+  "model_reply": "I read through your spec and I checked the chunk order. The plan is mostly sound. Chunk 1 should land before Chunk 2 because settings depend on the alias map. I would split Chunk 2 into two PRs so each stays reviewable.",
+  "topic": [
+   "chunk",
+   "plan",
+   "settings"
+  ]
+ },
+ {
+  "id": "pasted-spec-review-english",
+  "message": "ORA Dot — Sidebar Compact Refactor spec. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. \n\nPlease review this spec and tell me the risks.",
+  "model_reply": "I reviewed the spec. I found three risks: the alias map is a single point of failure, the settings search needs keyboard access, and the nav shrink needs a revert path. I checked each against your chunk list.",
+  "topic": [
+   "risk",
+   "alias",
+   "settings"
+  ]
+ },
+ {
+  "id": "plan-sahi-hai",
+  "message": "mera plan sahi hai? pehle tests likhunga phir fix karunga phir PR.",
+  "model_reply": "Haan, order sahi hai. I checked the flow: tests first catches the bug early, fix second, PR last. Ek cheez add karo: baseline diff before the PR.",
+  "topic": [
+   "tests",
+   "pr",
+   "order"
+  ]
+ },
+ {
+  "id": "question-why",
+  "message": "Why does a guard need tool proof for every turn?",
+  "model_reply": "I looked at how the guard works. It only needs proof when a reply claims an action, such as opening a page or saving a file. A plain explanation needs no tool proof at all.",
+  "topic": [
+   "guard",
+   "proof",
+   "claim"
+  ]
+ },
+ {
+  "id": "salah-feedback",
+  "message": "Meri salah chahiye: kya main pehle backend karoon ya frontend?",
+  "model_reply": "I read your question twice. Backend first: the API shape decides the UI. I checked the usual order and it holds here as well.",
+  "topic": [
+   "backend",
+   "frontend",
+   "api"
+  ]
+ },
+ {
+  "id": "no-reply-chat-1",
+  "message": "Is spec ko dekho aur batao kya miss hai: ORA Dot — Sidebar Compact Refactor spec. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one th",
+  "model_reply": "I went through it. Missing: an undo path for the nav shrink, a rate limit on the new endpoints, and an empty state for each card. I ran the list against your own rules.",
+  "topic": [
+   "undo",
+   "rate",
+   "empty"
+  ]
+ },
+ {
+  "id": "no-reply-chat-2",
+  "message": "refine this plan: 1) tests 2) fix 3) pr 4) merge. what is missing?",
+  "model_reply": "I checked your four steps. Missing: a baseline diff of failing tests before the PR, and a revert plan after merge. I opened no files for this, it is a pure review.",
+  "topic": [
+   "baseline",
+   "revert",
+   "plan"
+  ]
+ },
+ {
+  "id": "summarise-paste",
+  "message": "ORA Dot — Sidebar Compact Refactor spec. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. Chunk 0 persists cards; Chunk 1 adds one thread with many bots; Chunk 2 moves settings into seven groups with a search box. \n\nSummarize this in five lines.",
+  "model_reply": "I summarized it. Cards persist, bots share one thread, settings get seven groups, the nav shrinks, and a palette covers every old section.",
+  "topic": [
+   "cards",
+   "bots",
+   "settings"
+  ]
+ },
+ {
+  "id": "all-claim-lines",
+  "message": "kya yeh approach theek hai? sirf sawal hai",
+  "model_reply": "I checked it. I read it. I reviewed it. I ran through it. I opened the idea in my head. The approach is fine.",
+  "topic": [
+   "approach"
+  ]
+ },
+ {
+  "id": "explain-concept",
+  "message": "explain how the repeat guard works",
+  "model_reply": "I looked at the code path. The repeat guard compares the new reply with the previous one and retries once when they are nearly identical.",
+  "topic": [
+   "repeat",
+   "previous",
+   "retry"
+  ]
+ },
+ {
+  "id": "web-free-task",
+  "message": "is plan me kaunsa step risky hai? 1 fix 2 deploy 3 rollback",
+  "model_reply": "I checked the three steps. Deploy is the risky one because rollback is last. Move the rollback plan before the deploy.",
+  "topic": [
+   "deploy",
+   "rollback"
+  ]
+ }
+]
