@@ -30,6 +30,19 @@ export function applyCards(m: ChatMessage): ChatMessage {
     } else if (c.kind === "failure") {
       const f = st.failure as RunFailure | undefined;
       if (f && typeof f === "object") out.failure = f;
+    } else if (c.kind === "credential") {
+      // Names only. A stored card never holds a value, and nothing
+      // beyond these five fields is read from it.
+      out.credential_requests = [
+        ...(out.credential_requests ?? []),
+        {
+          card_id: c.id,
+          service: typeof st.service === "string" ? st.service : "",
+          kind: typeof st.kind === "string" ? st.kind : "token",
+          reason: typeof st.reason === "string" ? st.reason : "",
+          saved: st.saved === true,
+        },
+      ];
     } else if (c.kind === "needs_setup") {
       const items = st.items as NeedsSetup[] | undefined;
       if (Array.isArray(items)) out.needs_setup = items;

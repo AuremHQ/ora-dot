@@ -74,6 +74,7 @@ import VaultPane from "./components/VaultPane";
 import VoicePane from "./components/VoicePane";
 import { SECTIONS, type SectionId } from "./sections";
 import { NeedsSetupButtons } from "./components/NeedsSetupButtons";
+import CredentialCard from "./components/CredentialCard";
 import { useCompactSidebar } from "./hooks/useCompactSidebar";
 
 /** ORA Dot — chat-first layout.
@@ -949,6 +950,15 @@ export default function App() {
                   missing_evidence: s.result!.missing_evidence ?? false,
                   browser_agent_offer: s.result!.browser_agent_offer ?? null,
                   needs_setup: s.result!.needs_setup ?? [],
+                  credential_requests: (s.result!.credential_requests ?? []).map(
+                    (r, i) => ({
+                      ...r,
+                      saved: false,
+                      card_id: s.result!.cards?.filter(
+                        (c) => c.kind === "credential",
+                      )[i]?.id,
+                    }),
+                  ),
                   browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
                   browser_agent_task: s.result!.browser_agent_task ?? null,
                   browser_card_id:
@@ -2024,7 +2034,7 @@ export default function App() {
   // Chunk 3: Ctrl+K "Open <X> card" puts a Memory / Documents / Drop
   // Inbox card in the chat. The server saves it as a message, so a
   // reload shows it again.
-  async function openCard(kind: "memory" | "documents" | "inbox") {
+  async function openCard(kind: "memory" | "documents" | "inbox" | "credential") {
     setSideOpen(false);
     try {
       const r = await api.cards.open(kind, conversationId);
@@ -2181,6 +2191,12 @@ export default function App() {
       label: "Open Documents card",
       group: "Cards",
       run: () => void openCard("documents"),
+    },
+    {
+      id: "open-credential-card",
+      label: "Add a token or key",
+      group: "Cards",
+      run: () => void openCard("credential"),
     },
     {
       id: "open-inbox-card",
@@ -3018,6 +3034,22 @@ export default function App() {
                         items={m.needs_setup}
                         onOpen={(s) => setSection(s as SectionId)}
                       />
+                      {(m.credential_requests ?? []).map((r, i) => (
+                        <CredentialCard
+                          key={r.card_id ?? `new-${i}`}
+                          service={r.service}
+                          kind={r.kind}
+                          reason={r.reason}
+                          saved={r.saved}
+                          onSaved={() => {
+                            if (conversationId && r.card_id) {
+                              void api.conversations
+                                .cardState(conversationId, r.card_id, { saved: true })
+                                .catch(() => undefined);
+                            }
+                          }}
+                        />
+                      ))}
                       {/* Dec 13 2026: browser tasks stay in THIS
                           chat window — one inline card with
                           start/stop/take-control/watch/screenshot/

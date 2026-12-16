@@ -119,4 +119,33 @@ describe("browserCardPatch", () => {
   it("is empty when there is nothing to save", () => {
     expect(browserCardPatch({})).toEqual({});
   });
+
+  it("restores a credential card: service, kind, reason, saved and its id", () => {
+    const out = applyCards(
+      msg([
+        card({
+          id: 12,
+          kind: "credential",
+          state: { service: "github", kind: "pat", reason: "read repos", saved: true },
+        }),
+      ]),
+    );
+    expect(out.credential_requests).toEqual([
+      { card_id: 12, service: "github", kind: "pat", reason: "read repos", saved: true },
+    ]);
+  });
+
+  it("a credential card with no service (user-opened) is kept empty", () => {
+    const out = applyCards(msg([card({ id: 3, kind: "credential", state: {} })]));
+    expect(out.credential_requests).toEqual([
+      { card_id: 3, service: "", kind: "token", reason: "", saved: false },
+    ]);
+  });
+
+  it("a credential card never carries a secret field through", () => {
+    const out = applyCards(
+      msg([card({ kind: "credential", state: { service: "x", credential: "SECRET" } })]),
+    );
+    expect(JSON.stringify(out.credential_requests)).not.toContain("SECRET");
+  });
 });
