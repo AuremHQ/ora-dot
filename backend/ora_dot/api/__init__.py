@@ -29,6 +29,7 @@ from .. import (
     browser,
     browser_agent,
     card_store,
+    cards_open,
     chat_history,
     citations,
     connectors,
@@ -37,6 +38,7 @@ from .. import (
     customer_mail,
     diagnostics,
     documents,
+    documents_upload,
     dpapi,
     gates,
     gmail,
@@ -54,6 +56,7 @@ from .. import (
     mcp_servers,
     media,
     memory,
+    memory_gate,
     model_integrity,
     notes,
     pairing,
@@ -817,6 +820,22 @@ def get_conversation(conversation_id: str, request: Request):
 
 class CardStateRequest(BaseModel):
     patch: dict
+
+
+class OpenCardRequest(BaseModel):
+    kind: str
+    conversation_id: str | None = None
+
+
+@chat_router.post("/api/cards/open")
+def open_card_endpoint(body: OpenCardRequest, request: Request):
+    """Ctrl+K: put a Memory / Documents / Drop Inbox card in the chat."""
+    res = cards_open.open_card(_db(request), _settings(request),
+                               body.kind, body.conversation_id)
+    audit.log_event(_db(request), actor=access.request_actor(request),
+                    kind="card", action="open", target=body.kind[:40],
+                    detail="", status="ok" if res.get("ok") else "failed")
+    return res
 
 
 @chat_router.post("/api/conversations/{conversation_id}/cards/{card_id}/state")
@@ -2230,6 +2249,7 @@ def create_memory(body: MemoryCreate, request: Request):
     audit.log_event(_db(request), actor="user", kind="memory",
                     action="approve" if item["status"] == "approved" else "propose",
                     target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
+    memory_gate.open_approval(_db(request), item, _settings(request))
     return result
 
 
@@ -2239,6 +2259,7 @@ def approve_memory(item_id: int, request: Request):
     if not result.get("ok"):
         return result
     item = result["item"]
+    memory_gate.approved(_db(request), item_id)
     audit.log_event(_db(request), actor="user", kind="memory", action="approve",
                     target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
@@ -2250,7 +2271,11 @@ def delete_memory(item_id: int, request: Request):
     if not result.get("ok"):
         return result
     item = result["item"]
-    audit.log_event(_db(request), actor="user", kind="memory", action="delete",
+    # A PROPOSED item that is deleted was rejected; an approved one is forgotten.
+    was_proposal = item["status"] == "proposed"
+    memory_gate.rejected(_db(request), item_id)
+    audit.log_event(_db(request), actor="user", kind="memory",
+                    action="reject" if was_proposal else "delete",
                     target=item["key"], detail=f"content_chars={len(item['content'])}", status="ok")
     return result
 
@@ -2296,6 +2321,30 @@ def create_document(body: DocumentCreate, request: Request):
     audit.log_event(db, actor="user", kind="document",
                     action="register" if body.path else "create",
                     target=doc["title"], detail=doc["path"], status="ok")
+    return result
+
+
+class DocumentUpload(BaseModel):
+    """POST /api/documents/upload — only these two fields are read."""
+    filename: str
+    content_base64: str
+
+
+@documents_router.post("/api/documents/upload")
+def upload_document_endpoint(body: DocumentUpload, request: Request):
+    """Text or PDF, max 10 MB (documents_upload.py). Registered above
+    /api/documents/{doc_id} so 'upload' is never read as an id."""
+    db = _db(request)
+    result = documents_upload.upload_document(
+        db, _settings(request), body.filename, body.content_base64)
+    if not result.get("ok"):
+        return result
+    doc = result["document"]
+    # Content-free audit: the title and size only, never the text.
+    audit.log_event(db, actor=access.request_actor(request), kind="document",
+                    action="upload", target=doc["title"],
+                    detail=f"chars={len(doc.get('content') or '')}",
+                    status="ok")
     return result
 
 

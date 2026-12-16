@@ -15,7 +15,10 @@ from typing import Any
 from . import audit, guard
 
 CARD_VERSION = 1
-KINDS = ("browser", "failure", "needs_setup", "vault")
+KINDS = ("browser", "failure", "needs_setup", "vault",
+         "memory", "documents", "inbox")
+# Cards a user opens on purpose (Ctrl+K). They hold VIEW state only.
+OPENABLE = ("memory", "documents", "inbox")
 STALE_AFTER_S = 600
 MAX_STATE_BYTES = 8000
 _LIVE = {"running", "queued", "pending", "awaiting_approval"}
@@ -84,8 +87,18 @@ def _clean_vault(state: dict) -> dict:
     return {"names": [n[:80] for n in names if isinstance(n, str)][:50]}
 
 
+def _clean_view(state: dict) -> dict:
+    """Memory / Documents / Drop Inbox cards: the search word and
+    nothing else. Their data is read live from the app, never copied
+    into the card."""
+    q = state.get("q")
+    return {"q": _s(q, 100)} if isinstance(q, str) and q.strip() else {}
+
+
 _CLEAN = {"browser": _clean_browser, "failure": _clean_failure,
-          "needs_setup": _clean_needs, "vault": _clean_vault}
+          "needs_setup": _clean_needs, "vault": _clean_vault,
+          "memory": _clean_view, "documents": _clean_view,
+          "inbox": _clean_view}
 
 
 def _prepare(settings, kind, state) -> dict | None:

@@ -14,3 +14,5 @@ browser-use==1.0.6
 tokenizers>=0.21,<1
 # Web search (no-refusal lane): ddgs, pinned to the version tested.
 ddgs==9.16.1
+# Documents upload (chunk 3): PDF text extraction. Pure Python, local only.
+pypdf>=5,<7

@@ -100,6 +100,7 @@ from . import (
     mcp_servers,
     media,
     memory,
+    memory_gate,
     notes,
     permissions,
     scheduler,
@@ -856,6 +857,8 @@ def _remember(db: Database, settings: Settings, args: dict) -> dict:
     if not result.get("ok"):
         return result
     item = result["item"]
+    # Chunk 3: a proposal waits in the approval engine too (badge).
+    memory_gate.open_approval(db, item, settings)
     return {
         "ok": True,
         "id": item["id"],
