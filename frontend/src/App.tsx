@@ -317,6 +317,13 @@ export default function App() {
   // remembered in localStorage).
   const { collapsed: sidebarCollapsed, toggle: toggleSidebar } =
     useCompactSidebar();
+  // Teji 2026-12-16: chat likhne lagte hi sidebar fully hide;
+  // wapas sirf top expand toggle click par (blur par nahi).
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const handleSidebarToggle = () => {
+    if (sidebarHidden) setSidebarHidden(false);
+    else toggleSidebar();
+  };
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
       return window.localStorage.getItem("ora-dot-theme") === "light"
@@ -2396,7 +2403,7 @@ export default function App() {
       label: sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
       hint: "Ctrl+B",
       group: "View",
-      run: toggleSidebar,
+      run: handleSidebarToggle,
     },
     {
       id: "toggle-activity",
@@ -2680,7 +2687,7 @@ export default function App() {
 
   return (
     <div
-      className={`app${sidebarCollapsed ? " nav-rail" : ""}${activityOpen ? "" : " inspector-closed"}${sideOpen ? " side-open" : ""}`}
+      className={`app${sidebarHidden ? " nav-hidden" : ""}${sidebarCollapsed ? " nav-rail" : ""}${activityOpen ? "" : " inspector-closed"}${sideOpen ? " side-open" : ""}`}
     >
       <Sidebar
         section={section}
@@ -2734,15 +2741,19 @@ export default function App() {
           <button
             type="button"
             className="icon-btn sidebar-toggle"
-            onClick={toggleSidebar}
-            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={handleSidebarToggle}
+            aria-label={
+              sidebarHidden || sidebarCollapsed
+                ? "Expand sidebar"
+                : "Collapse sidebar"
+            }
             title={
-              sidebarCollapsed
+              sidebarHidden || sidebarCollapsed
                 ? "Expand sidebar (Ctrl+B)"
                 : "Collapse sidebar (Ctrl+B)"
             }
           >
-            {sidebarCollapsed ? "»" : "«"}
+            {sidebarHidden || sidebarCollapsed ? "»" : "«"}
           </button>
           <img className="header-logo" src="/icon-192.png" alt="" />
           <h1>{headerTitle}</h1>
@@ -3966,7 +3977,11 @@ export default function App() {
                       inputRef.current = el;
                     }}
                     value={input}
-                    onChange={(e) => setInput(e.target.value)}
+                    onFocus={() => setSidebarHidden(true)}
+                    onChange={(e) => {
+                      setSidebarHidden(true);
+                      setInput(e.target.value);
+                    }}
                     onKeyDown={(e) => {
                       // Chunk 6: "/" opens the palette only as the first
                       // character of an empty box, and is not typed.
