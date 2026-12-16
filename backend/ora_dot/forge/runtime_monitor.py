@@ -128,6 +128,18 @@ class _RecordingBroker:
         return result
 
 
+def probe_payload(manifest: dict) -> dict:
+    """Probe payload = input_schema ka sample (F2 gates.sample_payload),
+    {"probe": True} nahi — asal skill required field maangti hai
+    (payload["text"]), probe payload par woh crash hoti aur achhi
+    skill bhi probe fail ho jati thi."""
+    try:
+        from .gates import sample_payload
+        return sample_payload(manifest.get("input_schema") or {})
+    except Exception:
+        return {}
+
+
 def behavior_probe(code: str, manifest_data: dict, workdir=None,
                    timeout_s: float = 10) -> dict:
     """Skill ko isolated subprocess me chala kar dekho (P1 probe).
@@ -178,7 +190,7 @@ def behavior_probe(code: str, manifest_data: dict, workdir=None,
     recording = _RecordingBroker(skill_broker.SkillBroker(broker_manifest))
     result = skill_broker.run_skill(
         entry, recording, timeout_s=timeout_s,
-        payload={"probe": True})
+        payload=probe_payload(manifest))
     if recording.escapes:
         return {"ok": False, "escapes": recording.escapes,
                 "calls": recording.calls,

@@ -5,6 +5,8 @@ Alag module hai taaki F2/F3 lanes ke files se takraav na ho;
 forge/api.py sirf is router ko include karta hai.
 """
 
+import itertools
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -48,17 +50,62 @@ def _card_from_body(body: dict) -> dict:
         lint=body.get("lint"))
 
 
+# Pending Darja2 cards (wiring): card bante hi yahan rukti hai taaki
+# ForgedSkillApprovalCard screen par dikhe; approve/deny par hat ti
+# hai. In-memory hai — restart par pending card gayab, register
+# kuch nahi hota (safe taraf).
+_pending_ids = itertools.count(1)
+
+
+def _pending(request: Request) -> dict:
+    store = getattr(request.app.state, "forge_pending_cards", None)
+    if store is None:
+        store = {}
+        request.app.state.forge_pending_cards = store
+    return store
+
+
 @router.post("/api/forge/darja2/card")
 async def darja2_card(request: Request):
+    body = await request.json()
     try:
-        return {"card": _card_from_body(await request.json())}
+        card = _card_from_body(body)
     except (ManifestError, darja2.ApprovalError) as exc:
         return _refused(exc)
+    card_id = f"darja2-{next(_pending_ids)}"
+    _pending(request)[card_id] = {"id": card_id, "card": card,
+                                  "body": body}
+    return {"card": card, "id": card_id}
+
+
+@router.get("/api/forge/darja2/pending")
+def darja2_pending(request: Request):
+    return {"cards": [{"id": item["id"], "card": item["card"]}
+                      for item in _pending(request).values()]}
+
+
+@router.post("/api/forge/darja2/deny")
+async def darja2_deny(request: Request):
+    body = await request.json()
+    removed = _pending(request).pop(str(body.get("id", "")), None)
+    if removed is None:
+        return JSONResponse(status_code=404,
+                            content={"error": "unknown pending card"})
+    return {"denied": removed["id"]}
 
 
 @router.post("/api/forge/darja2/approve", status_code=201)
 async def darja2_approve(request: Request):
     body = await request.json()
+    pending_id = str(body.get("id", ""))
+    if pending_id:
+        item = _pending(request).get(pending_id)
+        if item is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": "unknown pending card"})
+        body = {**item["body"],
+                "approver": body.get("approver", "")}
     try:
         card = darja2.approve(_card_from_body(body),
                               approver=str(body.get("approver", "")))
@@ -66,6 +113,8 @@ async def darja2_approve(request: Request):
     except (ManifestError, RegistryError,
             darja2.ApprovalError) as exc:
         return _refused(exc)
+    if pending_id:
+        _pending(request).pop(pending_id, None)
     return {"skill": entry, "card": card}
 
 
