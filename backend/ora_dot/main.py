@@ -12,10 +12,20 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browser, google_calendar, models, pairing, scheduler, tokenizer, triggers
+from . import (
+    browser,
+    error_shape,
+    google_calendar,
+    models,
+    pairing,
+    scheduler,
+    tokenizer,
+    triggers,
+)
 from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router,
@@ -158,6 +168,9 @@ def create_app() -> FastAPI:
             browser.close_worker()
 
     app = FastAPI(title="ORA dot", version="0.1.0", lifespan=lifespan)
+    # CV-4: a 422 never echoes the request body (a posted secret).
+    app.add_exception_handler(RequestValidationError,
+                              error_shape.validation_error_handler)
     app.state.db = db
     app.state.settings = settings
     app.state.adapter = OllamaAdapter(settings)
