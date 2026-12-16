@@ -764,6 +764,9 @@ def _messages_with_bot_tags(db: Database, conversation_id: str) -> list[dict]:
     """The thread's messages; each carries bot_id / bot_name when a
     bot is known to have written or answered it."""
     messages = agent.get_history_with_ids(db, conversation_id)
+    # P2: a reopened chat keeps its source cards — saved citations
+    # re-attach to the message that cited them (marker in its text).
+    citations.attach_to_messages(db, conversation_id, messages)
     tags = bot_tags.tags_for(db, conversation_id)
     for m in messages:
         t = tags.get(m["id"])

@@ -235,6 +235,9 @@ export interface Citation {
   doc_id: number;
   title: string;
   excerpt: string;
+  // P2 claim-level: the sentence this citation supports, so the
+  // source card renders under its claim. "" when unknown.
+  claim?: string;
 }
 
 // One chat run: its real stage, its terminal state, and the three
