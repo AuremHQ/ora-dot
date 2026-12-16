@@ -16,3 +16,5 @@ tokenizers>=0.21,<1
 ddgs==9.16.1
 # Documents upload (chunk 3): PDF text extraction. Pure Python, local only.
 pypdf>=5,<7
+# Auth V2 Phase 1: argon2id password hashing (users/invite/login).
+argon2-cffi>=23
