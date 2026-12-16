@@ -135,6 +135,7 @@ USER_SCOPED_TABLES = frozenset({
     "watched_folders", "chat_history", "turn_memory", "house_rules",
     "playbooks", "skills_installed", "media_items", "downloads",
     "customer_records", "invoices", "sessions", "devices",
+    "mu_notes",  # multi-user wiring: /api/me notes (user_id pinned)
 })
 
 _FORBIDDEN_WHERE = re.compile(
@@ -507,6 +508,56 @@ def migrate_add_user_id(conn: sqlite3.Connection, tables: Iterable[str],
     return {"backup": str(backup), "row_counts_before": before,
             "row_counts_after": after, "migrated": migrated,
             "skipped_missing": skipped, "owner_user_id": owner_user_id}
+
+
+def merge_mu_notes_into_notes(conn: sqlite3.Connection,
+                              backup_path: str | Path) -> dict:
+    """G2 note (mu_notes orphan band): Phase 2 migration ke baad member
+    notes mu_notes se real notes table me user_id ke saath merge.
+
+    Shartein: notes par user_id pehle se ho (migrate_add_user_id chala
+    ho) warna MigrationError — aadha merge kabhi nahi. Backup pehle,
+    ek transaction, marker table se idempotent (dobara chalane par
+    duplicate nahi), row-count verify: notes badhe = merged rows.
+    mu_notes rows delete NAHI hote (rollback ke liye bache rehte hain);
+    unhe hatana alag GO ka kaam hai."""
+    existing = _table_names(conn)
+    if "mu_notes" not in existing:
+        return {"merged": 0, "skipped": "mu_notes table nahi hai"}
+    if "notes" not in existing or "user_id" not in _columns(conn, "notes"):
+        raise MigrationError(
+            "notes.user_id nahi hai — pehle migrate_add_user_id chalao")
+    backup = backup_database(conn, backup_path)
+    before = conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+    try:
+        conn.execute("BEGIN")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS mu_notes_merged ("
+            " mu_id INTEGER PRIMARY KEY, notes_id INTEGER NOT NULL)")
+        rows = conn.execute(
+            "SELECT id, user_id, title, body, created_at FROM mu_notes"
+            " WHERE id NOT IN (SELECT mu_id FROM mu_notes_merged)"
+            " ORDER BY id").fetchall()
+        for mu_id, user_id, title, body, created_at in rows:
+            validate_user_id(str(user_id))
+            cur = conn.execute(
+                "INSERT INTO notes (title, body, tags, created_at,"
+                " updated_at, user_id) VALUES (?,?,?,?,?,?)",
+                (title or "Untitled", body or "", "", created_at,
+                 created_at, str(user_id)))
+            conn.execute("INSERT INTO mu_notes_merged VALUES (?,?)",
+                         (mu_id, cur.lastrowid))
+        after = conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+        if after != before + len(rows):
+            raise MigrationError(
+                f"row count mismatch: before={before} after={after}"
+                f" merged={len(rows)}")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"backup": str(backup), "merged": len(rows),
+            "notes_before": before, "notes_after": after}
 
 
 def restore_from_backup(db_path: str | Path, backup_path: str | Path) -> None:

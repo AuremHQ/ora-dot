@@ -74,6 +74,17 @@ tunnel that forwards a chosen Host) could forge either. Now:
   other path answers the pairing page (public static PWA assets
   and the pairing bootstrap excepted — they carry no user data).
 
+Multi-user v2 wiring (2026-12-16): a valid ``od_user_session``
+cookie (auth_v2, DB-verified on EVERY request — suspend/revoke is
+instant) attaches ``request.state.user`` as the actor. The owner
+role gets the whole app; a member is confined to /auth/*, /api/me/*,
+POST /api/chat and their own chat-run polling — every other /api/*
+path answers 404, so owner data does not even leak its existence.
+Desktop token / paired device are the owner's own machine/phone and
+keep full access exactly as before. Public auth doors (login, invite
+claim, reset) keep the Origin check; cookie mutations keep Phase 0
+CSRF (od_csrf), admin45 included.
+
 Honest limit, stated plainly: the Host header is not a secret, and
 this module does not try to make it one — the session/token, the
 Origin check and the CSRF token do the real work. A caller that
@@ -136,6 +147,25 @@ _PUBLIC_PATHS = ("/api/pairing/claim", "/api/pairing/status",
 # enforces loopback (host check), so a public/tunnel hostname
 # never reaches a hook.
 _HOOK_PATH_PREFIX = "/api/hooks/"
+# Multi-user v2: auth_v2 session cookie + its public doors. Login /
+# invite claim / reset have no session yet, so like pairing claim
+# they keep Origin + auth_v2 rate limit, no CSRF token to bind to.
+USER_SESSION_COOKIE = "od_user_session"
+_PUBLIC_AUTH_PATHS = ("/auth/login", "/auth/invite/claim",
+                      "/auth/reset/request", "/auth/reset/confirm")
+
+
+def _member_allowed(path: str, method: str) -> bool:
+    """Member confinement allowlist. Everything else under /api/ is
+    404 for a member — owner surfaces do not leak existence."""
+    if path.startswith("/auth/") or path == "/api/me" \
+            or path.startswith("/api/me/"):
+        return True
+    if path == "/api/chat" and method == "POST":
+        return True
+    if path.startswith("/api/chat/runs/"):
+        return True  # run ownership re-checked in the route (multiuser)
+    return False
 # Paths that are documentation, not data — still token-gated.
 _DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
 
@@ -366,9 +396,18 @@ def request_device(request: Request) -> dict | None:
     return getattr(request.state, "device", None)
 
 
+def request_user(request: Request) -> dict | None:
+    """The DB-verified auth_v2 user behind this request, if any."""
+    return getattr(request.state, "user", None)
+
+
 def request_actor(request: Request) -> str:
-    """The audit actor for this request: device:<name> for a paired
-    phone, desktop for the desktop token, ora-dot for the rest."""
+    """The audit actor for this request: user:<id> for an auth_v2
+    session, device:<name> for a paired phone, desktop for the
+    desktop token, ora-dot for the rest."""
+    user = request_user(request)
+    if user is not None:
+        return f"user:{user['id']}"
     device = request_device(request)
     if device is not None:
         return f"device:{device['name']}"
@@ -423,6 +462,25 @@ def _csrf_ok(request: Request) -> bool:
     header = request.headers.get(CSRF_HEADER) or ""
     return bool(cookie and header
                 and hmac.compare_digest(cookie, header))
+
+
+_AUTH_SERVICE_CACHE: dict[str, object] = {}
+
+
+def _lazy_auth_service(db):
+    """auth_v2 service for the app DB when main.py did not install
+    one. Lazy import: an install without argon2-cffi keeps working
+    exactly as before, user sessions simply never verify."""
+    path = str(getattr(db, "path", "") or "")
+    if not path:
+        return None
+    if path not in _AUTH_SERVICE_CACHE:
+        try:
+            from .auth_v2 import AuthService
+            _AUTH_SERVICE_CACHE[path] = AuthService(path)
+        except Exception:
+            _AUTH_SERVICE_CACHE[path] = None
+    return _AUTH_SERVICE_CACHE[path]
 
 
 class DeviceAuthMiddleware(BaseHTTPMiddleware):
@@ -490,12 +548,31 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
                         and request.cookies.get(DEVICE_COOKIE)):
                     legacy_cookie_device = device
 
+        # Multi-user v2: od_user_session, DB-verified every request.
+        # Verified even beside a desktop cookie so the owner can use
+        # the admin panel from the desktop browser after /auth/login.
+        user_actor = None
+        user_cookie = request.cookies.get(USER_SESSION_COOKIE)
+        if user_cookie:
+            auth_svc = getattr(request.app.state, "auth_v2", None)
+            if auth_svc is None and db is not None:
+                auth_svc = _lazy_auth_service(db)
+                if auth_svc is not None:
+                    request.app.state.auth_v2 = auth_svc
+            if auth_svc is not None:
+                with contextlib.suppress(Exception):
+                    user_actor = auth_svc.verify_session(user_cookie)
+            if user_actor is not None:
+                request.state.user = user_actor
+
         path = request.url.path
         is_hook = path.startswith(_HOOK_PATH_PREFIX)
-        is_public = (path in _PUBLIC_PATHS or is_hook)
+        is_public = (path in _PUBLIC_PATHS or is_hook
+                     or path in _PUBLIC_AUTH_PATHS)
         header_authed = desktop_header_ok or device_header_ok
         cookie_authed = (desktop_cookie_ok or session is not None
-                         or legacy_cookie_device is not None)
+                         or legacy_cookie_device is not None
+                         or user_actor is not None)
         # The real desktop browser, before it holds any cookie: a
         # loopback peer on a loopback Host with no proxy headers.
         local_desktop = is_local_desktop_request(request)
@@ -534,15 +611,20 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             elif device is not None:
                 request.state.device = device
                 request.state.auth_kind = "device"
+            elif user_actor is not None:
+                request.state.auth_kind = "user"
             response = await call_next(request)
             self._set_desktop_cookie(request, response, desktop_token,
                                      had_cookie=bool(cookie_token)
                                      and desktop_ok)
-            if desktop_ok or device is not None or local_desktop:
+            if (desktop_ok or device is not None or local_desktop
+                    or user_actor is not None
+                    or path.startswith("/auth/")):
                 self._apply_csrf_cookie(request, response, settings)
             return response
 
-        if not (path.startswith("/api/") or path in _DOC_PATHS):
+        if not (path.startswith("/api/") or path.startswith("/auth/")
+                or path in _DOC_PATHS):
             # The app itself (or a static asset): the real desktop
             # gets it, a paired phone gets it, anyone else gets the
             # pairing page. A forged loopback/testserver Host from a
@@ -553,6 +635,13 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
                 self._set_desktop_cookie(request, response, desktop_token,
                                          had_cookie=bool(cookie_token)
                                          and desktop_ok)
+                self._apply_csrf_cookie(request, response, settings)
+                return response
+            if device is None and user_actor is not None:
+                # Signed-in user (owner or member) gets the app shell;
+                # API confinement below decides what data they reach.
+                request.state.auth_kind = "user"
+                response = await call_next(request)
                 self._apply_csrf_cookie(request, response, settings)
                 return response
             if device is None:
@@ -584,6 +673,17 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             self._apply_session_cookie(request, response, settings, db,
                                        session, legacy_cookie_device)
+            self._apply_csrf_cookie(request, response, settings)
+            return response
+
+        if user_actor is not None:
+            if (user_actor.get("role") != "owner"
+                    and not _member_allowed(path, request.method)):
+                # Member confinement: 404, no existence leak, audited.
+                _log_denied(request, "member confinement")
+                return JSONResponse({"error": "not found"}, status_code=404)
+            request.state.auth_kind = "user"
+            response = await call_next(request)
             self._apply_csrf_cookie(request, response, settings)
             return response
 

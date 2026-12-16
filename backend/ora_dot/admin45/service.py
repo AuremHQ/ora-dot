@@ -98,6 +98,19 @@ class AdminService:
             raise AdminError("invite role must be admin or member")
         if role == "admin" and actor.role != "owner":
             raise AdminError("only the owner can invite an admin", 403)
+        delegate = getattr(self.store, "identity_delegate", False)
+        if delegate:
+            # Wired app: identity is auth_v2 (name, not email) and the
+            # invite is auth_v2's 24h one-time token. "email" here is
+            # only a label for the panel; claim picks the real name.
+            label = (email or "").strip()
+            token = self.store.create_invite(label, role, actor_id)
+            self.store.audit(actor_id, "invite.create", label,
+                             f"role={role} via=auth_v2")
+            return {"email": label, "role": role, "invite_token": token,
+                    "expires_hours":
+                        getattr(self.store, "invite_ttl_hours", 24),
+                    "claim_path": "/auth/invite/claim"}
         email = email.strip().lower()
         if "@" not in email or "." not in email.split("@")[-1]:
             raise AdminError("invalid email")
@@ -111,6 +124,9 @@ class AdminService:
                 "expires_hours": 72}
 
     def accept_invite(self, token: str, password: str) -> dict:
+        if getattr(self.store, "identity_delegate", False):
+            raise AdminError(
+                "claim via POST /auth/invite/claim (auth_v2)", 400)
         if len(password) < 10:
             raise AdminError("password must be at least 10 characters")
         got = self.store.consume_invite(token)
@@ -179,10 +195,19 @@ class AdminService:
         killed = self.sessions.revoke_all_sessions(user_id)
         self.store.audit(actor_id, "user.reset_password", user_id,
                          f"sessions_revoked={killed}")
-        return {"reset_token": token, "expires_hours": 24,
-                "sessions_revoked": killed}
+        out = {"reset_token": token, "expires_hours": 24,
+               "sessions_revoked": killed}
+        minutes = getattr(self.store, "reset_expires_minutes", None)
+        if minutes:  # wired app: auth_v2 reset link, 30 min
+            out["expires_minutes"] = minutes
+            out["expires_hours"] = minutes / 60
+            out["confirm_path"] = "/auth/reset/confirm"
+        return out
 
     def complete_reset(self, token: str, new_password: str) -> dict:
+        if getattr(self.store, "identity_delegate", False):
+            raise AdminError(
+                "confirm via POST /auth/reset/confirm (auth_v2)", 400)
         if len(new_password) < 10:
             raise AdminError("password must be at least 10 characters")
         user_id = self.store.consume_reset(token)

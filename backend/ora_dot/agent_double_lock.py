@@ -130,6 +130,40 @@ def visible_tools(ctx: UserContext, all_tools: Iterable[str]) -> list[str]:
     return [t for t in all_tools if not is_owner_only_tool(t)]
 
 
+# G1 (Lock 1 prompt assembly): member turn me agent ko owner-scope
+# context kabhi nahi milta. Member ke paas Phase 1-5 me workspace /
+# shell / browser / code-exec band hai (roadmap locked), aur owner ke
+# stores (memory, profile, documents, notes, chats, files, connected
+# services) padhne wala har tool bhi band hai — sirf public web search
+# bacha, jo kisi ka personal data nahi chhuta. Allow-list hai, deny-list
+# nahi: naya tool default band rahega jab tak yahan na jude.
+MEMBER_ALLOWED_TOOLS = frozenset({"web_search"})
+
+
+def filter_tools_for_ctx(ctx: UserContext,
+                         all_tools: Iterable[str]) -> list[str]:
+    """Tool schemas jo is ctx ke prompt me ja sakte hain."""
+    if ctx.is_owner:
+        return list(all_tools)
+    return [t for t in all_tools if t in MEMBER_ALLOWED_TOOLS]
+
+
+def tool_allowed_for_ctx(ctx: UserContext, tool_name: str) -> bool:
+    """Execution-time Lock 1: model invented / unlisted tool maange to
+    bhi member ke liye band (Lock 2 ToolGate iske upar dusri deewar)."""
+    if ctx.is_owner:
+        return True
+    return tool_name in MEMBER_ALLOWED_TOOLS
+
+
+def member_system_block(ctx: UserContext, own_items: Iterable[Any],
+                        audit_sink: Optional[Callable | list] = None) -> str:
+    """Member system-prompt block: refusal instruction + server identity
+    + SIRF member ke apne items. Foreign item (owner ka bhi) drop +
+    audit — assemble_prompt wahi guarantee deta hai."""
+    return assemble_prompt(ctx, own_items, audit_sink=audit_sink)
+
+
 @dataclass(frozen=True)
 class ToolDecision:
     allowed: bool

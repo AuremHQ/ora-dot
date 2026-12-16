@@ -53,7 +53,13 @@ from . import (
     turn_memory,
     turn_timing,
 )
+from .agent_double_lock import (
+    filter_tools_for_ctx,
+    member_system_block,
+    tool_allowed_for_ctx,
+)
 from .config import Settings
+from .user_wall import UserContext
 from .database import Database
 from .house_rules import HOUSE_RULES
 from .models import OllamaAdapter, OllamaError, needs_continuation
@@ -1233,6 +1239,8 @@ async def _run_chat_async_core(
     sim_path: str | None = None,
     sim_new_reason: str | None = None,
     resume_actions: list[dict] | None = None,
+    member_ctx: dict | None = None,
+    member_items: list[dict] | None = None,
 ) -> dict:
     """Async chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -1276,6 +1284,17 @@ async def _run_chat_async_core(
     user stopped the run). A cancelled run saves NO reply text — the
     history gets the cancellation marker instead.
     """
+    # G1 Lock 1: member turn kabhi owner-scope nahi. Persist band
+    # (owner conversations me kuch nahi), bot band (owner ke bot
+    # instructions member prompt me nahi), owner context sources
+    # neeche har jagah member par skip hain.
+    _member = bool(member_ctx) and member_ctx.get("role") != "owner"
+    _member_user_ctx = (UserContext(str(member_ctx["user_id"]), "user")
+                        if _member else None)
+    if _member:
+        persist = False
+        bot = None
+        resume_actions = None
     turn_timing.begin_turn(enabled=persist)
     timer = audit.Timer()
     # Phase 1 (bot roster): the bot this turn runs as. None means the
@@ -1318,6 +1337,11 @@ async def _run_chat_async_core(
     skill = skills.match_skill(message, registry, explicit=skill_name)
     skill_tools = [s for s in tools.TOOL_SCHEMAS
                    if s["function"]["name"] in skill.tools]
+    if _member:
+        _allowed = set(filter_tools_for_ctx(
+            _member_user_ctx, [_tool_name(s) for s in skill_tools]))
+        skill_tools = [s for s in skill_tools
+                       if _tool_name(s) in _allowed]
     # Lane G: tools from enabled MCP servers join the skill's tools.
     # A dead server hides its tools (empty list) — it never breaks
     # the turn. MCP tools are named mcp__<server>__<tool> and run
@@ -1325,9 +1349,10 @@ async def _run_chat_async_core(
     # A dead server hides its tools (empty list) — it never breaks
     # the turn. tool_schemas swallows per-server failures itself; only
     # a failed import or a malformed registry can still escape.
-    with contextlib.suppress(ImportError, AttributeError):
-        from . import mcp_servers
-        skill_tools = skill_tools + mcp_servers.tool_schemas(settings)
+    if not _member:
+        with contextlib.suppress(ImportError, AttributeError):
+            from . import mcp_servers
+            skill_tools = skill_tools + mcp_servers.tool_schemas(settings)
     # Pasted-text review (Dec 15): a long paste with a review/check/
     # explain-this ask is answered from the pasted text itself. The
     # search tools are stripped for this turn only — searching the
@@ -1356,7 +1381,7 @@ async def _run_chat_async_core(
     # the API layer starts the drive after this turn finishes.
     handoff_run_id = None
     handoff_task = ""
-    if (skill.name == "general-assistant" and actor not in ("schedule", "browser-agent")
+    if (not _member and skill.name == "general-assistant" and actor not in ("schedule", "browser-agent")
             and claim_guard.is_handoff_confirmation(message, prev_assistant)):
         handoff_task = _handoff_task(_history_all) or message
         if handoff_task:
@@ -1369,7 +1394,8 @@ async def _run_chat_async_core(
     # a deterministic marker sentence + a result flag for the UI
     # button. The model is never the only carrier of the offer.
     offer_browser_agent = bool(
-        skill.name == "general-assistant"
+        not _member
+        and skill.name == "general-assistant"
         and not pasted_review
         and handoff_run_id is None
         and claim_guard.wants_browser_offer(
@@ -1380,7 +1406,7 @@ async def _run_chat_async_core(
     # passages. Every other turn is general mode: no citation
     # instruction, no document list — just a one-line hint.
     doc_scoped = "document" in (message or "").lower()
-    rag_mode = skill.name in citations.DOCUMENT_SKILLS or doc_scoped
+    rag_mode = (not _member) and (skill.name in citations.DOCUMENT_SKILLS or doc_scoped)
     # The bot's identity goes into the prompt as its own block, right
     # after the skill line: name + job + the user's instructions for
     # it (capped like the Profile pane's custom instructions). The
@@ -1408,24 +1434,26 @@ async def _run_chat_async_core(
            "Use search_documents only if the user asks about their "
            "saved documents.")
         + "\n\n"
-        + skill_inventory_text(registry)
-        + "\n\n"
+        + ("" if _member else skill_inventory_text(registry) + "\n\n")
         + capability_summary_text(skill)
         + "\n\n"
-        + connected_services_text(settings, db, skill)
-        + "\n\n"
+        + ("" if _member else connected_services_text(settings, db, skill) + "\n\n")
         + LOCATION_RULE
         + "\n\n"
-        + SELF_ABILITY_RULE
-        + "\n\n"
-        + CAMERA_RULE
-        + "\n\n"
-        + machine_context_text(
+        + ("" if _member else SELF_ABILITY_RULE + "\n\n" + CAMERA_RULE + "\n\n")
+        + (("You serve one signed-in member on a shared Ora Dot. "
+            "You have no access to the owner's computer, files, "
+            "chats or accounts, and no tool for them this turn. "
+            + clock_line() + " Never guess today's date or time.")
+           if _member else machine_context_text(
             settings,
             [_tool_name(s) for s in skill_tools]
             if pasted_review else list(skill.tools or []),
-            bot_id=bot_id)
+            bot_id=bot_id))
     )
+    if _member:
+        system_prompt += "\n\n" + member_system_block(
+            _member_user_ctx, member_items or [])
     if pasted_review:
         system_prompt += (
             "\n\nThe user pasted a long text and asked you to review "
@@ -1452,7 +1480,7 @@ async def _run_chat_async_core(
     # to go to EVERY skill, which made every casual greeting look like
     # a document turn (and fed the "No sources" flag on plain chat).
     context_parts: list[str] = []
-    mem = memory.approved_context(db, limit=MEMORY_CONTEXT_LIMIT)
+    mem = "" if _member else memory.approved_context(db, limit=MEMORY_CONTEXT_LIMIT)
     if mem:
         context_parts.append(
             "What you know about the user (approved memory — the user "
@@ -1462,7 +1490,7 @@ async def _run_chat_async_core(
     # language preference (Profile pane). One line, fail-soft when
     # the owner is not set up yet.
     with contextlib.suppress(sqlite3.Error, AttributeError, TypeError):
-        prof = profile.get_profile(db)
+        prof = {} if _member else profile.get_profile(db)
         owner = (prof or {}).get("owner") or {}
         bits = []
         if owner.get("name"):
@@ -1483,7 +1511,7 @@ async def _run_chat_async_core(
                 "Documents in the store — use search_documents to find "
                 "one, read_file to read it:\n" + lines
             )
-    if skill.name in ("notes-organize", "workspace-plan"):
+    if not _member and skill.name in ("notes-organize", "workspace-plan"):
         note_rows = notes.list_notes(db)[:30]
         if note_rows:
             lines = "\n".join(
@@ -1501,7 +1529,7 @@ async def _run_chat_async_core(
     # prompt, capped so a long instruction cannot flood the context.
     # A temporary chat reads them the same way — they are the user's
     # standing preference, not part of the chat being kept.
-    instructions, persona = _custom_instructions(db)
+    instructions, persona = (None, None) if _member else _custom_instructions(db)
     # A named bot answers as itself, not as the Profile pane's
     # persona — the persona line is the main bot's only.
     if persona and bot_id == bots.MAIN_BOT_ID:
@@ -1548,7 +1576,7 @@ async def _run_chat_async_core(
     num_ctx = settings.num_ctx_for(chat_model)
     with turn_timing.timed("tokenizer_ms"):
         counter = tokenizer.get_counter(settings.data_dir, chat_model)
-    summary = context.get_summary(db, cid)
+    summary = "" if _member else context.get_summary(db, cid)
     with turn_timing.timed("prompt_build_ms"):
         messages, usage, dropped_history = context.build_prompt_messages(
             system_prompt, history, summary,
@@ -1837,6 +1865,16 @@ async def _run_chat_async_core(
                 name = fn.get("name", "")
                 raw_args = fn.get("arguments", {})
                 args = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
+                if _member and not tool_allowed_for_ctx(
+                        _member_user_ctx, name):
+                    messages.append(
+                        {"role": "tool",
+                         "content": json.dumps(
+                             {"ok": False,
+                              "error": "out_of_scope: tool not "
+                                       "available for this user"},
+                             default=str)})
+                    continue
                 if run is not None and name in READING_TOOLS:
                     run.set_stage("reading")
                 # SIM: a retry of a failed call with identical args
@@ -1989,7 +2027,7 @@ async def _run_chat_async_core(
     # with the real listing.
     # A structured (JSON) reply goes through the claim guard instead,
     # which rewrites a listing the model made up.
-    _req = (None if (forced_reply or handoff_run_id is not None
+    _req = (None if (_member or forced_reply or handoff_run_id is not None
                      or (reply or "").lstrip().startswith("{")
                      or "list_dir" not in skill.tools
                      or any(isinstance(a.get("result"), dict)
@@ -2241,6 +2279,16 @@ async def _run_chat_async_core(
                         continue
                     # Part E spec 18: same live trace as the main
                     # loop — the line goes up before the call runs.
+                    if _member and not tool_allowed_for_ctx(
+                            _member_user_ctx, rname):
+                        retry_messages.append(
+                            {"role": "tool",
+                             "content": json.dumps(
+                                 {"ok": False,
+                                  "error": "out_of_scope: tool not "
+                                           "available for this user"},
+                                 default=str)})
+                        continue
                     rtrace_id = (run.trace_start(
                         rname, trace.label_for(rname, rargs))
                         if run is not None else None)

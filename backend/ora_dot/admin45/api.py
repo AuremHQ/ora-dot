@@ -1,9 +1,8 @@
-"""FastAPI router for the admin panel. NOT wired into main.py here —
-Phase 0-3 lanes own main.py right now; integration is one line there:
-``app.include_router(build_admin_router(service, current_actor))``
-where ``current_actor(request) -> user_id | None`` comes from the
-Phase 0-3 session auth. Every mutation requires the CSRF double-submit
-header; errors are generic where enumeration matters.
+"""FastAPI router for the admin panel. Wired by multiuser.install()
+(owner-only actor from the DB-verified auth_v2 session). Every
+mutation requires the Phase 0 CSRF double-submit header (od_csrf
+cookie echoed in x-csrf-token; access.py middleware checks the same
+token first); errors are generic where enumeration matters.
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ def build_admin_router(service: AdminService, current_actor) -> APIRouter:
         return actor
 
     def guard_csrf(request: Request) -> None:
-        if not csrf_ok(request.cookies.get("csrf_token"),
+        if not csrf_ok(request.cookies.get("od_csrf"),
                        request.headers.get("x-csrf-token")):
             raise AdminError("csrf check failed", 403)
 
