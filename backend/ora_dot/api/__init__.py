@@ -24,6 +24,7 @@ from .. import (
     agent,
     app_settings,
     audit,
+    auth_pause,
     bot_tags,
     bots,
     browser,
@@ -4225,6 +4226,10 @@ def save_vault_card_credential(body: VaultCardCredential,
     if not result.get("ok"):
         return result
     account = result["account"]
+    # CV-2: a fresh token un-pauses that service.
+    paused_svc = auth_pause.service_for_site(account["site"])
+    if paused_svc:
+        auth_pause.clear(paused_svc)
     audit.log_event(db, actor="user", kind="vault", action="card-save",
                     target=f"{account['site']} {account['account_id']}",
                     detail="", status="ok")

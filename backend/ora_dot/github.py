@@ -152,11 +152,19 @@ class GitHubClient:
             data = {}
         if status == 200:
             return {"ok": True, "data": data}
+        if status == 401:
+            return {"ok": False, "auth_failed": True,
+                    "error": "github token expire/invalid hai — GitHub "
+                             "rejected it (401). Save a new token in the "
+                             "card; GitHub work is paused until then"}
         if status == 403:
-            return {"ok": False,
-                    "error": "GitHub refused access (403) — the token "
-                             "cannot see this organisation or repository; "
-                             "check the token's scopes"}
+            return {"ok": False, "auth_failed": True,
+                    "error": "github token expire/invalid hai ya "
+                             "permission kam hai — GitHub refused access "
+                             "(403): the token cannot see this "
+                             "organisation or repository; check the "
+                             "token's scopes. GitHub work is paused until "
+                             "a new token is saved"}
         if status == 404:
             return {"ok": False,
                     "error": "GitHub: not found (404) — no such "
