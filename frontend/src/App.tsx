@@ -43,6 +43,7 @@ import SecretsCard from "./components/SecretsCard";
 import TriggersCard from "./components/TriggersCard";
 import PluginsCard from "./components/PluginsCard";
 import MediaCard from "./components/MediaCard";
+import ProactiveCard from "./components/ProactiveCard";
 import DocumentsCard from "./components/DocumentsCard";
 import InboxCard from "./components/InboxCard";
 import { applyCards } from "./cards";
@@ -427,6 +428,35 @@ export default function App() {
     }
     if (last) loadConversation(last);
   }, []);
+
+  // Chunk 7: Dot speaks first. When a proactive message lands in
+  // the open thread, reload it so the card shows without a refresh.
+  // Never while a reply is running — that poll owns the thread then.
+  useEffect(() => {
+    if (!conversationId || readOnly) return;
+    let seen = -1;
+    const tick = () => {
+      api.notifications
+        .list(false)
+        .then((r) => {
+          const mine = r.notifications.filter(
+            (n) => n.kind !== "approval" && n.job_state !== "working" &&
+              (!n.thread_id || n.thread_id === conversationId),
+          );
+          const top = mine.length ? Math.max(...mine.map((n) => n.id)) : 0;
+          if (seen >= 0 && top > seen && !running) {
+            void loadConversation(conversationId);
+          }
+          seen = Math.max(seen, top);
+        })
+        .catch(() => undefined);
+    };
+    tick();
+    const id = window.setInterval(tick, 15000);
+    return () => window.clearInterval(id);
+    // loadConversation is a plain function; conversationId is the key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId, readOnly, running]);
 
   useEffect(() => {
     try {
@@ -3185,7 +3215,7 @@ export default function App() {
                           second Start press there. */}
                       {(m.cards ?? [])
                         .filter((c) =>
-                          ["memory", "documents", "inbox", "notes", "vault", "triggers", "plugins", "media"].includes(
+                          ["memory", "documents", "inbox", "notes", "vault", "triggers", "plugins", "media", "proactive"].includes(
                             c.kind,
                           ),
                         )
@@ -3222,6 +3252,15 @@ export default function App() {
                             />
                           ) : c.kind === "triggers" ? (
                             <TriggersCard key={c.id} />
+                          ) : c.kind === "proactive" ? (
+                            <ProactiveCard
+                              key={c.id}
+                              state={{
+                                kind: typeof c.state?.kind === "string" ? c.state.kind : undefined,
+                                title: typeof c.state?.title === "string" ? c.state.title : undefined,
+                                body: typeof c.state?.body === "string" ? c.state.body : undefined,
+                              }}
+                            />
                           ) : c.kind === "plugins" ? (
                             <PluginsCard key={c.id} />
                           ) : c.kind === "media" ? (

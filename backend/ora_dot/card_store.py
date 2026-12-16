@@ -18,7 +18,7 @@ from . import audit, guard
 CARD_VERSION = 1
 KINDS = ("browser", "failure", "needs_setup", "vault",
          "memory", "documents", "inbox", "credential",
-         "notes", "triggers", "plugins", "media")
+         "notes", "triggers", "plugins", "media", "proactive")
 # Cards a user opens on purpose (Ctrl+K). They hold VIEW state only.
 OPENABLE = ("memory", "documents", "inbox", "credential",
             "notes", "vault", "triggers", "plugins", "media")
@@ -123,12 +123,26 @@ def _clean_credential(state: dict) -> dict:
     return out
 
 
+def _clean_proactive(state: dict) -> dict:
+    """A proactive message card: which notification, what kind, and
+    the title/body Dot said. Nothing else survives."""
+    out: dict = {}
+    nid = state.get("notification_id")
+    if isinstance(nid, int) and not isinstance(nid, bool):
+        out["notification_id"] = nid
+    for key, n in (("kind", 40), ("title", 300), ("body", 500)):
+        if isinstance(state.get(key), str) and state[key].strip():
+            out[key] = _s(state[key].strip(), n)
+    return out
+
+
 _CLEAN = {"browser": _clean_browser, "failure": _clean_failure,
           "needs_setup": _clean_needs, "vault": _clean_vault,
           "memory": _clean_view, "documents": _clean_view,
           "inbox": _clean_view, "credential": _clean_credential,
           "notes": _clean_view, "triggers": lambda state: {},
-          "plugins": lambda state: {}, "media": _clean_view}
+          "plugins": lambda state: {}, "media": _clean_view,
+          "proactive": _clean_proactive}
 
 
 def _prepare(settings, kind, state) -> dict | None:
