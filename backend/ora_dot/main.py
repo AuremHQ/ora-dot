@@ -27,6 +27,7 @@ from . import (
     tokenizer,
     triggers,
 )
+from . import multiuser
 from .access import DeviceAuthMiddleware
 from .api import (
     approvals_router,
@@ -242,6 +243,15 @@ def create_app() -> FastAPI:
     # Teji's Dot logo as the PWA / home-screen PNG icons
     # (public paths in access.py; must precede the static mount).
     app.include_router(pwa_icons_router())
+    # Multi-user v2 wiring: auth_v2 (/auth/*) + admin45 owner-only
+    # (/api/admin45/*, adapter over auth_v2) + scoped own-data
+    # (/api/me/*). Member confinement lives in access.py middleware.
+    # secure_cookie: HTTPS public link par True; plain-HTTP loopback
+    # dev par browser Secure cookie gira deta, isliye public_url
+    # hone par hi True (tunnel HTTPS hai).
+    multiuser.install(
+        app, db_path=settings.db_path, data_dir=settings.data_dir,
+        secure_cookie=bool(getattr(settings, "public_url", "")))
 
     if FRONTEND_DIST.is_dir():
         # P0: index.html is served with Cache-Control: no-cache, so a

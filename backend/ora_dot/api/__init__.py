@@ -62,6 +62,7 @@ from .. import (
     media,
     memory,
     memory_gate,
+    multiuser,
     model_integrity,
     notes,
     pairing,
@@ -420,6 +421,8 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
                 persist=run.persist,
                 bot=bot,
                 resume_actions=run.resume_actions,
+                member_ctx=getattr(run, "mu_member_ctx", None),
+                member_items=getattr(run, "mu_member_items", None),
             )
             _tag_run_messages(db, run)
             if result.get("status") == "cancelled":
@@ -486,6 +489,11 @@ async def chat(body: ChatRequest, request: Request):
     gone on purpose: a 68-second answer with no Stop was the P0 finding
     this endpoint fixes."""
     db = _db(request)
+    # Multi-user double-lock at the real chat entry: member quota +
+    # cross-user tripwire + temporary (non-persistent) force.
+    denied = multiuser.gate_chat_request(request, body.message, body)
+    if denied is not None:
+        return denied
     message = body.message
     conversation_id = body.conversation_id
     speaker = (body.speaker or "").strip() or None
@@ -528,6 +536,13 @@ async def chat(body: ChatRequest, request: Request):
         persist=not body.temporary,
         bot_id=bot_id,
     )
+    actor = access.request_user(request)
+    if actor is not None:
+        run.mu_user_id = str(actor["id"])
+    # G1 Lock 1: member scope + sirf uske apne prompt items agent ko.
+    run.mu_member_ctx = multiuser.member_ctx_for_request(request)
+    run.mu_member_items = (multiuser.member_prompt_items(request)
+                           if run.mu_member_ctx else None)
     if speaker is not None and not body.temporary:
         run.tag_bot_id = speaker
         run.tag_floor = floor
@@ -538,7 +553,7 @@ async def chat(body: ChatRequest, request: Request):
 @chat_router.get("/api/chat/runs/{run_id}")
 async def get_run(run_id: str, request: Request):
     run = request.app.state.runs.get(run_id)
-    if run is None:
+    if run is None or not multiuser.run_visible(request, run):
         return JSONResponse({"error": f"run {run_id} not found"}, status_code=404)
     return run.public()
 
@@ -560,7 +575,7 @@ async def stream_run(run_id: str, request: Request):
     only source of the result."""
     registry: RunRegistry = request.app.state.runs
     run = registry.get(run_id)
-    if run is None:
+    if run is None or not multiuser.run_visible(request, run):
         return JSONResponse({"error": f"run {run_id} not found"}, status_code=404)
 
     async def _events():
@@ -616,6 +631,8 @@ async def stop_run(run_id: str, request: Request):
     registry: RunRegistry = request.app.state.runs
     run, reason = registry.request_stop(run_id)
     ack_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    if run is not None and not multiuser.run_visible(request, run):
+        return JSONResponse({"error": f"run {run_id} not found"}, status_code=404)
     if run is None:
         return JSONResponse({"error": f"run {run_id} not found"}, status_code=404)
     if reason == "requested":
@@ -1332,6 +1349,11 @@ tools_router = APIRouter()
 
 @tools_router.post("/api/tools/run")
 def run_tool_endpoint(body: ToolRequest, request: Request):
+    # Multi-user Lock 2: member ke liye owner-only tool = 404.
+    # (Middleware member ko yahan tak aane bhi nahi deta; dusri deewar.)
+    denied = multiuser.gate_tool_request(request, body.tool, body.args)
+    if denied is not None:
+        return denied
     return tools.run_tool(
         _db(request), _settings(request), body.tool, body.args,
         actor=access.request_actor(request),
