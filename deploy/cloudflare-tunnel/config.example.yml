@@ -1,0 +1,25 @@
+# ORA Dot permanent link — Cloudflare Tunnel config EXAMPLE.
+#
+# Chunk 1 of the permanent-link plan (docs/permanent-link.md).
+# This file is a template only. The real config lives on the PC at
+# %USERPROFILE%\.cloudflared\config.yml and is written by
+# setup-dot-tunnel.ps1. Never commit the real config or the tunnel
+# credentials JSON — they are secrets and stay on the PC.
+#
+# Before this can work, the auremcto.com DNS zone must be in the
+# same Cloudflare account as the tunnel, with dot.auremcto.com
+# proxied (orange cloud). A tunnel hostname only resolves publicly
+# when its DNS is Cloudflare-proxied. See docs/permanent-link.md.
+
+tunnel: <TUNNEL_ID>
+credentials-file: C:\Users\<YOU>\.cloudflared\<TUNNEL_ID>.json
+
+ingress:
+  # The one permanent link. Dot itself stays on the PC, loopback
+  # only (backend/ora_dot/config.py: host 127.0.0.1, port 8898).
+  # HTTPS ends at Cloudflare, so the phone mic works; Dot still
+  # sees plain HTTP on loopback, exactly as today.
+  - hostname: dot.auremcto.com
+    service: http://127.0.0.1:8898
+  # Everything else gets nothing.
+  - service: http_status:404
