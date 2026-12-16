@@ -38,7 +38,7 @@ export interface CredentialRequest {
 
 export interface PersistedCard {
   id: number;
-  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox" | "credential";
+  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox" | "credential" | "notes" | "triggers";
   v: number;
   state: Record<string, unknown>;
   stale: boolean;
@@ -1913,7 +1913,10 @@ export const api = {
   },
   cards: {
     /** Ctrl+K: put a Memory / Documents / Drop Inbox card in the chat. */
-    open: (kind: "memory" | "documents" | "inbox" | "credential", conversationId: string | null) =>
+    open: (
+      kind: "memory" | "documents" | "inbox" | "credential" | "notes" | "vault" | "triggers",
+      conversationId: string | null,
+    ) =>
       req<{
         ok: boolean;
         error?: string;
@@ -2544,6 +2547,26 @@ export const api = {
   // carries both confirmations. Edit rewrites one login (PUT);
   // cardCredential saves a credential a chat card collected.
   vault: {
+    // Chunk 4 Secrets card: names only (service + account name) and
+    // the platform picker data. A locked vault (423) comes back as
+    // {locked: true}, never as raw server text.
+    names: async (): Promise<{
+      names: { service: string; name: string }[];
+      services: ServiceInfo[];
+      locked?: boolean;
+    }> => {
+      try {
+        return await req<{
+          names: { service: string; name: string }[];
+          services: ServiceInfo[];
+        }>("/api/vault/names");
+      } catch (e) {
+        if (e instanceof Error && e.message.startsWith("HTTP 423")) {
+          return { names: [], services: [], locked: true };
+        }
+        throw e;
+      }
+    },
     list: () =>
       req<{ logins: VaultLogin[]; accounts: VaultAccount[] }>(
         "/api/vault",

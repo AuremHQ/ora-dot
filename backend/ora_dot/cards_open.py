@@ -14,6 +14,9 @@ _LINES = {
     "memory": ("Memory", "Here is your memory. Approve what Dot proposed, or forget what you no longer want."),
     "documents": ("Documents", "Your documents. Search, add a file (text or PDF, up to 10 MB), or open one."),
     "credential": ("Add a token or key", "Add a token, personal access token (PAT) or API key. It is saved in your vault on this PC. Dot never sees it."),
+    "notes": ("Notes", "Your notes. Search, read one, or add a new note."),
+    "vault": ("Secrets", "The names of what is saved in your vault. Values are never shown here. Add a token from the card below."),
+    "triggers": ("Triggers", "Your scheduled tasks and triggers. Pause one, or turn it back on."),
     "inbox": ("Drop Inbox", "Files that arrived in your Drop Inbox. Draft from one when you are ready."),
 }
 

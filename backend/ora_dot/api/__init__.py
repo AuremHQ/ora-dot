@@ -4197,6 +4197,19 @@ def list_vault(request: Request):
             "accounts": vault.list_accounts(db)}
 
 
+@vault_router.get("/api/vault/names")
+def list_vault_names(request: Request):
+    """Chunk 4 Secrets card: what is saved, by name only — the site and
+    the account name — plus the platform picker data. No password, no
+    token, no mask, no id."""
+    locked = _vault_locked_response(request)
+    if locked is not None:
+        return locked
+    names = [{"service": a["site"], "name": a["account_id"]}
+             for a in vault.list_accounts(_db(request))]
+    return {"names": names, "services": service_catalog.public_list()}
+
+
 @vault_router.get("/api/vault/services")
 def list_vault_services():
     """CV-5: the service catalog the credential card reads its hint
