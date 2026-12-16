@@ -114,6 +114,7 @@ READ_TOOLS = {
     # Opens a card for the user to type a secret into; changes
     # nothing and holds no secret itself.
     "request_credential",
+    "approval_status",
     "browser_open", "browser_read", "browser_screenshot",
     "browser_snapshot", "browser_wait",
 }
