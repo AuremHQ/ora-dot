@@ -204,8 +204,12 @@ def test_tools_remember_proposes_never_approves(tmp_path):
     # The model proposed it — it is NOT approved, NOT in context.
     assert memory.approved_context(db) == ""
     assert memory.list_memory(db, status="proposed")[0]["key"] == "likes"
-    # One audit row for the tool call.
-    assert audit.count_events(db) == 1
+    # Chunk 3 spec change (memory proposals go through the approval
+    # engine): the tool call's audit row PLUS the approval request row.
+    # Was `== 1`; now each row is named, which is stricter.
+    assert audit.count_events(db) == 2
+    kinds = sorted((e["kind"], e["action"]) for e in audit.list_events(db))
+    assert kinds == [("approval", "request"), ("tool", "remember")]
     # Bad kind fails plainly through the tool too.
     bad = run_tool(db, settings, "remember",
                    {"key": "x", "kind": "vibe", "content": "y"})

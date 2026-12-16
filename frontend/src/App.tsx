@@ -34,6 +34,9 @@ import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import BrowserChatCard from "./components/BrowserChatCard";
+import MemoryCard from "./components/MemoryCard";
+import DocumentsCard from "./components/DocumentsCard";
+import InboxCard from "./components/InboxCard";
 import { applyCards } from "./cards";
 import ChatExportMenu from "./components/ChatExportMenu";
 import ChatHistoryPanel from "./components/ChatHistoryPanel";
@@ -2018,6 +2021,27 @@ export default function App() {
     setFocusRunId(null);
   }, [focusRunId, section, chat]);
 
+  // Chunk 3: Ctrl+K "Open <X> card" puts a Memory / Documents / Drop
+  // Inbox card in the chat. The server saves it as a message, so a
+  // reload shows it again.
+  async function openCard(kind: "memory" | "documents" | "inbox") {
+    setSideOpen(false);
+    try {
+      const r = await api.cards.open(kind, conversationId);
+      if (!r.ok || !r.message || !r.conversation_id) {
+        setError("Could not open that card.");
+        return;
+      }
+      setSection("chat");
+      setConversationId(r.conversation_id);
+      const msg = applyCards(r.message);
+      setChat((prev) => [...prev, msg]);
+      setError("");
+    } catch {
+      setError("Could not open that card.");
+    }
+  }
+
   function startVoice() {
     setSection("voice");
     setAutoListen(true);
@@ -2145,6 +2169,25 @@ export default function App() {
     // Sidebar v3 chunk 1: an explicit registry (commandRegistry.ts),
     // not built from the nav — a section can leave the nav and its
     // command stays.
+    // Chunk 3: the chat-card home of each moved section.
+    {
+      id: "open-memory-card",
+      label: "Open Memory card",
+      group: "Cards",
+      run: () => void openCard("memory"),
+    },
+    {
+      id: "open-documents-card",
+      label: "Open Documents card",
+      group: "Cards",
+      run: () => void openCard("documents"),
+    },
+    {
+      id: "open-inbox-card",
+      label: "Open Drop Inbox card",
+      group: "Cards",
+      run: () => void openCard("inbox"),
+    },
     ...GO_TO_COMMANDS.map((c) => ({
       id: c.id,
       label: c.label,
@@ -2981,6 +3024,32 @@ export default function App() {
                           status/progress/result/approval. No
                           navigation to the Browser Agent page, no
                           second Start press there. */}
+                      {(m.cards ?? [])
+                        .filter((c) =>
+                          ["memory", "documents", "inbox"].includes(c.kind),
+                        )
+                        .map((c) => {
+                          const save = conversationId
+                            ? (patch: { q: string }) => {
+                                void api.conversations
+                                  .cardState(conversationId, c.id, patch)
+                                  .catch(() => undefined);
+                              }
+                            : undefined;
+                          return c.kind === "memory" ? (
+                            <MemoryCard key={c.id} />
+                          ) : c.kind === "documents" ? (
+                            <DocumentsCard
+                              key={c.id}
+                              initialQuery={
+                                typeof c.state?.q === "string" ? c.state.q : ""
+                              }
+                              onStateChange={save}
+                            />
+                          ) : (
+                            <InboxCard key={c.id} />
+                          );
+                        })}
                       {(m.browser_agent_offer || m.browser_agent_run_id) && (
                         <BrowserChatCard
                           task={

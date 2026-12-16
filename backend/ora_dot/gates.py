@@ -966,7 +966,13 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     # navigate anywhere; only a safe click/fill ever starts a grant.
     task_host = (task_grants.for_approval(settings, row["tool"], args)
                  if for_task and row["run_id"] else None)
-    result = executor(row["tool"], args) if executor else {"ok": True}
+    if row["tool"] == "memory_approve":
+        # Not a model tool: handled here, never through run_tool.
+        from . import memory_gate
+
+        result = memory_gate.execute(db, args)
+    else:
+        result = executor(row["tool"], args) if executor else {"ok": True}
     undo_until = None
     if result.get("ok") and undo_data is not None:
         undo_until = _iso(_now() + timedelta(seconds=UNDO_WINDOW_SECONDS))
@@ -1033,6 +1039,14 @@ def reject(db: Database, approval_id: int, actor: str = "user",
     db.execute(
         "UPDATE approvals SET status = 'rejected', decided_at = ? WHERE id = ?",
         (_iso(_now()), approval_id))
+    if row["tool"] == "memory_approve":
+        from . import memory_gate
+
+        try:
+            memory_gate.reject_item(
+                db, int(json.loads(row["args_json"] or "{}").get("item_id")))
+        except (TypeError, ValueError):
+            pass
     clean_reason = (reason or "").strip()
     detail = f"kind={row['kind']}"
     if clean_reason:

@@ -26,7 +26,7 @@ export interface RanSummary {
 // running long ago (the app went away) and comes back as "interrupted".
 export interface PersistedCard {
   id: number;
-  kind: "browser" | "failure" | "needs_setup" | "vault";
+  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox";
   v: number;
   state: Record<string, unknown>;
   stale: boolean;
@@ -1821,6 +1821,34 @@ export const api = {
     remove: (id: number) =>
       req<{ ok: boolean; error?: string }>(`/api/documents/${id}`, {
         method: "DELETE",
+      }),
+    /** Chunk 3: text or PDF, up to 10 MB (the server checks again). */
+    upload: async (file: File) => {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) {
+        bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      }
+      return req<{ ok: boolean; document?: DocumentRow; error?: string }>(
+        "/api/documents/upload",
+        {
+          method: "POST",
+          body: JSON.stringify({ filename: file.name, content_base64: btoa(bin) }),
+        },
+      );
+    },
+  },
+  cards: {
+    /** Ctrl+K: put a Memory / Documents / Drop Inbox card in the chat. */
+    open: (kind: "memory" | "documents" | "inbox", conversationId: string | null) =>
+      req<{
+        ok: boolean;
+        error?: string;
+        conversation_id?: string;
+        message?: ChatMessage;
+      }>("/api/cards/open", {
+        method: "POST",
+        body: JSON.stringify({ kind, conversation_id: conversationId }),
       }),
   },
   notes: {
