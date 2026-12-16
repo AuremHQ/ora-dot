@@ -115,12 +115,42 @@ def scan_skill(source: Path | str, report_path: Path | str,
         return ScanResult(blocked=True,
                           reason=f"SkillSpector scan could not run: {e}")
     if not report_path.is_file():
-        return ScanResult(
-            blocked=True,
-            reason="SkillSpector produced no report — skill refused "
-                   f"(scanner exit {proc.returncode}: "
-                   f"{(proc.stderr or proc.stdout or '')[-300:]})",
-        )
+        # SkillSpector 2.14 on Windows refuses --output ("Safe
+        # file output is unsupported on this platform... omit
+        # --output; redirect stdout"). Rerun without it and take
+        # the JSON report from stdout, writing it ourselves.
+        combined = (proc.stderr or "") + (proc.stdout or "")
+        if "omit --output" in combined or "unsupported" in combined:
+            try:
+                proc2 = subprocess.run(
+                    [str(scanner), "scan", str(source), "--no-llm",
+                     "--format", "json"],
+                    capture_output=True, text=True,
+                    timeout=_SCAN_TIMEOUT, check=False,
+                    creationflags=getattr(subprocess,
+                                          "CREATE_NO_WINDOW", 0))
+            except Exception as e:  # noqa: BLE001
+                return ScanResult(
+                    blocked=True,
+                    reason=f"SkillSpector scan could not run: {e}")
+            stdout = (proc2.stdout or "").strip()
+            start = stdout.find("{")
+            if start >= 0:
+                try:
+                    parsed = json.loads(stdout[start:])
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and "risk_assessment" in parsed:
+                    report_path.write_text(
+                        json.dumps(parsed), encoding="utf-8")
+                    proc = proc2
+        if not report_path.is_file():
+            return ScanResult(
+                blocked=True,
+                reason="SkillSpector produced no report — skill refused "
+                       f"(scanner exit {proc.returncode}: "
+                       f"{(proc.stderr or proc.stdout or '')[-300:]})",
+            )
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except Exception as e:  # noqa: BLE001 — unreadable report is a refusal
