@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   api,
   formatBytes,
@@ -24,11 +24,16 @@ import {
 import ApprovalCard, { displayApprovalWhat } from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BotRoster, { type BotDraft } from "./components/BotRoster";
+import BotSelector, { botInitial } from "./components/BotSelector";
+import OldChats from "./components/OldChats";
+import { GO_TO_COMMANDS } from "./commandRegistry";
+import { parseLegacyLocation } from "./sectionAlias";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import BrowserChatCard from "./components/BrowserChatCard";
+import { applyCards } from "./cards";
 import ChatExportMenu from "./components/ChatExportMenu";
 import ChatHistoryPanel from "./components/ChatHistoryPanel";
 import CitedSourcesPane from "./components/CitedSourcesPane";
@@ -51,6 +56,8 @@ import PromptLibrary from "./components/PromptLibrary";
 import ProjectsBar from "./components/ProjectsBar";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import SettingsPane from "./components/SettingsPane";
+import SettingsHub from "./components/SettingsHub";
+import GoalsPane from "./components/GoalsPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
 import StructuredAnswer, {
@@ -162,6 +169,12 @@ export default function App() {
       return "main";
     }
   });
+  // Sidebar v3 chunk 1: an old per-bot thread is read-only, and the
+  // chat input's bot selector can ask the roster editor to open.
+  const [readOnly, setReadOnly] = useState(false);
+  const [botEditRequest, setBotEditRequest] = useState<
+    { id: string; n: number } | null
+  >(null);
   // Lane C — past chats / search / import panel (open from the
   // composer actions). Branching a chat runs through handleBranch
   // below; only messages loaded from the server carry an id.
@@ -242,6 +255,7 @@ export default function App() {
   }
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
+  const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
   // Back button support (navigation audit 2026-12-14): every section
   // change adds a history entry, and Back/popstate restores the
   // previous section instead of leaving the app. The URL is unchanged.
@@ -394,7 +408,10 @@ export default function App() {
 
   useEffect(() => {
     try {
-      if (conversationId) {
+      // An old read-only chat is a view, never the restored main
+      // chat: keeping its id here trapped every reload in the
+      // disabled "Old chat — read-only" input (2026-12-15).
+      if (conversationId && !readOnly) {
         window.localStorage.setItem(
           "ora-dot-conversation-id",
           conversationId,
@@ -405,12 +422,13 @@ export default function App() {
     } catch {
       // Storage unavailable — the chat still works this session.
     }
-  }, [conversationId]);
+  }, [conversationId, readOnly]);
 
   function newChat() {
     // Explicit user action only — nothing ever clears a chat on its own.
     setChat([]);
     setConversationId(null);
+    setReadOnly(false);
   }
 
   const loadAudit = useCallback(() => {
@@ -441,26 +459,16 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  async function switchBot(id: string) {
-    if (id === activeBotId || running || sending) return;
+  // Sidebar v3 chunk 1: picking a bot only says WHO answers the next
+  // message. The chat window and the thread never change.
+  function switchBot(id: string) {
+    if (id === activeBotId) return;
     setActiveBotId(id);
     try {
       window.localStorage.setItem("ora-dot-bot-id", id);
     } catch {
       // Storage unavailable — the bot still switches this session.
     }
-    setSection("chat");
-    try {
-      const r = await api.conversations.list(null, "active", id);
-      const first = r.conversations[0];
-      if (first) {
-        await loadConversation(first.id);
-        return;
-      }
-    } catch (e) {
-      setError(String(e));
-    }
-    newChat();
   }
 
   async function createBot(
@@ -470,7 +478,7 @@ export default function App() {
       const r = await api.bots.create(draft);
       if (!r.ok || !r.bot) return { ok: false, error: r.error };
       await loadBots();
-      await switchBot(r.bot.id);
+      switchBot(r.bot.id);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: String(e) };
@@ -725,6 +733,7 @@ export default function App() {
     if (fresh) {
       setChat([]);
       setConversationId(null);
+      setReadOnly(false);
     }
     if (voice) {
       setSection("voice");
@@ -736,6 +745,23 @@ export default function App() {
       window.setTimeout(() => composerRef.current?.focus(), 0);
     }
     window.history.replaceState({}, "", window.location.pathname);
+  }, []);
+
+  // Sidebar v3 chunk 1 (Patch 5): old anchors / URLs (#vault,
+  // ?section=memory, /studio) open their pane — never a 404. An
+  // unknown one lands in the chat. The anchor is stripped after.
+  useEffect(() => {
+    const r = parseLegacyLocation(
+      window.location.search,
+      window.location.hash,
+      window.location.pathname,
+    );
+    if (!r) return;
+    setSection(r.openAs);
+    if (r.inspectorTab) setActivityOpen(true);
+    if (window.location.hash) {
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    }
   }, []);
 
   // First-run guided onboarding (lane B): once setup is done, show
@@ -905,6 +931,12 @@ export default function App() {
                   needs_setup: s.result!.needs_setup ?? [],
                   browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
                   browser_agent_task: s.result!.browser_agent_task ?? null,
+                  browser_card_id:
+                    s.result!.cards?.find(
+                      (c) => c.kind === "browser",
+                    )?.id ?? null,
+                  bot_id: s.result!.bot_id,
+                  bot_name: s.result!.bot_name,
                   received_at: new Date().toISOString(),
                   run_id: s.run_id,
                   // Lane A (10.1): measured timing, from the run itself.
@@ -928,6 +960,7 @@ export default function App() {
             }
             if (s.result.conversation_id) {
               setConversationId(s.result.conversation_id);
+              setReadOnly(false);
               // Lane B: the server now knows the message ids — merge
               // them into the local messages by position, so Edit /
               // Regenerate can target one exact message. Actions and
@@ -1472,17 +1505,22 @@ export default function App() {
     try {
       const d = await api.conversations.get(cid);
       setChat(
-        d.messages.map((m) => ({
-          id: m.id,
-          role: m.role,
-          content: m.content,
-        })),
+        d.messages.map((m) =>
+          applyCards({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            cards: m.cards,
+            bot_id: m.bot_id,
+            bot_name: m.bot_name,
+          }),
+        ),
       );
       setConversationId(d.id);
-      // Phase 1: a reopened chat sets its bot — the thread's bot is
-      // authoritative, so switching back to a Coder chat shows
-      // Coder active in the roster.
-      setActiveBotId(d.bot_id || "main");
+      // Sidebar v3 chunk 1: one thread, many bots — a reopened chat
+      // does NOT change the selected bot; an old per-bot thread opens
+      // read-only.
+      setReadOnly(!!d.read_only);
       // Lane A (3.2): reopening a chat with a stored summary shows
       // the "picking up where you left off" note once.
       if (d.summary) setResumeSummary(d.summary);
@@ -1602,11 +1640,15 @@ export default function App() {
         temporary ? null : conversationId,
         skillId || null,
         temporary,
+        null,
         activeBotId,
       );
       // A temporary chat has no stored conversation — its throwaway
       // id is never kept.
-      if (r.conversation_id && !temporary) setConversationId(r.conversation_id);
+      if (r.conversation_id && !temporary) {
+        setConversationId(r.conversation_id);
+        setReadOnly(false);
+      }
       setRunning(r);
     } catch (e) {
       // Part E spec 8: a turn that never started gets a failure
@@ -1638,12 +1680,14 @@ export default function App() {
     if (running || sending) return;
     setChat([]);
     setConversationId(null);
+    // Clear returns to the main chat — its input is always writable.
+    setReadOnly(false);
     setError("");
   }
 
   async function send(prefill?: string) {
     const text = (prefill ?? input).trim();
-    if ((!text && attachments.length === 0) || sending || running || ollamaDown || liveVoiceActive) return;  // lane I: voice turn owns the run slot
+    if ((!text && attachments.length === 0) || sending || running || ollamaDown || liveVoiceActive || readOnly) return;  // lane I: voice turn owns the run slot
     // "Add to Documents" files are saved first, at send. A file
     // whose save fails falls back to riding with the turn instead
     // of blocking it — the error above says what happened.
@@ -1779,6 +1823,10 @@ export default function App() {
         })),
       );
       setConversationId(d.id);
+      // Read-only belongs to the opened chat only: a normal chat
+      // opened after an old one must be writable again, and an old
+      // one opened here must be read-only.
+      setReadOnly(!!d.read_only);
       // Phase 1: same as loadConversation — the thread's bot wins.
       setActiveBotId(d.bot_id || "main");
       // Lane A (3.2): reopening a chat with a stored summary shows
@@ -2044,11 +2092,17 @@ export default function App() {
       group: "Chat",
       run: startVoice,
     },
-    ...SECTIONS.filter((s) => s.id !== "chat").map((s) => ({
-      id: `go-${s.id}`,
-      label: `Go to ${s.label}`,
+    // Sidebar v3 chunk 1: an explicit registry (commandRegistry.ts),
+    // not built from the nav — a section can leave the nav and its
+    // command stays.
+    ...GO_TO_COMMANDS.map((c) => ({
+      id: c.id,
+      label: c.label,
       group: "Go to",
-      run: () => handleSelect(s.id),
+      run: () => {
+        setSettingsAnchor(c.settingsAnchor ?? null);
+        handleSelect(c.section);
+      },
     })),
     {
       id: "toggle-theme",
@@ -2201,6 +2255,146 @@ export default function App() {
     );
   }
 
+  const paneFor = (id: SectionId): ReactNode => {
+    switch (id) {
+      case "documents":
+        return (
+          <DocumentsPane
+            onError={setError}
+            openDocId={openDocId}
+            onOpenHandled={() => setOpenDocId(null)}
+          />
+        );
+      case "memory":
+        return (
+          <MemoryPane />
+        );
+      case "notes":
+        return (
+          <NotesPane />
+        );
+      case "devices":
+        return (
+          <DevicesPane />
+        );
+      case "browser-agent":
+        return (
+          <BrowserAgentPane
+            approvals={approvals}
+            onApprove={handleApprove}
+            onReject={handleReject}
+            onUndo={handleUndo}
+            helloRequired={helloStatus?.hello_approvals ?? false}
+          />
+        );
+      case "approvals":
+        return (
+          <div className="section">
+            <ApprovalsPane
+              approvals={approvals}
+              loading={approvalsLoading}
+              loadError={approvalsError}
+              onRetryApprovals={loadApprovals}
+              onApprove={handleApprove}
+              onReject={handleReject}
+              onUndo={handleUndo}
+              helloRequired={helloStatus?.hello_approvals ?? false}
+            />
+          </div>
+        );
+      case "tasks":
+        return (
+          <div className="section">
+            <ScheduledTasksPane
+              tasks={tasks}
+              loading={tasksLoading}
+              loadError={tasksError}
+              onRetryTasks={loadTasks}
+              onCreate={handleTaskCreate}
+              onToggle={handleTaskToggle}
+              onDelete={handleTaskDelete}
+              onRunNow={handleTaskRunNow}
+              onUndo={handleTaskUndo}
+              drafts={drafts}
+              events={triggerEvents}
+              webhookSecret={lastWebhookSecret}
+              onDismissWebhookSecret={() => setLastWebhookSecret(null)}
+              onCreateFromText={handleTaskFromText}
+              onCreateDigest={handleCreateDigest}
+              onReviewDraft={handleReviewDraft}
+              onDismissDraft={handleDismissDraft}
+              windowsStatus={windowsStatus}
+              onSyncWindows={handleSyncWindows}
+            />
+          </div>
+        );
+      case "studio":
+        return (
+          <div className="section">
+            <StudioPane />
+          </div>
+        );
+      case "skills":
+        return (
+          <div className="section">
+            <SkillsPane />
+          </div>
+        );
+      case "inbox":
+        return (
+          <div className="section">
+            <DropInboxPane />
+          </div>
+        );
+      case "vault":
+        return (
+          <div className="section">
+            <VaultPane />
+          </div>
+        );
+      case "voice":
+        return (
+          <div className="section">
+            <VoicePane
+              autoListen={autoListen}
+              onAutoListenDone={() => setAutoListen(false)}
+            />
+          </div>
+        );
+      case "sources":
+        return (
+          <div className="section">
+            <CitedSourcesPane />
+          </div>
+        );
+      case "connectors":
+        return (
+          <div className="section">
+            <ConnectorsPane />
+          </div>
+        );
+      case "profile":
+        return (
+          <div className="section">
+            <ProfilePane
+              onSaved={(ownerName) => {
+                setOwnerName(ownerName);
+                api.health().then(setHealth).catch(() => undefined);
+              }}
+            />
+          </div>
+        );
+      case "permissions":
+        return (
+          <div className="section">
+            <PermissionsPane />
+          </div>
+        );
+      default:
+        return null;
+    }
+  };
+
   return (
     <div
       className={`app${sidebarCollapsed ? " nav-rail" : ""}${activityOpen ? "" : " inspector-closed"}${sideOpen ? " side-open" : ""}`}
@@ -2221,7 +2415,8 @@ export default function App() {
             models={installedModels}
             defaultModel={health?.model ?? "qwen3:8b"}
             skills={skills}
-            onSelect={(id) => void switchBot(id)}
+            onSelect={(id) => switchBot(id)}
+            editRequest={botEditRequest}
             onCreate={createBot}
             onUpdate={updateBot}
             onRemove={removeBot}
@@ -2518,6 +2713,18 @@ export default function App() {
                     turns, shown once when a chat with a summary is
                     reopened. Dismissible; Dot already has the
                     summary in context either way. */}
+                {/* Sidebar v3 chunk 1: the home of the old per-bot chats,
+                    right above the conversation. */}
+                <OldChats onOpen={(id) => void loadConversation(id)} />
+                {readOnly && (
+                  <p className="note" role="status" data-testid="read-only-note">
+                    This is an old bot chat — you can read it, but new
+                    messages go in the main chat.{" "}
+                    <button type="button" className="btn btn-sm" onClick={newChat}>
+                      Back to the main chat
+                    </button>
+                  </p>
+                )}
                 {resumeSummary && !resumeDismissed && chat.length > 0 && (
                   <div className="resume-note">
                     <span>
@@ -2599,6 +2806,12 @@ export default function App() {
                         </div>
                       ) : (
                         <>
+                          {m.bot_name && (
+                            <p className="bot-tag" data-testid="bot-tag">
+                              <span aria-hidden="true">{botInitial(m.bot_name)}</span>{" "}
+                              {m.bot_name}
+                            </p>
+                          )}
                           <div className="msg-user">{m.content}</div>
                           <div className="msg-actions">
                             <button
@@ -2681,6 +2894,12 @@ export default function App() {
                     </div>
                   ) : (
                     <Fragment key={i}>
+                    {m.bot_name && (
+                      <p className="bot-tag" data-testid="bot-tag">
+                        <span aria-hidden="true">{botInitial(m.bot_name)}</span>{" "}
+                        {m.bot_name}
+                      </p>
+                    )}
                     <div
                       className={`answer${
                         sourcesFromActions(m.actions).length === 0 &&
@@ -2727,6 +2946,16 @@ export default function App() {
                           helloRequired={helloStatus?.hello_approvals ?? false}
                           onSaveSecret={handleSaveSecret}
                           onRunActiveChange={handleInlineBrowserRun}
+                          initialStale={m.browser_card_stale ?? false}
+                          onStateChange={
+                            conversationId && m.browser_card_id
+                              ? (patch) => {
+                                  void api.conversations
+                                    .cardState(conversationId, m.browser_card_id as number, patch)
+                                    .catch(() => undefined);
+                                }
+                              : undefined
+                          }
                         />
                       )}
                       {/* Plain reply (Dec 15): no ran/timing/steps
@@ -3112,6 +3341,26 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                {readOnly && (
+                  <p className="note" role="status">
+                    Old chat — read-only. New messages go in the main
+                    chat.{" "}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="read-only-back"
+                      onClick={() => {
+                        newChat();
+                        window.setTimeout(
+                          () => composerRef.current?.focus(),
+                          0,
+                        );
+                      }}
+                    >
+                      Back to the main chat
+                    </button>
+                  </p>
+                )}
                 <div className="input-row">
                   <span className="plus-wrap">
                     <button
@@ -3227,6 +3476,28 @@ export default function App() {
                       e.target.value = "";
                     }}
                   />
+                  {bots.length > 0 && (
+                    <BotSelector
+                      bots={bots}
+                      activeBotId={activeBotId}
+                      disabled={!!running || sending}
+                      onSelect={(id: string) => {
+                        switchBot(id);
+                        window.setTimeout(
+                          () => composerRef.current?.focus(),
+                          0,
+                        );
+                      }}
+                      onEdit={(id) => {
+                        if (sidebarCollapsed) toggleSidebar();
+                        setBotEditRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
+                      }}
+                      onNew={() => {
+                        if (sidebarCollapsed) toggleSidebar();
+                        setBotEditRequest((r) => ({ id: "new", n: (r?.n ?? 0) + 1 }));
+                      }}
+                    />
+                  )}
                   <textarea
                     ref={(el) => {
                       composerRef.current = el;
@@ -3253,11 +3524,13 @@ export default function App() {
                     placeholder={
                       ollamaDown
                         ? "Ollama reachable nahi — chat band hai"
-                        : "Ask Dot anything…"
+                        : readOnly
+                          ? "Old chat — read-only"
+                          : "Ask Dot anything…"
                     }
                     rows={1}
                     aria-label="Ask Dot"
-                    disabled={ollamaDown || liveVoiceActive}
+                    disabled={ollamaDown || liveVoiceActive || readOnly}
                   />
                   {showSend ? (
                     <button
@@ -3310,7 +3583,10 @@ export default function App() {
                 )}
                 <ComposerVoice
                   conversationId={conversationId}
-                  onConversationId={setConversationId}
+                  onConversationId={(id: string) => {
+                    setConversationId(id);
+                    setReadOnly(false);
+                  }}
                   onVoiceUser={(text) =>
                     setChat((c) => [...c, { role: "user", content: text }])
                   }
@@ -3339,123 +3615,53 @@ export default function App() {
               </div>
             </div>
           </>
-        ) : section === "documents" ? (
-          <DocumentsPane
-            onError={setError}
-            openDocId={openDocId}
-            onOpenHandled={() => setOpenDocId(null)}
-          />
-        ) : section === "memory" ? (
-          <MemoryPane />
-        ) : section === "notes" ? (
-          <NotesPane />
-        ) : section === "devices" ? (
-          <DevicesPane />
-        ) : section === "browser-agent" ? (
-          <BrowserAgentPane
-            approvals={approvals}
-            onApprove={handleApprove}
-            onReject={handleReject}
-            onUndo={handleUndo}
-            helloRequired={helloStatus?.hello_approvals ?? false}
-          />
-        ) : section === "approvals" ? (
-          <div className="section">
-            <ApprovalsPane
-              approvals={approvals}
-              loading={approvalsLoading}
-              loadError={approvalsError}
-              onRetryApprovals={loadApprovals}
-              onApprove={handleApprove}
-              onReject={handleReject}
-              onUndo={handleUndo}
-              helloRequired={helloStatus?.hello_approvals ?? false}
-            />
-          </div>
-        ) : section === "tasks" ? (
-          <div className="section">
-            <ScheduledTasksPane
-              tasks={tasks}
-              loading={tasksLoading}
-              loadError={tasksError}
-              onRetryTasks={loadTasks}
-              onCreate={handleTaskCreate}
-              onToggle={handleTaskToggle}
-              onDelete={handleTaskDelete}
-              onRunNow={handleTaskRunNow}
-              onUndo={handleTaskUndo}
-              drafts={drafts}
-              events={triggerEvents}
-              webhookSecret={lastWebhookSecret}
-              onDismissWebhookSecret={() => setLastWebhookSecret(null)}
-              onCreateFromText={handleTaskFromText}
-              onCreateDigest={handleCreateDigest}
-              onReviewDraft={handleReviewDraft}
-              onDismissDraft={handleDismissDraft}
-              windowsStatus={windowsStatus}
-              onSyncWindows={handleSyncWindows}
-            />
-          </div>
         ) : section === "settings" ? (
           <div className="section">
-            <SettingsPane
-              theme={theme}
-              onToggleTheme={() =>
-                setTheme((t) => (t === "dark" ? "light" : "dark"))
-              }
-              health={health}
-              onOpenSection={handleSelect}
-              onProfileSaved={(ownerName) => {
-                setOwnerName(ownerName);
-                api.health().then(setHealth).catch(() => undefined);
+            <SettingsHub
+              initialAnchor={settingsAnchor}
+              render={(item) => {
+                if (item.what.kind === "settings-pages")
+                  return (
+                    <SettingsPane
+                      theme={theme}
+                      onToggleTheme={() =>
+                        setTheme((t) => (t === "dark" ? "light" : "dark"))
+                      }
+                      health={health}
+                      onOpenSection={handleSelect}
+                      onProfileSaved={(ownerName) => {
+                        setOwnerName(ownerName);
+                        api.health().then(setHealth).catch(() => undefined);
+                      }}
+                    />
+                  );
+                if (item.what.kind === "goals") return <GoalsPane />;
+                if (item.what.kind === "bots")
+                  return (
+                    <BotRoster
+                      bots={bots}
+                      activeBotId={activeBotId}
+                      collapsed={false}
+                      models={installedModels}
+                      defaultModel={health?.model ?? "qwen3:8b"}
+                      skills={skills}
+                      onSelect={(id) => switchBot(id)}
+                      onCreate={createBot}
+                      onUpdate={updateBot}
+                      onRemove={removeBot}
+                      voices={piperVoices}
+                      onPlaybookExport={exportPlaybook}
+                      onPlaybookPreview={previewPlaybook}
+                      onPlaybookApply={applyPlaybook}
+                    />
+                  );
+                return paneFor(item.what.section);
               }}
             />
           </div>
-        ) : section === "studio" ? (
-          <div className="section">
-            <StudioPane />
-          </div>
-        ) : section === "skills" ? (
-          <div className="section">
-            <SkillsPane />
-          </div>
-        ) : section === "inbox" ? (
-          <div className="section">
-            <DropInboxPane />
-          </div>
-        ) : section === "vault" ? (
-          <div className="section">
-            <VaultPane />
-          </div>
-        ) : section === "voice" ? (
-          <div className="section">
-            <VoicePane
-              autoListen={autoListen}
-              onAutoListenDone={() => setAutoListen(false)}
-            />
-          </div>
-        ) : section === "sources" ? (
-          <div className="section">
-            <CitedSourcesPane />
-          </div>
-        ) : section === "connectors" ? (
-          <div className="section">
-            <ConnectorsPane />
-          </div>
-        ) : section === "profile" ? (
-          <div className="section">
-            <ProfilePane
-              onSaved={(ownerName) => {
-                setOwnerName(ownerName);
-                api.health().then(setHealth).catch(() => undefined);
-              }}
-            />
-          </div>
-        ) : section === "permissions" ? (
-          <div className="section">
-            <PermissionsPane />
-          </div>
-        ) : null}
+        ) : (
+          paneFor(section)
+        )}
 
         {firstWaiting && section === "chat" && (
           <div className="approval-dock">
