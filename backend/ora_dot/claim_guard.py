@@ -195,11 +195,27 @@ def _norm_url(url: str) -> str:
     return (url or "").strip().rstrip("/").lower()
 
 
+def tool_report(actions) -> dict:
+    """THE one reading of this turn's tool results. The claim guard,
+    the honest fallback reply (summarize_actions) and anything that
+    reports what ran all go through here, so they can never disagree.
+    Returns {"ok": [...], "failed": [...], "waiting": [...]}."""
+    ok, failed, waiting = [], [], []
+    for a in (actions or []):
+        if not isinstance(a, dict) or not isinstance(a.get("result"), dict):
+            continue
+        r = a["result"]
+        if r.get("ok") is True:
+            ok.append(a)
+        elif r.get("approval"):
+            waiting.append(a)
+        elif not r.get("ok"):
+            failed.append(a)
+    return {"ok": ok, "failed": failed, "waiting": waiting}
+
+
 def _ok_actions(actions):
-    return [a for a in (actions or [])
-            if isinstance(a, dict)
-            and isinstance(a.get("result"), dict)
-            and a["result"].get("ok") is True]
+    return tool_report(actions)["ok"]
 
 
 _SITE_STOPWORDS = {"ive", "i've", "opened", "open", "the", "page", "a",
@@ -354,73 +370,122 @@ def _rewrite_unverified(sentence, verb):
     return out
 
 
+# A sentence that only SOUNDS like a claim: a plan, a question, a
+# condition or a denial ("I can open it", "I will read the file",
+# "Should I check?", "I did not open anything"). It never needs tool
+# proof, so it is never rewritten.
+_NOT_CLAIM_GAP_RE = re.compile(
+    r"\b(?:can|could|will|would|should|shall|may|might|must|cannot|can't|"
+    r"won't|wouldn't|couldn't|shouldn't|not|never|didn't|don't|haven't|"
+    r"hadn't|to|if|whether|how|want|need|plan|going|let|no|none|nothing)\b",
+    re.IGNORECASE)
+_NOT_CLAIM_LEAD_RE = re.compile(
+    r"\b(?:if|when|should|would|could|can|will|shall|do|did|unless|once)"
+    r"\W+$", re.IGNORECASE)
+_CLAUSE_SPLIT_RE = re.compile(r"(;\s+|:\s+|\s+[—–]\s+)")
+_LONG_SENTENCE = 100
+
+
+def _claim_match(sentence: str):
+    """The claim match in a sentence, or None. Questions, plans,
+    conditions and denials are not claims."""
+    if sentence.rstrip().endswith("?"):
+        return None
+    for m in _CLAIM_RE.finditer(sentence):
+        gap = sentence[m.start():m.start(1)]
+        gap = re.sub(r"^(?:i've|i have|ive|i)\b", "", gap.strip(),
+                     flags=re.IGNORECASE)
+        if _NOT_CLAIM_GAP_RE.search(gap):
+            continue
+        if re.match(r"\s+(?:no|nothing|none)\b", sentence[m.end(1):m.end(1) + 12],
+                    re.IGNORECASE):
+            continue  # "I opened no files": a denial, not a claim
+        if _NOT_CLAIM_LEAD_RE.search(sentence[max(0, m.start() - 16):m.start()]):
+            continue
+        return m
+    return None
+
+
+def _units(sentence: str) -> list[str]:
+    """A long sentence is judged clause by clause, so one false claim
+    inside it costs only its own clause, not the whole sentence."""
+    if len(sentence) <= _LONG_SENTENCE:
+        return [sentence]
+    return [x for x in _CLAUSE_SPLIT_RE.split(sentence) if x != ""]
+
+
 def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
     """Check every first-person action claim in the reply against the
     run's tool results. Returns (new_reply, claims) where each claim
     records the sentence, the verb, and what happened to it
     ('kept' / 'reframed' / 'rewritten').
 
+    Surgical: only the false claim itself (one sentence, or one
+    clause of a long one) is replaced; the rest of the reply stays as
+    written, and the same correction is never repeated in one reply.
     A reply with no claims comes back unchanged.
     """
     if not reply:
         return reply, []
     claims: list[dict] = []
-    lines = (reply or "").split("\n")
+    seen_notes: set[str] = set()
     out_lines = []
-    for line in lines:
-        parts = _SENTENCE_SPLIT_RE.split(line)
+    for line in (reply or "").split("\n"):
         new_parts = []
-        for sentence in parts:
-            if _HIDDEN_BROWSER_RE.search(sentence):
-                new_parts.append(_VISIBLE_TRUTH)
-                claims.append({"sentence": sentence, "verb": "hidden-browser",
-                               "outcome": "reframed"})
-                continue
-            m = _CLAIM_RE.search(sentence)
-            if not m:
-                new_parts.append(sentence)
-                continue
-            verb = m.group(1).lower()
-            url_m = _URL_RE.search(sentence)
-            if verb in ("opened", "open"):
-                # A file opened with read_file / list_dir: same tool
-                # results as the footer, so the claim stands.
-                if (not url_m and _verb_verified(verb, sentence, actions)
-                        and not any(a.get("tool") == "browser_open"
-                                    for a in _ok_actions(actions))):
-                    new_parts.append(sentence)
-                    claims.append({"sentence": sentence, "verb": verb,
-                                   "outcome": "kept"})
-                    continue
-                if url_m:
-                    action = _matching_open(actions, url_m.group(0))
-                else:
-                    action = next(
-                        (a for a in _ok_actions(actions)
-                         if a.get("tool") == "browser_open"
-                         and _open_matches_sentence(sentence, a)), None)
-                if action is not None:
-                    new_parts.append(_reframe_open(sentence, action))
-                    claims.append({"sentence": sentence, "verb": verb,
-                                   "outcome": "reframed"})
-                else:
-                    new_parts.append(_rewrite_unverified(sentence, verb))
-                    claims.append({"sentence": sentence, "verb": verb,
-                                   "outcome": "rewritten"})
-                continue
-            if _verb_verified(verb, sentence, actions):
-                new_parts.append(sentence)
-                claims.append({"sentence": sentence, "verb": verb,
-                               "outcome": "kept"})
-            else:
-                new_parts.append(
-                    _rewrite_empty(sentence)
-                    if _empty_page_only(verb, actions)
-                    else _rewrite_unverified(sentence, verb))
-                claims.append({"sentence": sentence, "verb": verb,
-                               "outcome": "rewritten"})
-        out_lines.append(" ".join(new_parts))
+        for sentence in _SENTENCE_SPLIT_RE.split(line):
+            pieces = []
+            for unit in _units(sentence):
+                text = _verify_unit(unit, actions, claims)
+                if text in seen_notes:
+                    continue  # the same correction twice is noise
+                if text.startswith("I did not do that"):
+                    seen_notes.add(text)
+                pieces.append(text)
+            new_parts.append("".join(pieces))
+        out_lines.append(" ".join(p for p in new_parts if p != ""))
     return "\n".join(out_lines), claims
+
+
+def _verify_unit(sentence: str, actions, claims: list) -> str:
+    """One sentence (or clause): its text after verification."""
+    if _HIDDEN_BROWSER_RE.search(sentence):
+        claims.append({"sentence": sentence, "verb": "hidden-browser",
+                       "outcome": "reframed"})
+        return _VISIBLE_TRUTH
+    m = _claim_match(sentence)
+    if not m:
+        return sentence
+    verb = m.group(1).lower()
+    url_m = _URL_RE.search(sentence)
+    if verb in ("opened", "open"):
+        # A file opened with read_file / list_dir: same tool results
+        # as the footer, so the claim stands.
+        if (not url_m and _verb_verified(verb, sentence, actions)
+                and not any(a.get("tool") == "browser_open"
+                            for a in _ok_actions(actions))):
+            claims.append({"sentence": sentence, "verb": verb,
+                           "outcome": "kept"})
+            return sentence
+        if url_m:
+            action = _matching_open(actions, url_m.group(0))
+        else:
+            action = next(
+                (a for a in _ok_actions(actions)
+                 if a.get("tool") == "browser_open"
+                 and _open_matches_sentence(sentence, a)), None)
+        if action is not None:
+            claims.append({"sentence": sentence, "verb": verb,
+                           "outcome": "reframed"})
+            return _reframe_open(sentence, action)
+        claims.append({"sentence": sentence, "verb": verb,
+                       "outcome": "rewritten"})
+        return _rewrite_unverified(sentence, verb)
+    if _verb_verified(verb, sentence, actions):
+        claims.append({"sentence": sentence, "verb": verb, "outcome": "kept"})
+        return sentence
+    claims.append({"sentence": sentence, "verb": verb, "outcome": "rewritten"})
+    return (_rewrite_empty(sentence) if _empty_page_only(verb, actions)
+            else _rewrite_unverified(sentence, verb))
 
 
 _DATA_VERBS = {"listed", "retrieved", "counted"}
@@ -503,14 +568,8 @@ def summarize_actions(actions) -> str:
     """An honest fallback reply built from the real actions list —
     never a bare 'Done'. Only says 'Done' when at least one action
     actually succeeded, and names it."""
-    ok = _ok_actions(actions)
-    failed = [a for a in (actions or [])
-              if isinstance(a, dict) and isinstance(a.get("result"), dict)
-              and not a["result"].get("ok")
-              and not a["result"].get("approval")]
-    waiting = [a for a in (actions or [])
-               if isinstance(a, dict) and isinstance(a.get("result"), dict)
-               and a["result"].get("approval")]
+    rep = tool_report(actions)
+    ok, failed, waiting = rep["ok"], rep["failed"], rep["waiting"]
     if ok:
         names = ", ".join(sorted({a.get("tool", "?") for a in ok}))
         base = f"Done — these ran: {names}."
@@ -646,9 +705,9 @@ REPEAT_REPROMPT = (
 
 REPEAT_FAILURE = (
     "I could not do that from chat — my last answer did not work and "
-    "I will not repeat it. For a web task, open the Browser Agent "
-    "section and paste the task there, and I will drive the browser "
-    "one approved step at a time. Or tell me what to do differently."
+    "I will not repeat it. For a web task, say it here in this chat "
+    "and I will show the run as a card in this conversation, one "
+    "approved step at a time. Or tell me what to do differently."
 )
 
 

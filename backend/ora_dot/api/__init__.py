@@ -43,6 +43,7 @@ from .. import (
     goal_list,
     goal_runner,
     google_calendar,
+    guard_pipeline,
     guardrails,
     gui,
     hello,
@@ -1589,6 +1590,15 @@ def get_audit(limit: int = 100, offset: int = 0, request: Request = None):
     db = _db(request)
     return {"events": audit.list_events(db, limit=limit, offset=offset),
             "total": audit.count_events(db)}
+
+
+@audit_router.get("/api/audit/guard")
+def get_guard_report(request: Request, day: str | None = None):
+    """Guard fires for one UTC day, by turn type. A fire on a
+    THINKING turn is a bug: red_line is true."""
+    if day is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return {"error": "day must be YYYY-MM-DD"}
+    return guard_pipeline.daily_report(_db(request), day)
 
 
 skills_router = APIRouter()
