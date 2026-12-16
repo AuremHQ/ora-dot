@@ -31,6 +31,16 @@ MAX_NAME = 40
 MAX_JOB = 120
 MAX_INSTRUCTIONS = 4000
 MAX_VOICE = 80
+# Per-bot custom skill/plugin files (Dec 16): the user adds their
+# own skill file (.md/.txt/.json) to ONE bot in the editor. It is
+# instructions for that bot only — never executed as code, never
+# shared with other bots, and saving a new/changed file goes
+# through the SkillSpector scan gate in the API layer (Teji's hard
+# rule: no skill loads unscanned).
+MAX_CUSTOM_SKILLS = 5
+MAX_CUSTOM_SKILL_CHARS = 20000
+CUSTOM_SKILL_EXTS = (".md", ".txt", ".json")
+CUSTOM_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 # A Piper voice id (en_US-lessac-medium). It becomes a filename in
 # the voices dir, so the shape is strict: no separators, no dots,
 # no leading dot — traversal is refused at save time.
@@ -118,13 +128,22 @@ def _public(row) -> dict:
     if not isinstance(d["skills"], list):
         d["skills"] = []
     del d["skills_json"]
+    try:
+        d["custom_skills"] = json.loads(
+            d.get("custom_skills_json") or "[]")
+    except ValueError:
+        d["custom_skills"] = []
+    if not isinstance(d["custom_skills"], list):
+        d["custom_skills"] = []
+    d.pop("custom_skills_json", None)
     return d
 
 
 def list_bots(db: Database) -> list[dict]:
     rows = db.query(
         "SELECT id, name, job, instructions, model, voice, "
-        "skills_json, created_at, updated_at FROM bots "
+        "skills_json, custom_skills_json, created_at, updated_at "
+        "FROM bots "
         "ORDER BY id = 'main' DESC, created_at ASC, id ASC")
     return [_public(r) for r in rows]
 
@@ -134,7 +153,8 @@ def get_bot(db: Database, bot_id: str | None) -> dict | None:
         return None
     row = db.query_one(
         "SELECT id, name, job, instructions, model, voice, "
-        "skills_json, created_at, updated_at FROM bots WHERE id = ?",
+        "skills_json, custom_skills_json, created_at, updated_at "
+        "FROM bots WHERE id = ?",
         (bot_id,))
     return _public(row) if row is not None else None
 
@@ -146,6 +166,76 @@ def effective_model(bot: dict | None, default_model: str) -> str:
     if bot is not None and (bot.get("model") or "").strip():
         return bot["model"].strip()
     return default_model
+
+
+def clean_custom_skills(custom_skills, skill_names=None):
+    """Validate + normalise per-bot custom skill files.
+
+    Returns (clean_list, error). A custom skill is instructions
+    only: name (slug, never a built-in skill name), filename
+    (.md/.txt/.json), content (capped). Code in the file is never
+    executed — it reaches the model as prompt text for this bot
+    only, after the API layer's SkillSpector scan gate.
+    """
+    if custom_skills is None:
+        return [], None
+    if not isinstance(custom_skills, list):
+        return None, "custom skills must be a list"
+    if len(custom_skills) > MAX_CUSTOM_SKILLS:
+        return None, f"a bot can have at most {MAX_CUSTOM_SKILLS} custom skills"
+    clean = []
+    seen = set()
+    for raw in custom_skills:
+        if not isinstance(raw, dict):
+            return None, "each custom skill must be an object"
+        name = str(raw.get("name") or "").strip().lower()
+        filename = str(raw.get("filename") or "").strip()
+        content = str(raw.get("content") or "")
+        if not CUSTOM_SKILL_NAME_RE.match(name):
+            return None, ("custom skill name must be a slug like "
+                          "proofchain (letters, numbers, - and _)")
+        if name in seen:
+            return None, f"duplicate custom skill: {name}"
+        seen.add(name)
+        if skill_names is not None and name in skill_names:
+            return None, (f"custom skill name '{name}' is already a "
+                          "built-in skill — pick another name")
+        if not filename.lower().endswith(CUSTOM_SKILL_EXTS):
+            return None, ("custom skill file must be .md, .txt or "
+                          ".json — code files are never run")
+        if not content.strip():
+            return None, f"custom skill '{name}' file is empty"
+        if len(content) > MAX_CUSTOM_SKILL_CHARS:
+            return None, (f"custom skill '{name}' is over "
+                          f"{MAX_CUSTOM_SKILL_CHARS} characters")
+        clean.append({"name": name, "filename": filename[:120],
+                      "content": content})
+    return clean, None
+
+
+def custom_skills_block(bot: dict | None) -> str:
+    """Prompt block for a bot's own custom skills (empty when none).
+
+    Only this bot's turn carries it — other bots and member turns
+    (bot cleared in agent.py) never see it.
+    """
+    if not bot:
+        return ""
+    parts = []
+    for skill in bot.get("custom_skills") or []:
+        if not isinstance(skill, dict):
+            continue
+        content = str(skill.get("content") or "").strip()
+        if not content:
+            continue
+        parts.append(
+            f"Bot skill '{skill.get('name')}' "
+            f"({skill.get('filename')}) — added by the user, only for "
+            f"this bot, follow it on every answer:\n"
+            f"{content[:MAX_CUSTOM_SKILL_CHARS]}")
+    if not parts:
+        return ""
+    return "\n\n" + "\n\n".join(parts)
 
 
 def _validate(name: str | None, job: str | None,
@@ -185,7 +275,8 @@ def create_bot(db: Database, name: str, job: str = "",
               instructions: str = "", model: str = "",
               skills: list[str] | None = None,
               skill_names: set[str] | None = None,
-              voice: str = "", bot_id: str | None = None) -> dict:
+              voice: str = "", bot_id: str | None = None,
+              custom_skills: list[dict] | None = None) -> dict:
     name = (name or "").strip()
     job = (job or "").strip()
     instructions = (instructions or "").strip()
@@ -194,6 +285,10 @@ def create_bot(db: Database, name: str, job: str = "",
     voice = (voice or "").strip()
     error = _validate(name, job, instructions, skills, skill_names,
                       voice=voice)
+    if error:
+        return {"ok": False, "error": error}
+    clean_custom, error = clean_custom_skills(custom_skills,
+                                              skill_names)
     if error:
         return {"ok": False, "error": error}
     # bot_id is only for playbook import (preserve a free, safe id);
@@ -205,10 +300,10 @@ def create_bot(db: Database, name: str, job: str = "",
     now = audit.now_iso()
     db.execute(
         "INSERT INTO bots (id, name, job, instructions, model, "
-        "voice, skills_json, created_at, updated_at) VALUES "
-        "(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "voice, skills_json, custom_skills_json, created_at, "
+        "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (bot_id, name, job, instructions, model, voice,
-         json.dumps(skills), now, now))
+         json.dumps(skills), json.dumps(clean_custom), now, now))
     bot = get_bot(db, bot_id)
     audit.log_event(db, actor="user", kind="bot", action="create",
                     target=name, detail=f"bot_id={bot_id}", status="ok")
@@ -220,7 +315,8 @@ def update_bot(db: Database, bot_id: str, name: str | None = None,
                model: str | None = None,
                skills: list[str] | None = None,
                skill_names: set[str] | None = None,
-               voice: str | None = None) -> dict:
+               voice: str | None = None,
+               custom_skills: list[dict] | None = None) -> dict:
     row = get_bot(db, bot_id)
     if row is None:
         return {"ok": False, "error": f"bot {bot_id} not found"}
@@ -236,11 +332,20 @@ def update_bot(db: Database, bot_id: str, name: str | None = None,
                       skill_names, voice=new_voice)
     if error:
         return {"ok": False, "error": error}
+    if custom_skills is None:
+        clean_custom = row.get("custom_skills") or []
+    else:
+        clean_custom, error = clean_custom_skills(custom_skills,
+                                                  skill_names)
+        if error:
+            return {"ok": False, "error": error}
     db.execute(
         "UPDATE bots SET name = ?, job = ?, instructions = ?, model = ?, "
-        "voice = ?, skills_json = ?, updated_at = ? WHERE id = ?",
+        "voice = ?, skills_json = ?, custom_skills_json = ?, "
+        "updated_at = ? WHERE id = ?",
         (new_name, new_job, new_instructions, new_model, new_voice,
-         json.dumps(new_skills), audit.now_iso(), bot_id))
+         json.dumps(new_skills), json.dumps(clean_custom),
+         audit.now_iso(), bot_id))
     bot = get_bot(db, bot_id)
     audit.log_event(db, actor="user", kind="bot", action="update",
                     target=new_name, detail=f"bot_id={bot_id}", status="ok")
