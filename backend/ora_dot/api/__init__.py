@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -33,6 +34,7 @@ from .. import (
     dpapi,
     gates,
     gmail,
+    goal_runner,
     google_calendar,
     gui,
     hello,
@@ -1200,6 +1202,115 @@ def kill_switch(request: Request):
     window, holds. Reports what it stopped."""
     return living.kill_switch(_settings(request), request.app.state.runs,
                               db=_db(request))
+
+
+class GoalStartRequest(BaseModel):
+    goal: dict
+
+
+class GoalIdRequest(BaseModel):
+    goal_id: str
+    retry_external: bool = False
+
+
+class GoalAnswerRequest(BaseModel):
+    text: str
+
+
+def _start_goal_thread(request: Request, fn):
+    """Run a goal in the background; errors land in the goal's own
+    state and audit rows, never in a crashed thread."""
+    t = threading.Thread(target=fn, daemon=True, name="goal-runner")
+    t.start()
+    return t
+
+
+@tools_router.post("/api/goals")
+def goals_start(body: GoalStartRequest, request: Request):
+    """Start a goal (goal.json). One at a time."""
+    errs = goal_runner.validate_goal(body.goal)
+    if errs:
+        return JSONResponse({"ok": False, "errors": errs}, status_code=422)
+    if goal_runner.active_goal_id():
+        return JSONResponse(
+            {"ok": False, "error": "a goal is already running"},
+            status_code=409)
+    db, settings = _db(request), _settings(request)
+    runner = goal_runner.GoalRunner(
+        settings, db, goal_runner.agent_executor(
+            db, settings, _adapter(request)))
+    box: dict = {}
+    started = threading.Event()
+
+    def go():
+        try:
+            box["state"] = runner.run(body.goal)
+        except goal_runner.GoalError as e:
+            box["error"] = str(e)
+        finally:
+            started.set()
+    _start_goal_thread(request, go)
+    # Wait just long enough to know it started or was refused.
+    for _ in range(50):
+        if goal_runner.active_goal_id() or started.is_set():
+            break
+        time.sleep(0.01)
+    if box.get("error"):
+        return JSONResponse({"ok": False, "error": box["error"]},
+                            status_code=409)
+    return {"ok": True, "goal_id": body.goal["goal_id"]}
+
+
+@tools_router.get("/api/goals/active")
+def goals_active(request: Request, goal_id: str | None = None):
+    gid = goal_id or goal_runner.active_goal_id()
+    if not gid:
+        return {"active": None, "state": None}
+    try:
+        state = goal_runner.load_state(_settings(request), gid)
+    except goal_runner.GoalError:
+        return {"active": goal_runner.active_goal_id(), "state": None}
+    return {"active": goal_runner.active_goal_id(), "state": state}
+
+
+@tools_router.post("/api/goals/stop")
+def goals_stop(request: Request):
+    r = goal_runner.live_runner()
+    if r is None:
+        return {"ok": False, "error": "no goal is running"}
+    r.stop()
+    return {"ok": True}
+
+
+@tools_router.post("/api/goals/answer")
+def goals_answer(body: GoalAnswerRequest, request: Request):
+    r = goal_runner.live_runner()
+    if r is None:
+        return {"ok": False, "error": "no goal is waiting"}
+    r.answer(body.text)
+    return {"ok": True}
+
+
+@tools_router.post("/api/goals/resume")
+def goals_resume(body: GoalIdRequest, request: Request):
+    if goal_runner.active_goal_id():
+        return JSONResponse(
+            {"ok": False, "error": "a goal is already running"},
+            status_code=409)
+    db, settings = _db(request), _settings(request)
+    try:
+        goal_runner.load_state(settings, body.goal_id)
+    except goal_runner.GoalError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=404)
+    runner = goal_runner.GoalRunner(
+        settings, db, goal_runner.agent_executor(
+            db, settings, _adapter(request)))
+
+    def go():
+        with contextlib.suppress(goal_runner.GoalError):
+            runner.resume(body.goal_id, retry_external=body.retry_external)
+    _start_goal_thread(request, go)
+    return {"ok": True, "goal_id": body.goal_id}
 
 
 @tools_router.get("/api/shell/live")
