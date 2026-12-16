@@ -2735,6 +2735,7 @@ export default function App() {
           >
             {sidebarCollapsed ? "»" : "«"}
           </button>
+          <img className="header-logo" src="/icon-192.png" alt="" />
           <h1>{headerTitle}</h1>
           <div className="header-actions">
             {skillId !== "" || skillOpen ? (

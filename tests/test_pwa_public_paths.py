@@ -2,10 +2,10 @@
 
 Chrome fetches the web app manifest WITHOUT cookies unless told
 otherwise, and an unpaired phone gets the pairing page for every
-non-public path — so /manifest.webmanifest, /sw.js and /icon.svg
+non-public path — so the manifest, worker and logo icons
 must be public or "Install on home screen" can never work on
-dot.auremcto.com. They carry no data: name, colours, placeholder
-icon, and a network-first worker that never caches /api/.
+dot.auremcto.com. They carry no data: name, colours, Teji's Dot logo,
+and a network-first worker that never caches /api/.
 Everything else stays gated exactly as before.
 """
 
@@ -32,4 +32,8 @@ def test_no_data_path_became_public():
             "/manifest.webmanifest",
             "/sw.js",
             "/icon.svg",
+            "/icon-192.png",
+            "/icon-512.png",
+            "/icon-maskable-512.png",
+            "/apple-touch-icon.png",
         )

@@ -78,6 +78,7 @@ from .config import settings
 from .database import Database
 from .demo_invoices import router as demo_invoices_router
 from .models import OllamaAdapter
+from .pwa_icons import pwa_icons_router
 from .runs import RunRegistry
 from .skills import load_skills
 
@@ -236,6 +237,9 @@ def create_app() -> FastAPI:
     # Loopback only, demo data only; the browser-use driver allow-lists
     # this exact base URL, and the Playwright worker never opens it.
     app.include_router(demo_invoices_router)
+    # Teji's Dot logo as the PWA / home-screen PNG icons
+    # (public paths in access.py; must precede the static mount).
+    app.include_router(pwa_icons_router())
 
     if FRONTEND_DIST.is_dir():
         # P0: index.html is served with Cache-Control: no-cache, so a

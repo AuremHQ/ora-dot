@@ -70,4 +70,14 @@ describe("Sidebar nav shrink (chunk 2b)", () => {
     fireEvent.click(screen.getByLabelText("Settings"));
     expect(onOpenSettings).toHaveBeenCalled();
   });
+  it("brand shows Teji's Dot logo, rail keeps the logo alone", () => {
+    mount();
+    const logo = document.querySelector(".brand-logo");
+    expect(logo?.getAttribute("src")).toBe("/icon-192.png");
+    expect(document.querySelector(".brand")?.textContent).toContain("ORA Dot");
+    cleanup();
+    mount({ collapsed: true });
+    expect(document.querySelector(".brand-logo")).not.toBeNull();
+    expect(document.querySelector(".brand")?.textContent).not.toContain("ORA Dot");
+  });
 });

@@ -44,7 +44,12 @@ export default function Sidebar({
       className={`side${collapsed ? " rail" : ""}`}
       aria-label="Main navigation"
     >
-      <div className="brand">{collapsed ? "D" : "ORA Dot"}</div>
+      <div className="brand">
+        {/* Teji's Dot logo (2026-12-16) — same mark as the PWA
+            home-screen icon; collapsed rail shows the logo alone. */}
+        <img className="brand-logo" src="/icon-192.png" alt="" />
+        {!collapsed && <span>ORA Dot</span>}
+      </div>
       {roster}
       <nav className="nav" aria-label="Sections">
         <div className="nav-group">
