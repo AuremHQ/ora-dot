@@ -153,7 +153,7 @@ class Settings:
     # The agent never sends more than this (minus the reply reserve)
     # in one prompt — when the history would overflow, the oldest
     # turns are summarised, never hard-failed. See context.py.
-    num_ctx: int = 8192
+    num_ctx: int = 16384
     # True when ORA_DOT_NUM_CTX was explicitly set (from_env) or a
     # caller set num_ctx by hand: an explicit window beats the
     # per-model size tiers in num_ctx_for(). The default 8192 is not
@@ -175,7 +175,7 @@ class Settings:
     # Tokens held back from the context budget for the reply itself,
     # so a full history cannot starve the answer. Env:
     # ORA_DOT_CONTEXT_RESERVE_TOKENS.
-    context_reserve_tokens: int = 1024
+    context_reserve_tokens: int = 4096
     # How long Ollama keeps the model in memory after a call. A cold
     # load cost 20.4 s on the first message (Dec 15 live numbers), so
     # the default is 30 minutes. Env: ORA_DOT_KEEP_ALIVE (e.g. 5m, 2h,
@@ -350,11 +350,14 @@ class Settings:
             return self.num_ctx
         size_b = _parse_size_b(parameter_size) or _parse_size_b(name)
         if size_b is not None:
+            # Dec 15 (Teji): no small token cap on a local model.
+            # The old big-model tier (4096) cut replies mid-sentence:
+            # live prompt 12,058 + generated 229 hit the 12,288 wall.
             if size_b <= 2:
                 return 32768
             if size_b <= 9:
-                return 8192
-            return 4096
+                return 16384
+            return 32768
         return self.num_ctx
 
     @property
