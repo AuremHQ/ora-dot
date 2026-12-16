@@ -68,14 +68,34 @@ def verify_web_sources(reply: str, allowed_urls) -> dict:
     return {"web_sources": verified, "invalid": invalid}
 
 
+def claim_for(reply: str, passage_id_: str) -> str:
+    """The claim a citation marker supports: the sentence (or line)
+    the marker sits in, with every marker stripped. "" when the
+    marker is not in the reply — a claim is never invented."""
+    text = reply or ""
+    marker = f"[{passage_id_}]"
+    at = text.find(marker)
+    if at < 0:
+        return ""
+    start = max(text.rfind(c, 0, at) for c in ".!?\n") + 1
+    ends = [text.find(c, at) for c in ".!?\n"]
+    ends = [e for e in ends if e >= 0]
+    end = min(ends) + 1 if ends else len(text)
+    claim = CITATION_RE.sub("", text[start:end])
+    claim = " ".join(claim.split()).strip()
+    return re.sub(r"\s+([.!?,;:])", r"\1", claim)
+
+
 def verify_citations(db: Database, reply: str, allowed_ids) -> dict:
     """Check the reply's citations against the run's allowed set.
 
     Returns {"citations": [verified...], "invalid": [ids...]}.
-    A verified citation carries its real excerpt from the store.
-    An ID is invalid when it was never retrieved in this run, or when
-    it no longer resolves (document gone, file unreadable, index out
-    of range). Invalid IDs are reported, never silently attached.
+    A verified citation carries its real excerpt from the store and
+    the claim it supports (the sentence the marker sits in), so the
+    UI can put the source card under that claim. An ID is invalid
+    when it was never retrieved in this run, or when it no longer
+    resolves (document gone, file unreadable, index out of range).
+    Invalid IDs are reported, never silently attached.
     """
     allowed = set(allowed_ids or [])
     verified: list[dict] = []
@@ -88,6 +108,7 @@ def verify_citations(db: Database, reply: str, allowed_ids) -> dict:
         if resolved is None:
             invalid.append(pid)
         else:
+            resolved["claim"] = claim_for(reply, pid)
             verified.append(resolved)
     return {"citations": verified, "invalid": invalid}
 
@@ -393,3 +414,36 @@ def get_citation(db: Database, passage_id_: str) -> dict | None:
     """Resolve one passage ID to its excerpt, from the live store.
     Works after a restart: it re-reads the document file."""
     return documents.resolve_passage(db, passage_id_)
+
+
+def attach_to_messages(db: Database, conversation_id: str,
+                       messages: list[dict]) -> list[dict]:
+    """Re-attach saved citations when a chat is reopened.
+
+    A citation attaches only to an assistant message in THIS
+    conversation whose own text carries the passage marker — the
+    same truth rule as the live path. A message with no marker gets
+    nothing; another conversation's citations never leak in. The
+    claim is recomputed from the message text, so no extra column
+    is needed and it can never disagree with what was said.
+    """
+    rows = db.query(
+        "SELECT passage_id, doc_id, title, excerpt FROM citations "
+        "WHERE conversation_id = ? ORDER BY id",
+        (conversation_id,),
+    )
+    if not rows:
+        return messages
+    saved = {r["passage_id"]: row_to_dict(r) for r in rows}
+    for m in messages:
+        if m.get("role") != "assistant":
+            continue
+        attached = []
+        for pid in extract_cited_ids(m.get("content") or ""):
+            row = saved.get(pid)
+            if row is not None:
+                attached.append({**row, "claim": claim_for(
+                    m.get("content") or "", pid)})
+        if attached:
+            m["citations"] = attached
+    return messages

@@ -81,9 +81,9 @@ import StructuredAnswer, {
   messageExportText,
   sourcesFromActions,
 } from "./components/StructuredAnswer";
+import ForgeProgressPopup from "./components/ForgeProgressPopup";
 import StudioPane from "./components/StudioPane";
 import ToastCenter from "./components/ToastCenter";
-import ForgeProgressPopup from "./components/ForgeProgressPopup";
 import VaultPane from "./components/VaultPane";
 import VoicePane from "./components/VoicePane";
 import { SECTIONS, type SectionId } from "./sections";
@@ -1641,8 +1641,8 @@ export default function App() {
   }
 
   // Lane B: open an older chat (Projects bar). Server messages carry
-  // role + content + id only — a reopened answer has no actions or
-  // citations attached, so it renders without source cards.
+  // role + content + id, plus P2 citations re-attached server-side
+  // to the message that cited them — source cards survive reopen.
   async function loadConversation(cid: string) {
     if (running) return;
     try {
@@ -1654,6 +1654,7 @@ export default function App() {
             role: m.role,
             content: m.content,
             cards: m.cards,
+            citations: m.citations,
             bot_id: m.bot_id,
             bot_name: m.bot_name,
           }),
@@ -3213,9 +3214,21 @@ export default function App() {
                       }`}
                     >
                       {sourcesFromActions(m.actions).length === 0 &&
-                      (m.citations?.length ?? 0) === 0 ? null : (
+                      (m.citations?.length ?? 0) === 0 ? (
+                        /* P2: no source read in this run — say so
+                           plainly; a guess must not look sourced. */
+                        <span className="flag uncited-flag">No sources</span>
+                      ) : (
                         <span className="flag cited">
-                          Sourced{m.skill ? ` · ${m.skill}` : ""}
+                          {(m.citations?.length ?? 0) > 0
+                            ? `Sourced — ${new Set(m.citations!.map((c) => c.doc_id)).size} document${
+                                new Set(m.citations!.map((c) => c.doc_id))
+                                  .size === 1
+                                  ? ""
+                                  : "s"
+                              }`
+                            : "Sourced"}
+                          {m.skill ? ` · ${m.skill}` : ""}
                         </span>
                       )}
                       <StructuredAnswer
@@ -3399,10 +3412,18 @@ export default function App() {
                           </div>
                           {m.citations.map((c) => (
                             <div key={c.passage_id} className="src-card">
+                              {/* P2 claim-level: the claim first, its
+                                  source card directly under it. */}
+                              {c.claim ? (
+                                <p className="src-claim">{c.claim}</p>
+                              ) : null}
                               <div className="src-head">
                                 <b>{c.title}</b>
                                 <span className="src-id">{c.passage_id}</span>
                               </div>
+                              {c.excerpt ? (
+                                <pre className="src-excerpt">{c.excerpt}</pre>
+                              ) : null}
                               {openExcerpts[c.passage_id] ? (
                                 <>
                                   <pre className="src-excerpt">
@@ -3419,7 +3440,7 @@ export default function App() {
                                 <p className="src-gone">
                                   Passage no longer available.
                                 </p>
-                              ) : (
+                              ) : c.excerpt ? null : (
                                 <button
                                   className="src-btn"
                                   onClick={() => openExcerpt(c.passage_id)}

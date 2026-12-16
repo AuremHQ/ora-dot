@@ -453,6 +453,19 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   margin-bottom: 10px;
 }
 .flag.cited { background: var(--accent-soft); color: var(--accent); }
+/* P2: an answer with no source read in its run looks weaker than a
+ * sourced one — dashed margin, slightly faded, plain "No sources"
+ * flag. Existing palette only, no new colours. */
+.flag.uncited-flag {
+  background: transparent;
+  color: var(--muted);
+  border: 1px dashed var(--muted);
+}
+.answer.uncited {
+  border-left: 2px dashed var(--muted);
+  opacity: 0.88;
+}
+.src-claim { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
 .skill-tag {
   display: inline-block;
   padding: 1px 8px;
