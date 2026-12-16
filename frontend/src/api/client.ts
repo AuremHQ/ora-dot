@@ -1187,6 +1187,10 @@ export interface Approval {
   grantable?: boolean;
   grant_scope?: string | null;
   deny_reason?: string;
+  // AR-5: the recorded outcome of an executed approval (masked by the
+  // server). result_ok false = it ran and FAILED.
+  result_ok?: boolean;
+  result?: Record<string, unknown> | null;
 }
 
 export interface ApprovalResult {
@@ -1196,6 +1200,11 @@ export interface ApprovalResult {
   error?: string;
   note?: string;
   grant_created?: boolean;
+  // AR-1: an executed chat card wakes the chat — the run the server
+  // started on its own, and the tool-result note it saved.
+  resume_run_id?: string;
+  resume_run?: ChatRun;
+  resume_note?: string;
 }
 
 // One standing "don't ask this kind again" grant: an exact tool +
