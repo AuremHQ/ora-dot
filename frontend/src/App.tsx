@@ -2200,6 +2200,10 @@ export default function App() {
   const headerTitle =
     SECTIONS.find((s) => s.id === section)?.label ??
     (section === "settings" ? "Settings" : "Chat");
+  // Mic/Send merge (Teji, 2026-12-15, phone screenshot): one button
+  // slot at the end of the composer row. Empty input shows the
+  // dictation mic; typing (or attaching) converts it to Send.
+  const showSend = input.trim().length > 0 || attachments.length > 0;
 
   if (setupNeeded === null) {
     return (
@@ -2528,6 +2532,10 @@ export default function App() {
             {/* NOTE (rebase onto #45): no Scheduler pill here —
                 #45's preview-match test forbids it in the top bar;
                 scheduler state lives in ScheduledTasksPane. */}
+            {/* Jarvis talk lives in the top header (Teji,
+                2026-12-15) — ComposerVoice portals its toggle
+                into this slot; it no longer crowds the composer. */}
+            <span className="jarvis-slot" ref={setJarvisSlot} />
             <button
               type="button"
               className="icon-btn approvals-btn"
@@ -3456,7 +3464,6 @@ export default function App() {
                       </span>
                     )}
                   </span>
-                  <span className="mic-slot" ref={setMicSlot} />
                   <input
                     ref={fileRef}
                     type="file"
@@ -3525,24 +3532,23 @@ export default function App() {
                     aria-label="Ask Dot"
                     disabled={ollamaDown || liveVoiceActive || readOnly}
                   />
-                  <span
-                    className="jarvis-slot"
-                    ref={setJarvisSlot}
-                  />
-                  <button
-                    type="button"
-                    className="send"
-                    onClick={() => send()}
-                    disabled={
-                      (!input.trim() && attachments.length === 0) ||
-                      sending ||
-                      !!running ||
-                      ollamaDown ||
-                      liveVoiceActive
-                    }
-                  >
-                    Send
-                  </button>
+                  {showSend ? (
+                    <button
+                      type="button"
+                      className="send"
+                      onClick={() => send()}
+                      disabled={
+                        sending ||
+                        !!running ||
+                        ollamaDown ||
+                        liveVoiceActive
+                      }
+                    >
+                      Send
+                    </button>
+                  ) : (
+                    <span className="mic-slot" ref={setMicSlot} />
+                  )}
                 </div>
                 {/* Lane A (3.7): context meter — real usage of this
                     conversation against the window, from the server.
@@ -3603,6 +3609,7 @@ export default function App() {
                   onLiveActiveChange={setLiveVoiceActive}
                   jarvisSlot={jarvisSlot}
                   micSlot={micSlot}
+                  micVisible={!showSend}
                   disabled={sending || !!running || ollamaDown}
                 />
               </div>
