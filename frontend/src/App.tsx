@@ -27,7 +27,7 @@ import ApprovalCard, {
 } from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BotRoster, { type BotDraft } from "./components/BotRoster";
-import BotSelector, { botInitial } from "./components/BotSelector";
+import { botInitial } from "./components/BotSelector";
 import OldChats from "./components/OldChats";
 import { GO_TO_COMMANDS } from "./commandRegistry";
 import { parseLegacyLocation } from "./sectionAlias";
@@ -183,12 +183,8 @@ export default function App() {
       return "main";
     }
   });
-  // Sidebar v3 chunk 1: an old per-bot thread is read-only, and the
-  // chat input's bot selector can ask the roster editor to open.
+  // Sidebar v3 chunk 1: an old per-bot thread is read-only.
   const [readOnly, setReadOnly] = useState(false);
-  const [botEditRequest, setBotEditRequest] = useState<
-    { id: string; n: number } | null
-  >(null);
   // Lane C — past chats / search / import panel (open from the
   // composer actions). Branching a chat runs through handleBranch
   // below; only messages loaded from the server carry an id.
@@ -2642,7 +2638,6 @@ export default function App() {
             defaultModel={health?.model ?? "qwen3:8b"}
             skills={skills}
             onSelect={(id) => switchBot(id)}
-            editRequest={botEditRequest}
             onCreate={createBot}
             onUpdate={updateBot}
             onRemove={removeBot}
@@ -2893,10 +2888,16 @@ export default function App() {
               >
                 New chat
               </button>
-              <ProjectsBar
-                conversationId={conversationId}
-                onLoadConversation={(id) => void loadConversation(id)}
-              />
+              {/* Teji, 2026-12-16 (phone screenshot): once the chat
+                  has started, the top Project / New project controls
+                  hide automatically — they only show on a fresh
+                  empty chat. New chat itself stays. */}
+              {chat.length === 0 && !running && (
+                <ProjectsBar
+                  conversationId={conversationId}
+                  onLoadConversation={(id) => void loadConversation(id)}
+                />
+              )}
             </div>
             {histOpen && (
               <ChatHistoryPanel
@@ -2941,7 +2942,11 @@ export default function App() {
                     summary in context either way. */}
                 {/* Sidebar v3 chunk 1: the home of the old per-bot chats,
                     right above the conversation. */}
-                <OldChats onOpen={(id) => void loadConversation(id)} />
+                {/* Same rule as the project controls above: Old chats
+                    hides once the chat has started. */}
+                {chat.length === 0 && !running && (
+                  <OldChats onOpen={(id) => void loadConversation(id)} />
+                )}
                 {readOnly && (
                   <p className="note" role="status" data-testid="read-only-note">
                     This is an old bot chat — you can read it, but new
@@ -3829,28 +3834,10 @@ export default function App() {
                       e.target.value = "";
                     }}
                   />
-                  {bots.length > 0 && (
-                    <BotSelector
-                      bots={bots}
-                      activeBotId={activeBotId}
-                      disabled={!!running || sending}
-                      onSelect={(id: string) => {
-                        switchBot(id);
-                        window.setTimeout(
-                          () => composerRef.current?.focus(),
-                          0,
-                        );
-                      }}
-                      onEdit={(id) => {
-                        if (sidebarCollapsed) toggleSidebar();
-                        setBotEditRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
-                      }}
-                      onNew={() => {
-                        if (sidebarCollapsed) toggleSidebar();
-                        setBotEditRequest((r) => ({ id: "new", n: (r?.n ?? 0) + 1 }));
-                      }}
-                    />
-                  )}
+                  {/* Teji, 2026-12-16: no bot selector beside the
+                      input — the bot is picked from the sidebar
+                      roster, and the textarea (flex: 1) takes the
+                      freed width. */}
                   <textarea
                     ref={(el) => {
                       composerRef.current = el;
