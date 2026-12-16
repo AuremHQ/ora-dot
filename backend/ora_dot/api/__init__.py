@@ -19,6 +19,8 @@ from pydantic import BaseModel, ConfigDict
 
 from .. import (
     access,
+    ad_goal,
+    ad_plan,
     agent,
     app_settings,
     audit,
@@ -1310,22 +1312,26 @@ class WebsiteGoalRequest(BaseModel):
     public_url: str | None = None
 
 
+def _work_subdir(settings, raw: str) -> Path:
+    """A folder inside the work folder; never the work folder itself and
+    never the app's own data folder."""
+    site = Path(raw).expanduser()
+    if not site.is_absolute():
+        site = settings.workdir / site
+    site = site.resolve()
+    work = Path(settings.workdir).resolve()
+    data = Path(settings.data_dir).resolve()
+    if not site.is_relative_to(work) or site == work \
+            or site.is_relative_to(data):
+        raise ValueError("the folder must be inside the work folder")
+    return site
+
+
 @tools_router.post("/api/goals/website")
 def goals_website(body: WebsiteGoalRequest, request: Request):
-    """Start a "build a website" goal. The folder must be inside the work
-    folder (never the app's own data folder)."""
-    settings = _settings(request)
+    """Start a "build a website" goal."""
     try:
-        site = Path(body.site_dir).expanduser()
-        if not site.is_absolute():
-            site = settings.workdir / site
-        site = site.resolve()
-        work = Path(settings.workdir).resolve()
-        data = Path(settings.data_dir).resolve()
-        if not site.is_relative_to(work) or site == work \
-                or site.is_relative_to(data):
-            raise site_goal.SiteGoalError(
-                "site_dir must be a folder inside the work folder")
+        site = _work_subdir(_settings(request), body.site_dir)
         goal = site_goal.make_site_goal(
             body.goal_id, str(site), body.brief, expect=body.expect,
             build_cmd=body.build_cmd, deploy_cmd=body.deploy_cmd,
@@ -1334,6 +1340,46 @@ def goals_website(body: WebsiteGoalRequest, request: Request):
         return JSONResponse({"ok": False, "error": str(e)[:200]},
                             status_code=422)
     return _launch_goal(request, goal)
+
+
+class AdGoalRequest(BaseModel):
+    goal_id: str
+    out_dir: str
+    brief: str
+    platform: str
+
+
+@tools_router.post("/api/goals/ads")
+def goals_ads(body: AdGoalRequest, request: Request):
+    """Start a "draft an ad plan" goal. Draft only: no spend, no launch."""
+    try:
+        out = _work_subdir(_settings(request), body.out_dir)
+        goal = ad_goal.make_ad_goal(body.goal_id, str(out), body.brief,
+                                    body.platform)
+    except (ad_goal.AdGoalError, OSError, ValueError) as e:
+        return JSONResponse({"ok": False, "error": str(e)[:200]},
+                            status_code=422)
+    return _launch_goal(request, goal)
+
+
+class AdValidateRequest(BaseModel):
+    plan: dict
+
+
+class AdBudgetRequest(BaseModel):
+    goal_id: str = "_no_goal"
+    cents: int
+
+
+@tools_router.post("/api/ads/validate")
+def ads_validate(body: AdValidateRequest):
+    return ad_plan.validate(body.plan)
+
+
+@tools_router.post("/api/ads/budget-check")
+def ads_budget_check(body: AdBudgetRequest, request: Request):
+    """Dry run against the Phase B caps. Reserves nothing."""
+    return ad_plan.budget_check(_settings(request), body.goal_id, body.cents)
 
 
 @tools_router.get("/api/goals/active")
