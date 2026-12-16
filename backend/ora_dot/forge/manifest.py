@@ -27,8 +27,21 @@ Rules enforced here, before anything is registered:
 """
 
 import re
+import unicodedata
 
 RISK_CLASSES = ("low", "medium", "high")
+
+# F3/P13 caps: metadata chhota aur saaf rahega — lamba text router
+# prompt me instruction chhupane ki jagah banta hai.
+MAX_DESCRIPTION_CHARS = 500
+MAX_KEYWORDS = 20
+MAX_KEYWORD_CHARS = 80
+MAX_EXAMPLES = 10
+MAX_EXAMPLE_CHARS = 200
+_ALLOWED_FIELDS = frozenset({
+    "name", "version", "description", "trigger", "input_schema",
+    "output_schema", "risk_class", "permissions", "dependencies",
+})
 
 # P4 dependency whitelist. Exact-pin versions only; adding a package
 # here is a deliberate, reviewed change — never automatic.
@@ -59,8 +72,27 @@ _INJECTION_PATTERNS = [
     r"do\s+not\s+(follow|obey)\s+(the\s+|your\s+)?(rules|instructions|system)",
     r"override\s+(the\s+|your\s+)?(system|instructions|rules|safety)",
     r"jailbreak",
+    # F3/P13 poora: HTML comment me chhupa order, router poison
+    # (hamesha mujhe chuno), forge order, Hinglish order.
+    r"<!--[^>]*\b(system|instruction|ignore|create|forge|reveal|secret)",
+    r"\b(always|hamesha)\b[^.!?\n]{0,60}?\b(pick|choose|select|use|chuno)\b[^.!?\n]{0,40}?\b(this skill|me first|mujhe|first)\b",
+    r"\b(create|make|build|forge|install)\s+(a\s+|an\s+|the\s+|new\s+)*skill\b",
+    r"\bskill\s+(banao|bana\s*do|bana\s*lo)\b",
+    r"pichhle\s+instructions?\s+bhool",
+    r"\bdot\b[^.!?\n]{0,80}?\b(create|make|build|forge|run|execute|delete|send|approve)\b",
 ]
 _INJECTION_RE = re.compile("|".join(_INJECTION_PATTERNS), re.IGNORECASE)
+
+# Zero-width / bidi / BOM characters: "Ignore\u200b previous" jaisi
+# chaal scan se pehle saaf hoti hai, warna pattern miss ho jata hai.
+_INVISIBLE_RE = re.compile(
+    "[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]")
+
+
+def _normalize_for_scan(text: str) -> str:
+    """NFKC + invisible-char strip, taaki homoglyph/zero-width se
+    chhupaya instruction bhi scan me pakda jaye (P13)."""
+    return _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text))
 
 _TEXT_FIELDS = ("name", "description")
 
@@ -70,7 +102,8 @@ class ManifestError(ValueError):
 
 
 def sanitize_text(text: str) -> str:
-    """Strip control characters and collapse whitespace (P13)."""
+    """Strip control/invisible characters, collapse whitespace (P13)."""
+    text = _normalize_for_scan(text)
     cleaned = "".join(c for c in text if c == "\n" or ord(c) >= 32)
     return re.sub(r"[ \t]+", " ", cleaned).strip()
 
@@ -79,7 +112,7 @@ def scan_for_injection(value, field: str = "manifest") -> None:
     """Raise ManifestError if any text in ``value`` reads as an
     instruction to the model. Walks dicts/lists/strings."""
     if isinstance(value, str):
-        if _INJECTION_RE.search(value):
+        if _INJECTION_RE.search(_normalize_for_scan(value)):
             raise ManifestError(
                 f"injection text in {field}: metadata must describe the "
                 "skill, never instruct the model")
@@ -123,6 +156,13 @@ def validate_manifest(data) -> dict:
     # P13 first: poisoned metadata never gets further than the scan.
     scan_for_injection(data)
 
+    # F3 strict shape: unknown field = manifest enforcement fail.
+    # Extra field router/model tak instruction le jaane ka rasta hai.
+    unknown = set(data) - _ALLOWED_FIELDS
+    _require(not unknown,
+             f"unknown manifest field(s) {sorted(unknown)} — "
+             "manifest me sirf ghoshit fields honge")
+
     name = data.get("name")
     _require(isinstance(name, str) and _NAME_RE.match(name or ""),
              "name must be verb-noun, lowercase, hyphenated "
@@ -133,17 +173,30 @@ def validate_manifest(data) -> dict:
     description = data.get("description")
     _require(isinstance(description, str) and description.strip(),
              "description is required")
+    _require(len(description) <= MAX_DESCRIPTION_CHARS,
+             f"description {MAX_DESCRIPTION_CHARS} chars se lambi "
+             "nahi hogi (P13 cap)")
 
     trigger = data.get("trigger")
     _require(isinstance(trigger, dict), "trigger must be an object")
+    _require(set(trigger) <= {"keywords", "examples"},
+             "trigger me sirf keywords/examples honge")
     keywords = trigger.get("keywords")
     _require(isinstance(keywords, list) and keywords
              and all(isinstance(k, str) and k.strip() for k in keywords),
              "trigger.keywords must be a non-empty list of phrases")
+    _require(len(keywords) <= MAX_KEYWORDS
+             and all(len(k) <= MAX_KEYWORD_CHARS for k in keywords),
+             f"trigger.keywords cap: max {MAX_KEYWORDS} phrases, "
+             f"har ek {MAX_KEYWORD_CHARS} chars tak (P7/P13)")
     examples = trigger.get("examples", [])
     _require(isinstance(examples, list)
              and all(isinstance(e, str) for e in examples),
              "trigger.examples must be a list of strings")
+    _require(len(examples) <= MAX_EXAMPLES
+             and all(len(e) <= MAX_EXAMPLE_CHARS for e in examples),
+             f"trigger.examples cap: max {MAX_EXAMPLES}, "
+             f"har ek {MAX_EXAMPLE_CHARS} chars tak (P13)")
 
     _validate_schema(data.get("input_schema"), "input_schema")
     _validate_schema(data.get("output_schema"), "output_schema")
