@@ -151,15 +151,15 @@ async def route_forged_skill(request: Request):
 def _loop(request: Request):
     loop = getattr(request.app.state, "forge_loop", None)
     if loop is None:
-        from .generator import make_ollama_generator
-        from .loop import ForgeLoop
-        settings = request.app.state.settings
-        generator = getattr(request.app.state, "forge_generator", None)
-        if generator is None:
-            generator = make_ollama_generator(request.app.state.adapter)
-        loop = ForgeLoop(_registry(request),
-                         settings.data_dir / "forge-state.json",
-                         generator)
+        # Chat bridge wala hi shared instance — alag instance banaya
+        # to popup poll ko chat ke job kabhi dikhenge hi nahi (state
+        # sirf __init__ me load hota hai; Teji 2026-12-16 17:16).
+        from ..forge_bridge import get_loop
+        loop = get_loop(
+            request.app.state.settings,
+            getattr(request.app.state, "adapter", None),
+            generator=getattr(request.app.state,
+                              "forge_generator", None))
         request.app.state.forge_loop = loop
     return loop
 

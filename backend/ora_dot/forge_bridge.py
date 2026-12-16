@@ -28,19 +28,27 @@ def _description(result, message: str) -> str:
     return f"{result.reason} | user task: {str(message)[:300]}"
 
 
-def get_loop(settings, adapter):
-    """API wala hi loop, data_dir par keyed singleton."""
+def get_loop(settings, adapter, generator=None):
+    """Ek hi ForgeLoop poore process me, data_dir par keyed.
+
+    Chat bridge aur API (popup poll) dono YAHI loop use karte hain.
+    Pehle API apna alag instance banata tha: state sirf __init__ me
+    load hota hai, isliye bridge ke submit kiye job API ki memory
+    me kabhi aaye hi nahi — GET /api/forge/jobs 200 par jobs=[]
+    aur popup kabhi dikha hi nahi (Teji, 2026-12-16 17:16)."""
     key = str(settings.data_dir)
     with _lock:
         loop = _loops.get(key)
         if loop is None:
-            from .forge.generator import make_ollama_generator
             from .forge.loop import ForgeLoop
             from .forge.registry import SkillRegistry
+            if generator is None:
+                from .forge.generator import make_ollama_generator
+                generator = make_ollama_generator(adapter)
             loop = ForgeLoop(
                 SkillRegistry(settings.data_dir / "forge.sqlite3"),
                 settings.data_dir / "forge-state.json",
-                make_ollama_generator(adapter))
+                generator)
             _loops[key] = loop
         return loop
 
