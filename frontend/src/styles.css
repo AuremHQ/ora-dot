@@ -2013,3 +2013,6 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   margin-top: 4px;
 }
 .copy-done-tick { stroke: var(--accent); }
+
+/* Browser card screenshot: same look as the old inline style. */
+.browser-shot-img { max-width: 100%; border: 1px solid var(--line); }
