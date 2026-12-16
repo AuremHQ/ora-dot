@@ -101,3 +101,36 @@ def test_agent_and_api_wiring_source():
     roster = (root / "frontend/src/components/BotRoster.tsx").read_text()
     assert "Add skill" in roster
     assert "custom_skills" in roster
+
+
+def test_scan_skill_windows_output_fallback(tmp_path):
+    """SkillSpector 2.14 on Windows refuses --output (safe file
+    output unsupported) and says omit it / redirect stdout.
+    scan_skill must rerun without --output and use the stdout
+    JSON report — otherwise every skill save on the PC is
+    refused even with a clean scanner installed."""
+    import json as _json
+    import os
+    import stat
+
+    from ora_dot import plugin_loader
+
+    fake = tmp_path / "skillspector"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "if '--output' in sys.argv:\n"
+        "    print('Error: Safe file output is unsupported on this "
+        "platform. For scan reports, omit --output', file=sys.stderr)\n"
+        "    sys.exit(2)\n"
+        "print(json.dumps({'risk_assessment': {'score': 0, "
+        "'severity': 'LOW'}, 'issues': []}))\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    src = tmp_path / "skill.md"
+    src.write_text("# Skill\nDo the thing with proof.\n")
+    report = tmp_path / "report.json"
+    scan = plugin_loader.scan_skill(src, report, binary=fake)
+    assert not scan.blocked, scan.reason
+    assert scan.score == 0
+    assert _json.loads(report.read_text())["risk_assessment"]["score"] == 0
+    assert os.access(fake, os.X_OK)
