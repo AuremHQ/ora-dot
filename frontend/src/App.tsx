@@ -38,6 +38,9 @@ import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import BrowserChatCard from "./components/BrowserChatCard";
 import MemoryCard from "./components/MemoryCard";
+import NotesCard from "./components/NotesCard";
+import SecretsCard from "./components/SecretsCard";
+import TriggersCard from "./components/TriggersCard";
 import DocumentsCard from "./components/DocumentsCard";
 import InboxCard from "./components/InboxCard";
 import { applyCards } from "./cards";
@@ -2061,7 +2064,9 @@ export default function App() {
   // Chunk 3: Ctrl+K "Open <X> card" puts a Memory / Documents / Drop
   // Inbox card in the chat. The server saves it as a message, so a
   // reload shows it again.
-  async function openCard(kind: "memory" | "documents" | "inbox" | "credential") {
+  async function openCard(
+    kind: "memory" | "documents" | "inbox" | "credential" | "notes" | "vault" | "triggers",
+  ) {
     setSideOpen(false);
     try {
       const r = await api.cards.open(kind, conversationId);
@@ -2236,6 +2241,25 @@ export default function App() {
       label: "Open Drop Inbox card",
       group: "Cards",
       run: () => void openCard("inbox"),
+    },
+    // Chunk 4: Notes, Secrets (names only) and Triggers.
+    {
+      id: "open-notes-card",
+      label: "Open Notes card",
+      group: "Cards",
+      run: () => void openCard("notes"),
+    },
+    {
+      id: "open-secrets-card",
+      label: "Open Secrets card",
+      group: "Cards",
+      run: () => void openCard("vault"),
+    },
+    {
+      id: "open-triggers-card",
+      label: "Open Triggers card",
+      group: "Cards",
+      run: () => void openCard("triggers"),
     },
     ...GO_TO_COMMANDS.map((c) => ({
       id: c.id,
@@ -3135,7 +3159,9 @@ export default function App() {
                           second Start press there. */}
                       {(m.cards ?? [])
                         .filter((c) =>
-                          ["memory", "documents", "inbox"].includes(c.kind),
+                          ["memory", "documents", "inbox", "notes", "vault", "triggers"].includes(
+                            c.kind,
+                          ),
                         )
                         .map((c) => {
                           const save = conversationId
@@ -3155,6 +3181,21 @@ export default function App() {
                               }
                               onStateChange={save}
                             />
+                          ) : c.kind === "notes" ? (
+                            <NotesCard
+                              key={c.id}
+                              initialQuery={
+                                typeof c.state?.q === "string" ? c.state.q : ""
+                              }
+                              onStateChange={save}
+                            />
+                          ) : c.kind === "vault" ? (
+                            <SecretsCard
+                              key={c.id}
+                              onAddToken={() => void openCard("credential")}
+                            />
+                          ) : c.kind === "triggers" ? (
+                            <TriggersCard key={c.id} />
                           ) : (
                             <InboxCard key={c.id} />
                           );
