@@ -113,6 +113,8 @@ class SkillRegistry:
             cur = self._conn.execute(
                 """UPDATE forged_skills SET version = ?, trigger_json = ?,
                    risk_class = ?, dependencies_json = ?,
+                   test_status = 'pending', scan_status = 'pending',
+                   probe_status = 'pending', lint_status = 'pending',
                    manifest_json = ?, enabled = 1, updated_at = ?
                    WHERE name = ?""",
                 (manifest["version"], json.dumps(manifest["trigger"]),
@@ -136,13 +138,16 @@ class SkillRegistry:
 
     def update_manifest(self, manifest_data) -> dict:
         """Naya version store karo (rollback history lifecycle me hai).
-        Manifest phir se poora validate hota hai — update ke raaste
+        Manifest phir se poora validate hota hai, gate statuses
+        pending par wapas (F2 version pinning) — update ke raaste
         koi gate bypass nahi hota."""
         manifest = validate_manifest(manifest_data)
         with self._lock:
             cur = self._conn.execute(
                 """UPDATE forged_skills SET version = ?,
                    trigger_json = ?, risk_class = ?,
+                   test_status = 'pending', scan_status = 'pending',
+                   probe_status = 'pending', lint_status = 'pending',
                    dependencies_json = ?, manifest_json = ?,
                    updated_at = ? WHERE name = ?""",
                 (manifest["version"], json.dumps(manifest["trigger"]),

@@ -72,6 +72,8 @@ import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import SettingsPane from "./components/SettingsPane";
 import SettingsHub from "./components/SettingsHub";
 import ForgedSkillsPane from "./components/ForgedSkillsPane";
+import CapabilitySummaryCard from "./components/CapabilitySummaryCard";
+import { ForgedSkillApprovalCards } from "./components/ForgedSkillApprovalCard";
 import GoalsPane from "./components/GoalsPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
@@ -4065,7 +4067,13 @@ export default function App() {
                   );
                 if (item.what.kind === "goals") return <GoalsPane />;
                 if (item.what.kind === "forged-skills")
-                  return <ForgedSkillsPane />;
+                  return (
+                    <>
+                      <ForgedSkillApprovalCards />
+                      <CapabilitySummaryCard />
+                      <ForgedSkillsPane />
+                    </>
+                  );
                 if (item.what.kind === "bots")
                   return (
                     <BotRoster
