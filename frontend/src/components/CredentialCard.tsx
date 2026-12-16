@@ -1,11 +1,23 @@
 import { useRef, useState } from "react";
-import { api } from "../api/client";
+import { api, type CredentialTest } from "../api/client";
 
 const KIND_WORD: Record<string, string> = {
   pat: "personal access token (PAT)",
   token: "token",
   api_key: "API key",
 };
+
+/** One status line after a save. Server text is shown only when it is
+ * a string, and always as text. A flagged token (expired / not enough
+ * permission) is saved but NOT called usable. */
+function testLine(test: CredentialTest | null, name: string): string {
+  const base = `Saved in your vault as ${name}.`;
+  if (!test || typeof test.message !== "string" || !test.message) {
+    return `${base} Dot can use it now.`;
+  }
+  if (test.status === "works") return `${base} ${test.message} Dot can use it now.`;
+  return `${base} ${test.message}`;
+}
 
 /** A chat card where the user types a token, PAT or API key. The value
  * goes from this box straight to the vault (one call) and nowhere
@@ -39,6 +51,7 @@ export default function CredentialCard({
   const [label, setLabel] = useState(kind === "pat" ? "org-pat" : "token");
   const [secret, setSecret] = useState("");
   const [done, setDone] = useState(saved);
+  const [test, setTest] = useState<CredentialTest | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -88,6 +101,7 @@ export default function CredentialCard({
         return;
       }
       setSecret("");
+      setTest(r.test ?? null);
       setDone(true);
       onSaved?.();
     } catch {
@@ -124,7 +138,7 @@ export default function CredentialCard({
       )}
       {done ? (
         <p className="note" role="status">
-          Saved in your vault as {svc || service}. Dot can use it now.
+          {testLine(test, svc || service)}
         </p>
       ) : (
         <>
