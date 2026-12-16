@@ -387,7 +387,18 @@ def notify(db: Database, kind: str, title: str, body: str = "",
     )
     row = db.query_one(
         "SELECT * FROM notifications WHERE id = ?", (cur.lastrowid,))
-    return _public(row_to_dict(row))
+    note = _public(row_to_dict(row))
+    # Chunk 7: Dot speaks first in the chat. Held rows wait for
+    # quiet hours to end (release_held, on list); approvals and
+    # working toasts never post (their card/toast is on screen).
+    if not held:
+        try:
+            from . import proactive
+
+            proactive.post(db, note)
+        except Exception:  # noqa: BLE001, S110 — row is delivery of record
+            pass
+    return note
 
 
 def mark_job_read(db: Database, job_key: str) -> None:
@@ -427,6 +438,12 @@ def list_notifications(db: Database, unread_only: bool = False,
         sql += " WHERE read = 0"
     sql += " ORDER BY id DESC LIMIT ?"
     params.append(max(1, min(int(limit), 500)))
+    try:
+        from . import proactive
+
+        proactive.release_held(db)
+    except Exception:  # noqa: BLE001, S110 — held release retries on next list
+        pass
     rows = db.query(sql, tuple(params))
     return [_public(row_to_dict(r)) for r in rows]
 

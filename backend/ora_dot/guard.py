@@ -441,6 +441,13 @@ def _secret_values(settings) -> list[str]:
     """The secrets this PC holds: the token file, the vault key, and
     any environment value whose name says token/secret/password/key."""
     vals: set[str] = set()
+    if settings is None:
+        # No settings (proactive chat copy): token shapes and env
+        # secrets still mask; there is no data dir to read.
+        for k, v in os.environ.items():
+            if _SECRET_ENV_NAME.search(k) and len(v.strip()) >= _MIN_SECRET_LEN:
+                vals.add(v.strip())
+        return sorted(vals, key=len, reverse=True)
     data = Path(settings.data_dir)
     for name in ("desktop-token", "vault.key"):
         try:

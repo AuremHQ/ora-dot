@@ -38,7 +38,7 @@ export interface CredentialRequest {
 
 export interface PersistedCard {
   id: number;
-  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox" | "credential" | "notes" | "triggers" | "plugins" | "media";
+  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox" | "credential" | "notes" | "triggers" | "plugins" | "media" | "proactive";
   v: number;
   state: Record<string, unknown>;
   stale: boolean;
