@@ -218,6 +218,21 @@ CREATE INDEX IF NOT EXISTS idx_claim_attempts_ip
 CREATE INDEX IF NOT EXISTS idx_claim_attempts_ts
     ON claim_attempts(ts);
 
+-- Phase 0 (multi-user v2): generic login/invite/pairing-claim
+-- rate-limit attempts. Bucket + hashed key only — no raw IP,
+-- account name or secret is stored (see sessions.py).
+CREATE TABLE IF NOT EXISTS auth_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bucket TEXT NOT NULL,
+    key_hash TEXT NOT NULL,
+    success INTEGER NOT NULL DEFAULT 0,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_attempts_bucket_key
+    ON auth_attempts(bucket, key_hash, ts);
+CREATE INDEX IF NOT EXISTS idx_auth_attempts_bucket_ts
+    ON auth_attempts(bucket, ts);
+
 -- P2: verified citations, saved per run. The run registry lives in
 -- memory; this table is what lets the UI open an excerpt after a
 -- restart. One row per (run, passage) — re-saving is a no-op.

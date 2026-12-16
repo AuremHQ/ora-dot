@@ -6,6 +6,7 @@ import base64
 import contextlib
 import json
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -1888,6 +1889,12 @@ def _apply_model(request: Request, model: str) -> None:
 @setup_router.get("/api/setup/status")
 def get_setup_status(request: Request):
     owner = pairing.get_owner(_db(request))
+    # Phase 0: this path is public (the pairing page reads it), so a
+    # stranger learns only that setup is done — never the owner's
+    # name or settings. The full owner row is for an authenticated
+    # caller (desktop token, session or device) only.
+    if access.request_auth_kind(request) is None:
+        return {"setup_done": owner is not None, "owner": None}
     return {
         "setup_done": owner is not None,
         "owner": owner,
@@ -2221,10 +2228,17 @@ def claim_code(body: PairingClaim, request: Request):
         user_agent=request.headers.get("user-agent", ""))
     response = JSONResponse(result)
     if created.get("ok"):
+        secure = access.is_https_request(request, _settings(request))
         response.set_cookie(
             sessions.SESSION_COOKIE, created["token"],
-            **sessions.cookie_kwargs(
-                secure=access.is_https_request(request, _settings(request))))
+            **sessions.cookie_kwargs(secure=secure))
+        # Phase 0 CSRF: a fresh double-submit token with the new
+        # session, so the phone's first state-changing POST can
+        # echo it (access.py checks cookie == x-csrf-token header).
+        response.set_cookie(
+            access.CSRF_COOKIE, secrets.token_urlsafe(32),
+            max_age=sessions.SESSION_TTL_DAYS * 24 * 60 * 60,
+            httponly=False, samesite="lax", path="/", secure=secure)
     return response
 
 
@@ -2288,6 +2302,7 @@ def session_logout(request: Request):
     response = JSONResponse({"ok": True})
     response.delete_cookie(sessions.SESSION_COOKIE, path="/")
     response.delete_cookie(access.DEVICE_COOKIE, path="/")
+    response.delete_cookie(access.CSRF_COOKIE, path="/")
     return response
 
 
@@ -3782,12 +3797,18 @@ def _ws_authorized(websocket: WebSocket, settings, data_dir) -> bool:
     """
     if not access._host_allowed(websocket, settings):
         return False
-    host, _port = access._split_host(
-        websocket.headers.get("host", ""))
-    if host == access.TEST_HOST:
+    if access.is_test_client(websocket):
         # The test client counts as the desktop, like the HTTP
-        # routes (see access.py) — no token needed in tests.
+        # routes (see access.py) — peer-checked, so a remote caller
+        # forging Host: testserver gets nothing (Phase 0).
         return True
+    # Phase 0: a browser handshake carries an Origin; it must be an
+    # allowed one, so another site cannot open this socket with the
+    # desktop cookie riding along. Non-browser clients send no
+    # Origin and prove themselves with the token below.
+    origin = websocket.headers.get("origin")
+    if origin and not access._origin_allowed(websocket, settings):
+        return False
     token = access.desktop_token_of(websocket)
     if not token:
         token = websocket.query_params.get("token")
@@ -5081,8 +5102,13 @@ def delete_webhook_endpoint(webhook_id: int, body: WebhookDelete | None = None,
 # turn or a caller timeout never loses the firing.
 
 def _hook_is_loopback(request: Request) -> bool:
-    host, _ = access._split_host(request.headers.get("host", ""))
-    return host in access.LOOPBACK_HOSTS or host == access.TEST_HOST
+    # Phase 0: the peer address decides, never the Host header — a
+    # remote caller can forge Host: localhost, and behind the
+    # tunnel the peer is loopback, so forwarded headers disqualify.
+    if access.is_test_client(request):
+        return True
+    return (access.peer_host(request) in access.LOOPBACK_HOSTS
+            and not access.via_proxy(request))
 
 
 @local_router.get("/api/hooks/health")
