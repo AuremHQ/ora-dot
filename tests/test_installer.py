@@ -59,6 +59,7 @@ def test_package_stages_payload(tmp_path):
     assert (staging / "frontend" / "dist" / "index.html").is_file()
     assert (staging / "requirements.txt").is_file()
     assert (staging / "launch-ora-dot.bat").is_file()
+    assert (staging / "watchdog.ps1").is_file()
     assert (staging / "manifest.json").is_file()
     # Manifest hashes match the files on disk.
     listed = {f["path"]: f for f in manifest["files"]}
@@ -213,14 +214,15 @@ def test_launcher_detects_already_running_before_start():
     assert "single_instance probe" in text
     assert "already running" in text
     # The probe happens before the server is started, not after.
-    assert text.index("single_instance probe") < text.index('start "ORA dot"')
+    assert text.index("single_instance probe") < text.index('Start-Process')
     # Attach path opens the browser without starting a server. The
     # label definition (start of line) is used, not the `goto` that
     # references it from step 0. (read_text translates CRLF to LF.)
     assert "\n:already_running" in text
     attach = text[text.index("\n:already_running"):]
     assert 'start "" "http://127.0.0.1:8898"' in attach
-    assert 'start "ORA dot"' not in attach
+    assert 'Start-Process' not in attach
+    assert "ora_dot.main" not in attach
 
 
 def test_launcher_refuses_foreign_port_listener():
@@ -229,8 +231,7 @@ def test_launcher_refuses_foreign_port_listener():
     text = LAUNCHER.read_text(encoding="utf-8")
     assert "single_instance probe" in text
     assert "already in use by another program" in text
-    assert text.index("already in use by another program") < text.index(
-        'start "ORA dot"')
+    assert text.index("already in use by another program") < text.index('Start-Process')
 
 
 def test_launcher_claims_start_lock_before_start():
@@ -241,7 +242,7 @@ def test_launcher_claims_start_lock_before_start():
     assert "single_instance claim" in text
     assert "single_instance release" in text
     assert "Another ORA dot start is already in progress" in text
-    assert text.index("single_instance claim") < text.index('start "ORA dot"')
+    assert text.index("single_instance claim") < text.index('Start-Process')
     # The lock is released once the server answers (and on timeout),
     # so a later launch is never blocked by a stale claim.
     assert text.count("single_instance release") >= 2
@@ -277,3 +278,56 @@ def test_launcher_main_flow_exits_before_already_running():
         i for i, line in enumerate(lines[:label_idx])
         if line.strip() in ("exit /b 0", "goto :eof"))
     assert term_idx > endlocal_idx
+
+
+def test_watchdog_keeps_dot_alive():
+    # Dec 16 root cause: no watchdog, the "Start ORA Dot" task was
+    # one-time only, and the server ran in a minimized console window
+    # (start "ORA dot" /min python.exe) - close/crash the window and
+    # Dot stayed dead, with no log. PC-proven fix: watchdog.ps1 run by
+    # the "ORA Dot Watchdog" scheduled task at logon + every 2 minutes;
+    # health 200/401 missing -> pythonw hidden restart + watchdog.log
+    # (kill test: health 401 back in 8 seconds).
+    watchdog = INSTALLER_DIR / "watchdog.ps1"
+    assert watchdog.is_file()
+    w = watchdog.read_text(encoding="utf-8")
+    # Install-dir relative, never a hardcoded user path.
+    assert "$PSScriptRoot" in w
+    assert "127.0.0.1:8898/api/health" in w
+    assert "-eq 200" in w and "-eq 401" in w
+    assert "ORADotWatchdog" in w  # single-instance mutex
+    assert "pythonw.exe" in w and "-WindowStyle Hidden" in w
+    assert "watchdog.log" in w
+    assert "ora_dot.main" in w
+    # No PC-local host/public-URL hardcode in the shipped script.
+    assert "dot.auremcto.com" not in w
+    assert "0.0.0.0" not in w
+
+    # Register logic lives in watchdog.ps1 (-Register/-Unregister);
+    # the NSIS installer just runs it via powershell.
+    assert "Register-ScheduledTask" in w
+    assert "Unregister-ScheduledTask" in w
+    assert "ORA Dot Watchdog" in w
+    assert "-AtLogOn" in w
+    assert "-RepetitionInterval (New-TimeSpan -Minutes 2)" in w
+
+    nsi = NSI.read_text(encoding="utf-8")
+    assert "watchdog.ps1" in nsi
+    assert "-Register" in nsi and "-Unregister" in nsi
+    assert 'Delete "$INSTDIR\\watchdog.ps1"' in nsi
+    assert nsi.index("-Register") < nsi.index("WriteUninstaller")
+    assert nsi.index("-Unregister") < nsi.index(
+        'RMDir /r "$INSTDIR\\backend"')
+
+    launcher = LAUNCHER.read_text(encoding="utf-8")
+    # Server starts hidden via pythonw with logs redirected - closing
+    # a window can no longer kill it.
+    assert "pythonw.exe" in launcher
+    assert "Start-Process" in launcher
+    assert "-WindowStyle Hidden" in launcher
+    assert "RedirectStandardOutput" in launcher
+    assert "server.err.log" in launcher
+    assert 'start "ORA dot" /min' not in launcher
+    # PC-local host/public-URL block stays out of the shipped launcher.
+    assert "ORA_DOT_HOST" not in launcher
+    assert "ORA_DOT_PUBLIC_URL" not in launcher

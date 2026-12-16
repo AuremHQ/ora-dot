@@ -38,7 +38,9 @@ PAYLOAD = [
 ]
 
 # Launcher scripts live in installer/ and are copied to the payload root.
-LAUNCHERS = ["launch-ora-dot.bat"]
+# watchdog.ps1 ships too: the NSIS installer registers it as the
+# "ORA Dot Watchdog" scheduled task pointing at $INSTDIR\watchdog.ps1.
+LAUNCHERS = ["launch-ora-dot.bat", "watchdog.ps1"]
 
 # Never ship these, even if they sit inside a copied tree.
 EXCLUDE_DIRS = {"__pycache__", ".venv", "node_modules", ".git"}
