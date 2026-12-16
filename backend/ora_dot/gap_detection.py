@@ -281,6 +281,17 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
                            "rule:transient_failure",
                            matched_skill=matched_skill)
 
+    # Camera (Teji 2026-12-16): camera ability ASAL me hai — chat
+    # ka camera button popup me live feed kholta hai, permission
+    # user browser ko deta hai. Camera maangne par mana aaye to
+    # ye gap nahi hai; forge mat chalao, button ka rasta batao.
+    if "camera" in msg or "live feed" in msg:
+        return _result(NO_GAP, "rule:camera_button_exists",
+                       reason="camera button chat me hai — click "
+                              "par popup me live feed khulta hai, "
+                              "permission browser user se maangta "
+                              "hai; mana galat hai")
+
     # 1 ABILITY_MISSING — image attach with no vision skill is the
     # named acceptance case: gap pehchano, mana mat karo.
     image_gap = (

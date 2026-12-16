@@ -82,6 +82,7 @@ import StructuredAnswer, {
   sourcesFromActions,
 } from "./components/StructuredAnswer";
 import ForgeProgressPopup from "./components/ForgeProgressPopup";
+import CameraPopup from "./components/CameraPopup";
 import StudioPane from "./components/StudioPane";
 import ToastCenter from "./components/ToastCenter";
 import VaultPane from "./components/VaultPane";
@@ -353,6 +354,9 @@ export default function App() {
   // Temporary, Export, Copy last answer and Clear all live behind
   // the wide + toggle — no separate bottom tools box.
   const [plusOpen, setPlusOpen] = useState(false);
+  // Camera (Teji 2026-12-16): composer ke camera button se live
+  // feed popup; capture wahi attachment preview route leta hai.
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [chatDragging, setChatDragging] = useState(false);
@@ -3846,6 +3850,17 @@ export default function App() {
                         >
                           Attach a file or image
                         </button>
+                        <button
+                          type="button"
+                          className="plus-menu-item"
+                          onClick={() => {
+                            setPlusOpen(false);
+                            setCameraOpen(true);
+                          }}
+                          title="Camera kholo — live feed popup, permission browser maangega"
+                        >
+                          📷 Camera kholo
+                        </button>
                         <PromptLibrary
                           input={input}
                           onInsert={(text) => {
@@ -3919,6 +3934,16 @@ export default function App() {
                       </span>
                     )}
                   </span>
+                  <button
+                    type="button"
+                    className="plus"
+                    onClick={() => setCameraOpen(true)}
+                    aria-label="Camera kholo"
+                    title="Camera kholo — live feed popup me, permission browser maangega"
+                    style={{ alignSelf: "flex-end", flex: "none" }}
+                  >
+                    📷
+                  </button>
                   <input
                     ref={fileRef}
                     type="file"
@@ -4163,6 +4188,16 @@ export default function App() {
       {/* Forge progress (Teji 2026-12-16): gap fill hote waqt
           top-middle compact popup, finish par vanish. */}
       <ForgeProgressPopup />
+      {/* Camera (Teji 2026-12-16): live feed sirf browser me;
+          Photo lo capture ko attachment preview banata hai. */}
+      <CameraPopup
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => {
+          setCameraOpen(false);
+          void addAttachmentFiles([file]);
+        }}
+      />
       <CommandPalette
         open={paletteOpen}
         commands={paletteCommands}
