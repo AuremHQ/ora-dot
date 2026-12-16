@@ -60,6 +60,7 @@ from .. import (
     scheduler,
     screenshots,
     shell_run,
+    site_goal,
     skills,
     takeover,
     tokenizer,
@@ -1226,10 +1227,8 @@ def _start_goal_thread(request: Request, fn):
     return t
 
 
-@tools_router.post("/api/goals")
-def goals_start(body: GoalStartRequest, request: Request):
-    """Start a goal (goal.json). One at a time."""
-    errs = goal_runner.validate_goal(body.goal)
+def _launch_goal(request: Request, goal: dict):
+    errs = goal_runner.validate_goal(goal)
     if errs:
         return JSONResponse({"ok": False, "errors": errs}, status_code=422)
     if goal_runner.active_goal_id():
@@ -1245,7 +1244,7 @@ def goals_start(body: GoalStartRequest, request: Request):
 
     def go():
         try:
-            box["state"] = runner.run(body.goal)
+            box["state"] = runner.run(goal)
         except goal_runner.GoalError as e:
             box["error"] = str(e)
         finally:
@@ -1259,7 +1258,49 @@ def goals_start(body: GoalStartRequest, request: Request):
     if box.get("error"):
         return JSONResponse({"ok": False, "error": box["error"]},
                             status_code=409)
-    return {"ok": True, "goal_id": body.goal["goal_id"]}
+    return {"ok": True, "goal_id": goal["goal_id"]}
+
+
+@tools_router.post("/api/goals")
+def goals_start(body: GoalStartRequest, request: Request):
+    """Start a goal (goal.json). One at a time."""
+    return _launch_goal(request, body.goal)
+
+
+class WebsiteGoalRequest(BaseModel):
+    goal_id: str
+    site_dir: str
+    brief: str
+    expect: str = ""
+    build_cmd: str | None = None
+    deploy_cmd: str | None = None
+    public_url: str | None = None
+
+
+@tools_router.post("/api/goals/website")
+def goals_website(body: WebsiteGoalRequest, request: Request):
+    """Start a "build a website" goal. The folder must be inside the work
+    folder (never the app's own data folder)."""
+    settings = _settings(request)
+    try:
+        site = Path(body.site_dir).expanduser()
+        if not site.is_absolute():
+            site = settings.workdir / site
+        site = site.resolve()
+        work = Path(settings.workdir).resolve()
+        data = Path(settings.data_dir).resolve()
+        if not site.is_relative_to(work) or site == work \
+                or site.is_relative_to(data):
+            raise site_goal.SiteGoalError(
+                "site_dir must be a folder inside the work folder")
+        goal = site_goal.make_site_goal(
+            body.goal_id, str(site), body.brief, expect=body.expect,
+            build_cmd=body.build_cmd, deploy_cmd=body.deploy_cmd,
+            public_url=body.public_url)
+    except (site_goal.SiteGoalError, OSError, ValueError) as e:
+        return JSONResponse({"ok": False, "error": str(e)[:200]},
+                            status_code=422)
+    return _launch_goal(request, goal)
 
 
 @tools_router.get("/api/goals/active")
