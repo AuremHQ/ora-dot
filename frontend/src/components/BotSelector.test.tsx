@@ -103,3 +103,29 @@ describe("BotSelector (chat input card)", () => {
     expect(screen.getAllByRole("option").filter((o) => o.getAttribute("aria-selected") === "true")).toHaveLength(1);
   });
 });
+
+describe("BotSelector compact popover (screenshot fault 2026-12-15)", () => {
+  const LONG = "Writes, reviews and refactors code across the whole repository, explains every change in detail and keeps long running notes about the project";
+  it("rows show only the bot name, never the long job description", () => {
+    setup({ bots: [bot("main", "Dot", LONG), bot("coder", "Coder", LONG)] });
+    fireEvent.click(screen.getByRole("button", { name: /Bot: Dot/ }));
+    expect(screen.queryByText(new RegExp(LONG.slice(0, 30)))).toBeNull();
+    for (const o of screen.getAllByRole("option")) {
+      expect(o.textContent).not.toContain("Writes");
+      expect((o.textContent || "").trim().length).toBeLessThan(20);
+    }
+  });
+  it("Edit is a small icon button, not a full Edit label per row", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: /Bot: Dot/ }));
+    const edit = screen.getByRole("button", { name: "Edit Coder" });
+    expect(edit.textContent?.trim()).not.toBe("Edit");
+    expect(edit.className).toContain("bot-selector-edit");
+  });
+  it("search still matches the job text even though it is not shown", () => {
+    setup({ bots: [bot("main", "Dot"), bot("coder", "Coder", "refactors")] });
+    fireEvent.click(screen.getByRole("button", { name: /Bot: Dot/ }));
+    fireEvent.change(screen.getByLabelText("Search bots"), { target: { value: "refactors" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+  });
+});
