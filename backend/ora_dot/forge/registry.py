@@ -93,6 +93,29 @@ class SkillRegistry:
             self._conn.commit()
         return self.get(manifest["name"])
 
+    def update_manifest(self, manifest_data) -> dict:
+        """Naya pinned version: manifest badlo, use/fail counts aur
+        feedback bache rahen, gate statuses pending par wapas
+        (F2 version pinning; F3 lifecycle snapshot iske upar hai)."""
+        manifest = validate_manifest(manifest_data)
+        with self._lock:
+            cur = self._conn.execute(
+                """UPDATE forged_skills SET version = ?,
+                   trigger_json = ?, risk_class = ?,
+                   test_status = 'pending', scan_status = 'pending',
+                   probe_status = 'pending', lint_status = 'pending',
+                   dependencies_json = ?, manifest_json = ?,
+                   updated_at = ? WHERE name = ?""",
+                (manifest["version"], json.dumps(manifest["trigger"]),
+                 manifest["risk_class"],
+                 json.dumps(manifest["dependencies"]),
+                 json.dumps(manifest), _now(), manifest["name"]))
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise RegistryError(
+                    f"unknown skill {manifest['name']!r}")
+        return self.get(manifest["name"])
+
     def set_enabled(self, name: str, enabled: bool) -> dict:
         with self._lock:
             cur = self._conn.execute(
