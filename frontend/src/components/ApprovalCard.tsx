@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { formatBytes, type Approval, type ApprovalDiff } from "../api/client";
+import {
+  formatBytes,
+  type Approval,
+  type ApprovalDiff,
+  type ApprovalResult,
+} from "../api/client";
 
 /** The real approval card — Permission Model v2 (2026-11-24),
  * restyled to the compact design system (Nov 2026): 3px amber left
@@ -136,6 +141,60 @@ export function displayApprovalWhat(approval: Approval): string {
   return approval.what;
 }
 
+/** AR-5: one plain line from a recorded result — the error when it
+ * failed, else the first line of what it printed. Text only, cut to 120
+ * characters; the server already masked secrets. */
+export function resultLine(approval: Approval): string {
+  const r = approval.result;
+  if (!r || typeof r !== "object") return "";
+  const pick = (v: unknown) =>
+    typeof v === "string" && v.trim() ? v.trim().split(/\r?\n/)[0] : "";
+  const line =
+    approval.result_ok === false
+      ? pick(r.error) || pick(r.stderr) || pick(r.message)
+      : pick(r.stdout) || pick(r.message) || pick(r.path);
+  return line.length > 120 ? `${line.slice(0, 117)}...` : line;
+}
+
+/** AR-5: what to tell the user after an Approve click. Success is
+ * said ONLY when the action ran ok; a run that failed is an error with
+ * its reason; a click on a card that is already decided is plain info
+ * (the server never runs it twice). */
+export function approveOutcome(res: ApprovalResult): {
+  kind: "success" | "error" | "info";
+  text: string;
+} {
+  if (!res.ok || !res.approval) {
+    const err = res.error || "Could not approve.";
+    const done = /already (executed|rejected|undone|expired)/i.exec(err);
+    if (done) {
+      const word = done[1].toLowerCase();
+      return {
+        kind: "info",
+        text: `Already ${word} — it was not run again.`,
+      };
+    }
+    return { kind: "error", text: err };
+  }
+  const next = res.approval;
+  if (next.status !== "executed") {
+    return { kind: "info", text: res.note || "" };
+  }
+  if (next.result_ok === false) {
+    const why = resultLine(next);
+    return {
+      kind: "error",
+      text: `Approved, but it failed — ${displayApprovalWhat(next)}${
+        why ? ` · ${why}` : ""
+      }`,
+    };
+  }
+  return {
+    kind: "success",
+    text: `✓ Successfully done — ${displayApprovalWhat(next)}`,
+  };
+}
+
 export default function ApprovalCard({
   approval,
   onApprove,
@@ -145,8 +204,12 @@ export default function ApprovalCard({
   onEscape,
   browserAgentRunId,
   onSaveSecret,
+  onSeeInChat,
 }: {
   approval: Approval;
+  // AR-5: opens the chat this card came from (offered by the caller;
+  // no link is drawn without it or without a conversation id).
+  onSeeInChat?: (conversationId: string) => void;
   // P0: the caller gets the credential checkbox value — true only
   // when the user ticked "allow using my login for this step" on
   // this card. The model never sets it. dontAskAgain is the user's
@@ -307,6 +370,17 @@ export default function ApprovalCard({
     ? ` (+${diff.added} −${diff.removed})`
     : "";
   const target = diffTarget(approval);
+  const seeInChat =
+    onSeeInChat && approval.conversation_id ? (
+      <button
+        type="button"
+        className="btn"
+        style={{ marginTop: 6 }}
+        onClick={() => onSeeInChat(approval.conversation_id as string)}
+      >
+        See in chat
+      </button>
+    ) : null;
 
   // Decided cards collapse to one line (spec 1) — the diff stays
   // behind Details as the receipt (spec 19).
@@ -361,16 +435,31 @@ export default function ApprovalCard({
         </article>
       );
     }
+    if (approval.result_ok === false) {
+      const why = resultLine(approval);
+      return (
+        <article className={`approval${tone}`} aria-label="Approval">
+          <p style={{ margin: 0, fontSize: 14 }} role="status">
+            Failed — {displayWhat}
+            {why ? ` · ${why}` : ""}
+          </p>
+          {seeInChat}
+        </article>
+      );
+    }
+    const line = resultLine(approval);
     return (
       <article className={`approval${tone}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Approved — {displayWhat}
-          {diffSummary} ·{" "}
+          {diffSummary}
+          {line ? ` · ${line}` : ""} ·{" "}
           {approval.undoable
             ? "Undo time is over — the action is final."
             : "This action cannot be undone (deletes, shell, and browser/GUI actions have no Undo)."}
         </p>
         {diff && <DiffView diff={diff} target={target} />}
+        {seeInChat}
       </article>
     );
   }

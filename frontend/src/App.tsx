@@ -21,7 +21,10 @@ import {
   type TriggerEvent,
   type WindowsSchedulerStatus,
 } from "./api/client";
-import ApprovalCard, { displayApprovalWhat } from "./components/ApprovalCard";
+import ApprovalCard, {
+  approveOutcome,
+  displayApprovalWhat,
+} from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BotRoster, { type BotDraft } from "./components/BotRoster";
 import BotSelector, { botInitial } from "./components/BotSelector";
@@ -1177,7 +1180,15 @@ export default function App() {
         helloToken,
       );
       if (!res.ok || !res.approval) {
-        setError(res.error || "Could not approve.");
+        const o = approveOutcome(res);
+        // A second click on a decided card: nothing ran again — say so
+        // and refresh so the card shows its real final state.
+        if (o.kind === "info") {
+          loadApprovals();
+          setError(o.text);
+        } else {
+          setError(res.error || "Could not approve.");
+        }
         return false;
       }
       const next = res.approval;
@@ -1206,9 +1217,15 @@ export default function App() {
       // "Successfully done" — the "confirm once more" note above
       // already says what happens next.
       if (next.status === "executed") {
-        showSuccess(
-          `✓ Successfully done — ${displayApprovalWhat(next)}`,
-        );
+        // AR-5: "Successfully done" only when it really ran ok; a run
+        // that failed is shown as an error with its reason.
+        if (next.result_ok === false) {
+          setError(approveOutcome(res).text);
+        } else {
+          showSuccess(
+            `✓ Successfully done — ${displayApprovalWhat(next)}`,
+          );
+        }
       }
       // House rule 2 (cards in chat): approving a browser-agent step
       // from the chat card must continue the run — the user already
@@ -2407,6 +2424,10 @@ export default function App() {
               onReject={handleReject}
               onUndo={handleUndo}
               helloRequired={helloStatus?.hello_approvals ?? false}
+              onSeeInChat={(cid) => {
+                setSection("chat");
+                void openConversation(cid);
+              }}
             />
           </div>
         );
