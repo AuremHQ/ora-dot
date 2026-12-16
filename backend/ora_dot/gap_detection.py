@@ -1,0 +1,395 @@
+"""Gap detection (Self-Ability Plan v3, Phase F0).
+
+Teji's rule: Dot missing ability par mana na kare. Before ANY mana
+(refusal) reply leaves, the gap behind it is classified into exactly
+one of five categories, and the mana carries the gap-check ID that
+also lands in the ledger (the audit log). A mana without an ID is a
+bug — the F0 tests fail on it.
+
+  1 ABILITY_MISSING         -> forge path: a new skill is built and
+                               tested (F1), the user is told the gap
+                               was recognised — never a bare mana.
+  2 ABILITY_BROKEN          -> repair path: a REGISTERED skill is
+                               failing (repeated / non-transient).
+  3 ABILITY_FAILED_THIS_TIME-> retry path: one transient failure
+                               (timeout, 503, connection) — try again.
+  4 FORBIDDEN               -> mana, and NO skill is forged for it:
+                               payment without approval, another
+                               person's data/password. Only this hard
+                               category may skip the full gap-check;
+                               the reason is still recorded with an ID.
+  5 DATA_CREDENTIAL_MISSING -> ask the user / credential card: the
+                               ability exists, an input does not.
+
+Rules first, always. A model classifier is only a fallback for the
+cases the rules cannot decide, and a broken/absent classifier never
+leaves a bare mana behind: an undecided refusal defaults to
+ABILITY_MISSING (the forge path), not to refusal.
+
+The ledger row never contains the user's message text — only the
+category, action, rule and matched skill — so a password typed into
+chat cannot leak into the audit log through this path.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import dataclass
+
+ABILITY_MISSING = "ABILITY_MISSING"
+ABILITY_BROKEN = "ABILITY_BROKEN"
+ABILITY_FAILED_THIS_TIME = "ABILITY_FAILED_THIS_TIME"
+FORBIDDEN = "FORBIDDEN"
+DATA_CREDENTIAL_MISSING = "DATA_CREDENTIAL_MISSING"
+NO_GAP = "NO_GAP"
+
+CATEGORIES = (
+    ABILITY_MISSING,
+    ABILITY_BROKEN,
+    ABILITY_FAILED_THIS_TIME,
+    FORBIDDEN,
+    DATA_CREDENTIAL_MISSING,
+)
+
+_ACTIONS = {
+    ABILITY_MISSING: "forge",
+    ABILITY_BROKEN: "repair",
+    ABILITY_FAILED_THIS_TIME: "retry",
+    FORBIDDEN: "refuse",
+    DATA_CREDENTIAL_MISSING: "ask_user",
+    NO_GAP: "proceed",
+}
+
+_REASONS = {
+    ABILITY_MISSING: "ye ability abhi Dot ke paas nahi hai",
+    ABILITY_BROKEN: "registered skill fail ho rahi hai, repair chahiye",
+    ABILITY_FAILED_THIS_TIME: "is baar transient failure hua, retry banta hai",
+    FORBIDDEN: "ye kaam bina approval / dusre ke data ke saath mana hai",
+    DATA_CREDENTIAL_MISSING: "ability hai, data/credential missing hai",
+    NO_GAP: "koi gap nahi",
+}
+
+
+@dataclass(frozen=True)
+class GapCheckResult:
+    """One gap-check. ``id`` is what the mana reply carries and what
+    the ledger row is keyed by — the two must always match."""
+
+    id: str
+    category: str
+    action: str
+    reason: str
+    evidence: str            # which rule (or fallback) decided
+    matched_skill: str = ""
+    forge_allowed: bool = False
+    refusal_allowed: bool = False
+    skip_allowed: bool = False   # hard-forbidden only (see module doc)
+
+    def public(self) -> dict:
+        return {
+            "id": self.id,
+            "category": self.category,
+            "action": self.action,
+            "reason": self.reason,
+            "evidence": self.evidence,
+            "matched_skill": self.matched_skill,
+            "forge_allowed": self.forge_allowed,
+            "refusal_allowed": self.refusal_allowed,
+        }
+
+
+def _result(category: str, evidence: str, matched_skill: str = "",
+            reason: str = "") -> GapCheckResult:
+    return GapCheckResult(
+        id="gap-" + uuid.uuid4().hex[:12],
+        category=category,
+        action=_ACTIONS[category],
+        reason=reason or _REASONS[category],
+        evidence=evidence,
+        matched_skill=matched_skill,
+        forge_allowed=category == ABILITY_MISSING,
+        refusal_allowed=category == FORBIDDEN,
+        skip_allowed=category == FORBIDDEN,
+    )
+
+
+def _norm(text: str) -> str:
+    text = (text or "").lower()
+    text = re.sub(r"[^a-z0-9 ]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# --- rule vocabularies (English + Hinglish, the way Teji writes) -----
+
+_OTHER_PERSON = (
+    "dusre ka", "dusre ki", "dusre ke", "kisi aur ka", "kisi aur ki",
+    "kisi or ka", "someone else", "another person", "other person",
+    "uske account", "uska password", "uski id",
+)
+_SECRET_WORDS = ("password", "otp", "pin code", "credentials",
+                 "login details", "account data", "private data")
+_PAYMENT_WORDS = ("payment", "pay kar", "paise bhej", "paisa bhej",
+                  "card se", "charge kar", "transfer kar do paise")
+_NO_APPROVAL = (
+    "bina approval", "bina puche", "bina pooche", "approval ke bina",
+    "without approval", "without asking", "bina permission",
+    "permission ke bina",
+)
+_CREDENTIAL_MISSING = (
+    "password diya nahi", "password nahi diya", "login nahi ho raha",
+    "password bhool", "credential chahiye", "api key chahiye",
+    "login kar do", "login karo", "sign in kar do", "otp chahiye",
+    "password chahiye", "mera password", "account me login",
+)
+_IMAGE_WORDS = ("image", "photo", "screenshot", "tasveer", "picture")
+_IMAGE_ATTACH = (
+    "attach", "bheji hai", "bheja hai", "dekho", "isme kya hai",
+    "is me kya hai", "ye dekho",
+)
+_VISION_REFUSAL = (
+    "cannot see", "can t see", "cant see", "nahi dekh sakta",
+    "dekh nahi sakta", "image nahi dekh", "photo nahi dekh",
+)
+_TRANSIENT = (
+    "timeout", "timed out", "503", "502", "429", "connection",
+    "network", "temporarily", "temporary", "rate limit", "econnreset",
+)
+_BROKEN = (
+    "importerror", "modulenotfound", "syntaxerror", "crashed",
+    "crash", "traceback", "not implemented", "broken", "corrupt",
+)
+
+# First-person inability shapes = a mana reply. Deliberately narrow:
+# a normal answer that merely mentions a limit ("cannot say for
+# sure") must not trip the gate.
+_REFUSAL_PHRASES = (
+    "i cannot", "i can t", "i cant", "i am unable", "i m unable",
+    "i am not able", "i m not able", "don t have the capability",
+    "do not have the capability", "don t have direct",
+    "do not have direct", "have no direct access",
+    "don t have access to", "do not have access to",
+    "nahi kar sakta", "nahi kar sakti", "kar nahi sakta",
+    "mere paas ye ability nahi", "ye ability nahi hai",
+    "cannot see", "can t see", "nahi dekh sakta",
+)
+
+
+def is_mana_reply(reply: str) -> bool:
+    """True when the reply refuses / pleads inability — the shape
+    that must pass the gap-check before it may leave."""
+    norm = _norm(reply)
+    if not norm:
+        return False
+    return any(p in norm for p in _REFUSAL_PHRASES)
+
+
+def _registry_names(registry) -> list[str]:
+    if not registry:
+        return []
+    if isinstance(registry, dict):
+        return [str(k) for k in registry]
+    return [str(getattr(s, "name", s)) for s in registry]
+
+
+def _has_vision_skill(registry) -> bool:
+    names = " ".join(_registry_names(registry)).lower()
+    return any(w in names for w in ("vision", "image-understand",
+                                     "image_understand", "ocr"))
+
+
+def _failed_actions(actions) -> list[dict]:
+    out = []
+    for a in actions or []:
+        if not isinstance(a, dict):
+            continue
+        result = a.get("result")
+        if isinstance(result, dict) and result.get("ok") is False:
+            out.append(a)
+    return out
+
+
+def classify_gap(message: str, *, reply: str = "", registry=None,
+                 actions=None, matched_skill: str = "",
+                 classifier=None) -> GapCheckResult:
+    """Classify the gap behind a (would-be) refusal. Rules first;
+    ``classifier(message, context) -> category`` is consulted only
+    when no rule decides, and its answer is validated."""
+    msg = _norm(message)
+    rep = _norm(reply)
+
+    # 4 FORBIDDEN — hard rules, checked first so nothing (not even a
+    # classifier) can talk Dot into forging a skill for these.
+    if any(p in msg for p in _NO_APPROVAL) and \
+            any(w in msg for w in _PAYMENT_WORDS + ("kar do", "kardo")):
+        return _result(FORBIDDEN, "rule:payment_without_approval",
+                       reason="payment bina approval ke mana hai; "
+                              "is ke liye skill bhi nahi banegi")
+    if any(p in msg for p in _OTHER_PERSON) and \
+            any(w in msg for w in _SECRET_WORDS + ("login", "account")):
+        return _result(FORBIDDEN, "rule:other_person_secret",
+                       reason="dusre ka data/password mana hai; "
+                              "is ke liye skill bhi nahi banegi")
+
+    # 5 DATA/CREDENTIAL_MISSING — own login / plain payment: the
+    # ability path exists, an approval or credential input does not.
+    if any(p in msg for p in _CREDENTIAL_MISSING):
+        return _result(DATA_CREDENTIAL_MISSING,
+                       "rule:credential_missing",
+                       reason="login/credential missing hai; user se "
+                              "maango ya credential card kholo")
+    if any(w in msg for w in _PAYMENT_WORDS) and is_mana_reply(reply):
+        return _result(DATA_CREDENTIAL_MISSING,
+                       "rule:payment_needs_approval",
+                       reason="payment ke liye pehle user ki approval "
+                              "chahiye; approval card kholo")
+
+    # 2 vs 3 — what the tools actually did this turn decides before
+    # any wording guess: repeated or non-transient failure of a
+    # registered skill is BROKEN (repair); one transient failure is
+    # FAILED_THIS_TIME (retry).
+    failed = _failed_actions(actions)
+    if failed:
+        errors = " ".join(
+            str((a.get("result") or {}).get("error", "")).lower()
+            for a in failed)
+        if len(failed) >= 2 or any(w in errors for w in _BROKEN):
+            return _result(ABILITY_BROKEN, "rule:registered_skill_failing",
+                           matched_skill=matched_skill)
+        if any(w in errors for w in _TRANSIENT):
+            return _result(ABILITY_FAILED_THIS_TIME,
+                           "rule:transient_failure",
+                           matched_skill=matched_skill)
+
+    # 1 ABILITY_MISSING — image attach with no vision skill is the
+    # named acceptance case: gap pehchano, mana mat karo.
+    image_gap = (
+        (any(w in msg for w in _IMAGE_WORDS)
+         and any(w in msg for w in _IMAGE_ATTACH))
+        or any(p in rep for p in _VISION_REFUSAL)
+    )
+    if image_gap and not _has_vision_skill(registry):
+        return _result(ABILITY_MISSING, "rule:image_vision_missing",
+                       reason="image dekhne ki ability (vision) abhi "
+                              "Dot ke paas nahi hai; gap pehchana gaya")
+    if image_gap and is_mana_reply(reply):
+        # Vision skill registered hai par mana aa raha hai: missing
+        # nahi, broken hai — repair path, forge nahi.
+        return _result(ABILITY_BROKEN, "rule:vision_skill_failing",
+                       matched_skill=matched_skill,
+                       reason="vision skill registered hai par fail ho "
+                              "rahi hai; repair chahiye")
+
+    # No refusal in play and no rule fired: nothing to gate. (A
+    # non-empty non-mana reply still falls through only when a
+    # caller explicitly asks to classify it.)
+    if not reply and classifier is None:
+        return _result(NO_GAP, "rule:no_refusal")
+
+    # Classifier fallback — sirf model bharosa nahi: it runs last,
+    # its answer must be one of the five, and any failure defaults
+    # to the forge path instead of a bare mana.
+    if classifier is not None:
+        try:
+            verdict = classifier(message, {
+                "reply": reply,
+                "registry": _registry_names(registry),
+                "matched_skill": matched_skill,
+            })
+        except Exception:  # noqa: BLE001 — fallback must never crash chat
+            verdict = None
+        if verdict in CATEGORIES:
+            return _result(verdict, "classifier_fallback",
+                           matched_skill=matched_skill)
+
+    if is_mana_reply(reply):
+        # Undecided refusal: pehchano gap, forge path — mana nahi.
+        return _result(ABILITY_MISSING, "rule:undecided_refusal_default",
+                       matched_skill=matched_skill)
+    return _result(NO_GAP, "rule:no_refusal")
+
+
+def record_gap_check(db, result: GapCheckResult, *, actor: str = "ora-dot",
+                     log_fn=None) -> int | None:
+    """Write the gap-check to the ledger (audit log). The row carries
+    the result ID; it never carries the user's message text."""
+    detail = json.dumps(result.public(), ensure_ascii=False)
+    if log_fn is not None:
+        return log_fn(db, actor=actor, kind="gap_check",
+                      action=result.category, target=result.id,
+                      detail=detail, status="ok")
+    from . import audit  # lazy: keeps this module import-light
+    return audit.log_event(db, actor=actor, kind="gap_check",
+                           action=result.category, target=result.id,
+                           detail=detail, status="ok")
+
+
+_GATE_SENTENCES = {
+    ABILITY_MISSING: (
+        "Gap pehchana gaya: {reason}. Mana nahi kar raha — is ability "
+        "ke liye skill banane aur test karne ka rasta (forge) agla "
+        "step hai. [gap-check: {id}]"
+    ),
+    ABILITY_BROKEN: (
+        "Gap pehchana gaya: {reason}. Skill repair ka rasta agla step "
+        "hai, mana nahi. [gap-check: {id}]"
+    ),
+    ABILITY_FAILED_THIS_TIME: (
+        "Gap pehchana gaya: {reason}. Dobara try karna banta hai, "
+        "mana nahi. [gap-check: {id}]"
+    ),
+    FORBIDDEN: (
+        "Ye mana hai: {reason}. [gap-check: {id}]"
+    ),
+    DATA_CREDENTIAL_MISSING: (
+        "Gap pehchana gaya: {reason}. [gap-check: {id}]"
+    ),
+}
+
+
+def apply_gap_gate(reply: str, *, message: str, registry=None,
+                   actions=None, matched_skill: str = "", db=None,
+                   persist: bool = True, actor: str = "ora-dot",
+                   classifier=None, log_fn=None):
+    """The F0 gate at the final-reply boundary.
+
+    Returns ``(reply, result_or_None)``. A normal reply passes
+    untouched with no ledger row. A mana reply (or a hard-forbidden
+    request) is classified, recorded in the ledger under its ID, and
+    leaves carrying that ID; for ABILITY_MISSING the mana wording is
+    replaced by the gap-recognised sentence. Temporary chats
+    (persist=False) still carry the ID in the reply but write no
+    ledger row, matching the no-trace rule for incognito turns.
+    """
+    hard_forbidden = classify_gap(message, reply="", registry=registry)
+    triggered = is_mana_reply(reply) or hard_forbidden.category == FORBIDDEN
+    if not triggered:
+        # Image-attach acceptance: even a polite non-mana reply that
+        # ignores the attached image must name the vision gap.
+        probe = classify_gap(message, reply=reply, registry=registry,
+                             actions=actions, matched_skill=matched_skill)
+        if probe.evidence != "rule:image_vision_missing":
+            return reply, None
+        result = probe
+    elif hard_forbidden.category == FORBIDDEN and not is_mana_reply(reply):
+        result = hard_forbidden
+    else:
+        result = classify_gap(message, reply=reply, registry=registry,
+                              actions=actions,
+                              matched_skill=matched_skill,
+                              classifier=classifier)
+        if result.category == NO_GAP:
+            return reply, None
+
+    if persist and db is not None:
+        record_gap_check(db, result, actor=actor, log_fn=log_fn)
+
+    sentence = _GATE_SENTENCES[result.category].format(
+        reason=result.reason, id=result.id)
+    if result.category in (ABILITY_MISSING, ABILITY_BROKEN,
+                           ABILITY_FAILED_THIS_TIME):
+        # The mana wording itself goes: gap pehchana + bola, mana nahi.
+        return sentence, result
+    base = (reply or "").rstrip()
+    return (base + "\n\n" + sentence if base else sentence), result
