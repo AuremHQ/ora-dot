@@ -134,3 +134,71 @@ async def route_forged_skill(request: Request):
     body = await request.json()
     text = str(body.get("text", ""))
     return {"candidates": skill_router.route(_registry(request), text)}
+
+
+# --- F2 forge loop -----------------------------------------------------
+# Background Darja1 forge: gap submit, status, opt-out (P9),
+# model-yield signal (P11). Generator asal Ollama adapter se banta
+# hai; test app.state.forge_loop / forge_generator pehle se rakh
+# sakta hai.
+
+def _loop(request: Request):
+    loop = getattr(request.app.state, "forge_loop", None)
+    if loop is None:
+        from .generator import make_ollama_generator
+        from .loop import ForgeLoop
+        settings = request.app.state.settings
+        generator = getattr(request.app.state, "forge_generator", None)
+        if generator is None:
+            generator = make_ollama_generator(request.app.state.adapter)
+        loop = ForgeLoop(_registry(request),
+                         settings.data_dir / "forge-state.json",
+                         generator)
+        request.app.state.forge_loop = loop
+    return loop
+
+
+@router.post("/api/forge/jobs", status_code=202)
+async def submit_forge_job(request: Request):
+    body = await request.json()
+    gap_id = str(body.get("gap_id", "")).strip()
+    description = str(body.get("description", "")).strip()
+    if not gap_id or not description:
+        return _refused(RegistryError("gap_id aur description chahiye"))
+    deadline = body.get("deadline_seconds")
+    job = _loop(request).submit(
+        gap_id, description,
+        deadline_seconds=float(deadline) if deadline else None,
+        source=str(body.get("source", "user")),
+        external_text=str(body.get("external_text", "")))
+    return {"job": job}
+
+
+@router.get("/api/forge/jobs")
+def forge_jobs_status(request: Request):
+    return _loop(request).status()
+
+
+@router.get("/api/forge/jobs/{job_id}")
+def forge_job_status(job_id: str, request: Request):
+    job = _loop(request).get(job_id)
+    if job is None:
+        return JSONResponse(status_code=404,
+                            content={"error": "unknown forge job"})
+    return {"job": job}
+
+
+@router.post("/api/forge/opt-out")
+async def forge_opt_out(request: Request):
+    body = await request.json()
+    _loop(request).set_opt_out(bool(body.get("opt_out", True)))
+    return {"opt_out": _loop(request).status()["opt_out"]}
+
+
+@router.post("/api/forge/user-turn")
+async def forge_user_turn(request: Request):
+    """P11: user turn active ho to forge pause, khatm ho to resume."""
+    body = await request.json()
+    _loop(request).set_user_turn(bool(body.get("active", False)))
+    return {"user_turn_active":
+            _loop(request).status()["user_turn_active"]}

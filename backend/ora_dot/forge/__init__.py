@@ -19,3 +19,9 @@ __all__ = [
     "failures", "health", "injection_guard", "lifecycle",
     "runtime_monitor", "session",
 ]
+
+# F2 forge loop Darja1 core (gap-lock/queue, budget, gates).
+from . import gates  # noqa: E402
+from .loop import FAILURE_KINDS, ForgeLoop  # noqa: E402
+
+__all__ += ["gates", "ForgeLoop", "FAILURE_KINDS"]
