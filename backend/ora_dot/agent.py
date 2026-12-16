@@ -330,6 +330,39 @@ def needs_setup_from_actions(actions) -> list[dict]:
     return found
 
 
+_CRED_MAX_PER_TURN = 3
+
+
+def credential_requests_from_actions(actions) -> list[dict]:
+    """The credential cards a turn asked for. Decided ONLY from a
+    successful request_credential tool result, never from page or model
+    text, so untrusted content cannot mint a card. One per service +
+    kind, at most three per turn."""
+    found: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for a in actions or []:
+        if not isinstance(a, dict) or a.get("tool") != "request_credential":
+            continue
+        res = a.get("result")
+        if not isinstance(res, dict) or res.get("ok") is not True:
+            continue
+        req = res.get("credential_request")
+        if not isinstance(req, dict):
+            continue
+        service, kind = req.get("service"), req.get("kind")
+        if not isinstance(service, str) or not isinstance(kind, str):
+            continue
+        if (service, kind) in seen:
+            continue
+        seen.add((service, kind))
+        reason = req.get("reason")
+        found.append({"service": service, "kind": kind,
+                      "reason": reason if isinstance(reason, str) else ""})
+        if len(found) >= _CRED_MAX_PER_TURN:
+            break
+    return found
+
+
 def capability_summary_text(skill: skills.Skill) -> str:
     """Plain-language summary of what THIS skill's tools can do.
     Only the tools in the skill's allowlist are claimed — a skill
@@ -2297,6 +2330,7 @@ async def _run_chat_async_core(
             "bot_id": bot_id, "bot_name": bot_name,
             "skill": skill.name, "structured": structured, "status": "ok",
             "needs_setup": needs_setup_from_actions(actions),
+            "credential_requests": credential_requests_from_actions(actions),
             "citations": checked["citations"],
             "citations_invalid": checked["invalid"],
             "web_sources": checked_web["web_sources"],

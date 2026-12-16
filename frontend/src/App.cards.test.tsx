@@ -52,7 +52,7 @@ describe("App chat cards (chunk 3)", () => {
       fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     });
     const box = await screen.findByPlaceholderText(/type a command/i);
-    for (const t of ["Open Memory card", "Open Documents card", "Open Drop Inbox card", "Go to Memory", "Go to Documents & Links"]) {
+    for (const t of ["Open Memory card", "Open Documents card", "Open Drop Inbox card", "Add a token or key", "Go to Memory", "Go to Documents & Links"]) {
       fireEvent.change(box, { target: { value: t } });
       expect(await screen.findByText(t)).toBeTruthy();
     }
@@ -98,5 +98,59 @@ describe("App chat cards (chunk 3)", () => {
     await palette(/Open Memory card/);
     expect(await screen.findByText(/could not open/i)).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Memory" })).toBeNull();
+  });
+
+  it("Add a token or key opens the credential card in the chat", async () => {
+    const calls = install({
+      "/api/cards/open": {
+        ok: true,
+        conversation_id: "c2",
+        message: { id: 4, role: "assistant", content: "Add a token", cards: [{ id: 8, kind: "credential", v: 1, state: {}, stale: false }] },
+      },
+    });
+    render(<App />);
+    await screen.findByText("ORA Dot");
+    await palette(/Add a token or key/);
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/cards/open" && c.body.kind === "credential")).toBe(true));
+    expect(await screen.findByLabelText("Credential card")).toBeTruthy();
+    expect((screen.getByLabelText(/token or key/i) as HTMLInputElement).type).toBe("password");
+  });
+
+  it("a reloaded chat shows the credential card Dot asked for, and a saved one stays saved", async () => {
+    window.localStorage.setItem("ora-dot-conversation-id", "c7");
+    install({
+      "/api/conversations": { conversations: [{ id: "c7", title: "GitHub", updated_at: "2026-12-16T00:00:00Z", message_count: 1 }] },
+      "/api/conversations/c7": {
+        id: "c7", title: "GitHub", read_only: false,
+        messages: [{ id: 1, role: "assistant", content: "I need a token.", cards: [{ id: 6, kind: "credential", v: 1, state: { service: "github", kind: "pat", reason: "read repos", saved: true }, stale: false }] }],
+      },
+    });
+    render(<App />);
+    await screen.findByText("ORA Dot");
+    expect(await screen.findByText(/saved in your vault as github/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/token or key/i)).toBeNull();
+  });
+
+  it("saving from the card tells the server the card is saved, never the value", async () => {
+    window.localStorage.setItem("ora-dot-conversation-id", "c7");
+    const calls = install({
+      "/api/conversations": { conversations: [{ id: "c7", title: "GitHub", updated_at: "2026-12-16T00:00:00Z", message_count: 1 }] },
+      "/api/conversations/c7": {
+        id: "c7", title: "GitHub", read_only: false,
+        messages: [{ id: 1, role: "assistant", content: "I need a token.", cards: [{ id: 6, kind: "credential", v: 1, state: { service: "github", kind: "pat" }, stale: false }] }],
+      },
+      "/api/vault/card-credential": { ok: true, account: {} },
+      "/api/conversations/c7/cards/6/state": { ok: true },
+    });
+    render(<App />);
+    await screen.findByText("ORA Dot");
+    const box = await screen.findByLabelText(/token or key/i);
+    fireEvent.change(box, { target: { value: "github_pat_SECRETVALUE123" } });
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/conversations/c7/cards/6/state")).toBe(true));
+    const patch = calls.find((c) => c.path === "/api/conversations/c7/cards/6/state")!;
+    expect(patch.body).toEqual({ patch: { saved: true } });
+    const all = JSON.stringify(calls.filter((c) => c.path !== "/api/vault/card-credential"));
+    expect(all).not.toContain("SECRETVALUE");
   });
 });

@@ -112,6 +112,9 @@ def test_general_assistant_tools_include_gated_user_tools():
     registry = skills.load_skills()
     assert registry["general-assistant"].tools == [
         "read_file", "write_file", "list_dir", "remember",
+        # Spec change (Teji, 2026-12-16): Dot may ask for a token / PAT
+        # / API key through a chat card. The tool holds no secret.
+        "request_credential",
         "search_documents", "search_notes",
         # Phase 10 (spec change): cross-chat memory option (b) — the
         # model may SEARCH past chats by calling this tool; nothing

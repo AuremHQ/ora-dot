@@ -177,6 +177,22 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "request_credential",
+            "description": "Ask the user for a token, personal access token (PAT) or API key you need and do not have. This opens a card in the chat where the user types it; it is saved in the vault. You never see the value and must never ask for it in chat. Say what it is for in one short line.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "service": {"type": "string", "description": "Which service, e.g. 'github' or 'openai'."},
+                    "kind": {"type": "string", "description": "One of: pat, token, api_key."},
+                    "reason": {"type": "string", "description": "Why you need it, in one short line (max 200 characters)."},
+                },
+                "required": ["service", "kind"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_documents",
             "description": "Search the document store by title, path, or content. Returns matching documents with a short snippet.",
             "parameters": {
@@ -868,6 +884,39 @@ def _remember(db: Database, settings: Settings, args: dict) -> dict:
     }
 
 
+_CRED_SERVICE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,39}$")
+_CRED_KINDS = ("pat", "token", "api_key")
+
+
+def _request_credential(db: Database, settings: Settings,
+                        args: dict) -> dict:
+    """Ask the user for a credential through a chat card. Opens
+    nothing itself and holds no secret: the result only says which
+    service, what kind and why. The user types the value into the
+    card and it goes browser -> vault; the model never sees it."""
+    service = args.get("service")
+    kind = args.get("kind")
+    if not isinstance(service, str) or not isinstance(kind, str):
+        return {"ok": False, "error": "service and kind must be text"}
+    service = service.strip().lower()
+    kind = kind.strip().lower()
+    if not _CRED_SERVICE_RE.match(service):
+        return {"ok": False,
+                "error": "service must be a short name like 'github'"}
+    if kind not in _CRED_KINDS:
+        return {"ok": False,
+                "error": "kind must be one of: pat, token, api_key"}
+    reason = args.get("reason")
+    reason = reason.strip()[:200] if isinstance(reason, str) else ""
+    reason = guard.mask_secrets(settings, reason)
+    return {"ok": True,
+            "credential_request": {"service": service, "kind": kind,
+                                   "reason": reason},
+            "note": "A card is open in the chat. The user types the "
+                    "value there; you never see it. Do not ask for it "
+                    "in the chat."}
+
+
 def _search_documents(db: Database, settings: Settings, args: dict) -> dict:
     matches = documents.search_documents(db, str(args.get("query", "")))
     return {"ok": True, "matches": matches}
@@ -1508,14 +1557,26 @@ def _calendar_create_event(db: Database, settings: Settings,
 # pass its result through unchanged, so no repo data is ever
 # invented here.
 
+def _github_read_client(db: Database, settings: Settings):
+    """Reads use the env token when set; otherwise the vault PAT the
+    user saved from the credential card. No token anywhere -> the
+    client's own plain "not connected" result."""
+    if (getattr(settings, "github_token", "") or "").strip():
+        return github.GitHubClient(settings)
+    from . import vault as _vault
+
+    token = _vault.get_github_token(db, settings.data_dir)
+    return github.GitHubClient(settings, token=token or "")
+
+
 def _github_list_repos(db: Database, settings: Settings,
                        args: dict) -> dict:
-    return github.GitHubClient(settings).list_repos()
+    return _github_read_client(db, settings).list_repos()
 
 
 def _github_get_repo(db: Database, settings: Settings,
                      args: dict) -> dict:
-    return github.GitHubClient(settings).get_repo(
+    return _github_read_client(db, settings).get_repo(
         str(args.get("repo", "") or ""))
 
 
@@ -1552,6 +1613,7 @@ _HANDLERS = {
     "write_file": _write_file,
     "list_dir": _list_dir,
     "remember": _remember,
+    "request_credential": _request_credential,
     "search_documents": _search_documents,
     "web_search": _web_search,
     "save_document": _save_document,

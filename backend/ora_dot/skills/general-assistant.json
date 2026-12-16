@@ -20,6 +20,7 @@
     "write_file",
     "list_dir",
     "remember",
+    "request_credential",
     "search_documents",
     "search_notes", "search_chats",
     "browser_open",

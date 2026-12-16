@@ -24,9 +24,17 @@ export interface RanSummary {
 // Sidebar v3 chunk 0: a chat card as stored by the server. `state` is
 // the card's last saved state; `stale` is true when it was still
 // running long ago (the app went away) and comes back as "interrupted".
+export interface CredentialRequest {
+  card_id?: number;
+  service: string;
+  kind: string;
+  reason: string;
+  saved: boolean;
+}
+
 export interface PersistedCard {
   id: number;
-  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox";
+  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox" | "credential";
   v: number;
   state: Record<string, unknown>;
   stale: boolean;
@@ -79,6 +87,9 @@ export interface ChatMessage {
   browser_agent_task?: string | null;
   // Dec 2026: services this turn found not connected -> one button each.
   needs_setup?: NeedsSetup[];
+  // Credential cards Dot asked for (a token / PAT / API key). Names
+  // only — the value is typed into the card and goes to the vault.
+  credential_requests?: CredentialRequest[];
   // Lane A (10.1): measured reply timing, set by App from the run
   // result — e.g. "First token 0.8s · full reply 12.3s". Shown under
   // the reply, never inside the reply text.
@@ -259,6 +270,7 @@ export interface ChatRun {
     pending_approvals?: Approval[];
     browser_agent_offer?: { task: string } | null;
     needs_setup?: NeedsSetup[];
+    credential_requests?: { service: string; kind: string; reason: string }[];
     bot_id?: string;
     bot_name?: string;
     browser_agent_run_id?: number | null;
@@ -1840,7 +1852,7 @@ export const api = {
   },
   cards: {
     /** Ctrl+K: put a Memory / Documents / Drop Inbox card in the chat. */
-    open: (kind: "memory" | "documents" | "inbox", conversationId: string | null) =>
+    open: (kind: "memory" | "documents" | "inbox" | "credential", conversationId: string | null) =>
       req<{
         ok: boolean;
         error?: string;

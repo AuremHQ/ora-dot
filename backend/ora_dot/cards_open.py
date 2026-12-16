@@ -13,6 +13,7 @@ from .database import Database
 _LINES = {
     "memory": ("Memory", "Here is your memory. Approve what Dot proposed, or forget what you no longer want."),
     "documents": ("Documents", "Your documents. Search, add a file (text or PDF, up to 10 MB), or open one."),
+    "credential": ("Add a token or key", "Add a token, personal access token (PAT) or API key. It is saved in your vault on this PC. Dot never sees it."),
     "inbox": ("Drop Inbox", "Files that arrived in your Drop Inbox. Draft from one when you are ready."),
 }
 

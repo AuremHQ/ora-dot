@@ -1,0 +1,140 @@
+import { useRef, useState } from "react";
+import { api } from "../api/client";
+
+const KIND_WORD: Record<string, string> = {
+  pat: "personal access token (PAT)",
+  token: "token",
+  api_key: "API key",
+};
+
+/** A chat card where the user types a token, PAT or API key. The value
+ * goes from this box straight to the vault (one call) and nowhere
+ * else: not into the chat, not into the card's saved state, not into a
+ * message to the model. The box is cleared as soon as it is saved, and
+ * errors are plain words, never the server's raw text. Dot's reason
+ * is shown as text only. Existing classes only. */
+export default function CredentialCard({
+  service = "",
+  kind = "token",
+  reason = "",
+  saved = false,
+  onSaved,
+}: {
+  service?: string;
+  kind?: string;
+  reason?: string;
+  saved?: boolean;
+  onSaved?: () => void;
+}) {
+  const asked = service !== "";
+  const [svc, setSvc] = useState(service);
+  const [label, setLabel] = useState(kind === "pat" ? "org-pat" : "token");
+  const [secret, setSecret] = useState("");
+  const [done, setDone] = useState(saved);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+
+  async function save() {
+    if (busyRef.current) return;
+    const platform = svc.trim().toLowerCase();
+    if (!platform) {
+      setError("Type the service name first, for example github.");
+      return;
+    }
+    if (!secret.trim()) {
+      setError("Type or paste the token or key first.");
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api.vault.cardCredential(platform, label.trim() || "token", secret);
+      if (!r.ok) {
+        setError("Could not save. Check the service name and try again.");
+        return;
+      }
+      setSecret("");
+      setDone(true);
+      onSaved?.();
+    } catch {
+      setError("Could not save. If the vault is locked, unlock it in Settings first.");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  const word = KIND_WORD[kind] ?? "token";
+  return (
+    <article className="approval" aria-label="Credential card">
+      <h4>Add a token or key</h4>
+      <p className="note">
+        {asked
+          ? `Dot needs a ${word} for ${service}.`
+          : "Add a token, personal access token (PAT) or API key."}{" "}
+        It is saved in your vault on this PC. Dot never sees it.
+      </p>
+      {reason && <p className="note">Why: {reason}</p>}
+      {done ? (
+        <p className="note" role="status">
+          Saved in your vault as {svc || service}. Dot can use it now.
+        </p>
+      ) : (
+        <>
+          {svc.trim().toLowerCase() === "github" && (
+            <p className="note">
+              <small>
+                Make a fine-grained token on GitHub for the organisation, read-only:
+                Contents, Metadata and Pull requests set to Read, only the repositories
+                Dot needs.
+              </small>
+            </p>
+          )}
+          <label>
+            Service
+            <input
+              type="text"
+              value={svc}
+              readOnly={asked}
+              maxLength={40}
+              placeholder="github"
+              onChange={(e) => setSvc(e.target.value)}
+            />
+          </label>
+          <label>
+            Name for this token
+            <input
+              type="text"
+              value={label}
+              maxLength={80}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </label>
+          <label>
+            Token or key
+            <input
+              type="password"
+              value={secret}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setSecret(e.target.value)}
+            />
+          </label>
+          {error && (
+            <p className="note" role="alert">
+              {error}
+            </p>
+          )}
+          <button type="button" className="btn" disabled={busy} onClick={() => void save()}>
+            Save
+          </button>
+        </>
+      )}
+      <p className="note" style={{ marginTop: 8 }}>
+        <small>Source: Vault (this PC)</small>
+      </p>
+    </article>
+  );
+}

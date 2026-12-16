@@ -9,6 +9,7 @@ live. A vault card keeps NAMES only — never a value."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,9 +17,9 @@ from . import audit, guard
 
 CARD_VERSION = 1
 KINDS = ("browser", "failure", "needs_setup", "vault",
-         "memory", "documents", "inbox")
+         "memory", "documents", "inbox", "credential")
 # Cards a user opens on purpose (Ctrl+K). They hold VIEW state only.
-OPENABLE = ("memory", "documents", "inbox")
+OPENABLE = ("memory", "documents", "inbox", "credential")
 STALE_AFTER_S = 600
 MAX_STATE_BYTES = 8000
 _LIVE = {"running", "queued", "pending", "awaiting_approval"}
@@ -95,10 +96,30 @@ def _clean_view(state: dict) -> dict:
     return {"q": _s(q, 100)} if isinstance(q, str) and q.strip() else {}
 
 
+_CRED_SERVICE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,39}$")
+
+
+def _clean_credential(state: dict) -> dict:
+    """Who needs what and why — never the value. A credential card
+    keeps the service, the kind, a short reason and whether it was
+    saved; nothing else survives, whatever is sent."""
+    out: dict = {}
+    svc = state.get("service")
+    if isinstance(svc, str) and _CRED_SERVICE.match(svc.strip().lower()):
+        out["service"] = svc.strip().lower()
+    if state.get("kind") in ("pat", "token", "api_key"):
+        out["kind"] = state["kind"]
+    if isinstance(state.get("reason"), str) and state["reason"].strip():
+        out["reason"] = _s(state["reason"].strip(), 200)
+    if isinstance(state.get("saved"), bool):
+        out["saved"] = state["saved"]
+    return out
+
+
 _CLEAN = {"browser": _clean_browser, "failure": _clean_failure,
           "needs_setup": _clean_needs, "vault": _clean_vault,
           "memory": _clean_view, "documents": _clean_view,
-          "inbox": _clean_view}
+          "inbox": _clean_view, "credential": _clean_credential}
 
 
 def _prepare(settings, kind, state) -> dict | None:
@@ -230,6 +251,9 @@ def persist_from_result(db, settings, result) -> list[dict]:
             want.append(("failure", {"failure": result["failure"]}))
         if result.get("needs_setup"):
             want.append(("needs_setup", {"items": result["needs_setup"]}))
+        for req in (result.get("credential_requests") or [])[:3]:
+            if isinstance(req, dict):
+                want.append(("credential", req))
         if not want:
             return []
         row = db.query_one(
