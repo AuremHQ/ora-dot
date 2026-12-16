@@ -134,6 +134,9 @@ class Run:
         self.stop_calls = 0
         self.actions_count = 0
         self.user_message_saved = False
+        # AR-1: set when an approved card woke this turn — the approval
+        # as an action, so the claim guard counts it.
+        self.resume_actions: list[dict] | None = None
         # House rule 4 (fast replies): the text streamed so far in
         # this turn. The agent loop updates it as chunks arrive, and
         # the UI polls it — the user sees the answer forming instead

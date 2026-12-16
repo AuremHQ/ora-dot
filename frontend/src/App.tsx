@@ -1226,6 +1226,16 @@ export default function App() {
           }
         }
       }
+      // AR-1: the server saved the result in the chat and started the
+      // agent's next turn by itself — show the note and follow that run.
+      // Nothing to type. (If another run is live, it is left alone; the
+      // reply still lands in the saved chat.)
+      if (res.resume_run && res.resume_note && !running) {
+        setChat((c) => [...c, { role: "tool", content: res.resume_note as string }]);
+        setLiveText("");
+        setLiveTrace([]);
+        setRunning(res.resume_run);
+      }
       loadAudit();
       return true;
     } catch (e) {
@@ -2882,6 +2892,16 @@ export default function App() {
                       prevUser = j;
                       break;
                     }
+                  }
+                  if (m.role === "tool") {
+                    // AR-1: an approved card's result, saved in the chat.
+                    // A small note — never the user's words, never a Dot
+                    // reply. The server label is not shown.
+                    return (
+                      <p key={i} className="note" role="status">
+                        {m.content.replace(/^\[Tool result[^\]]*\]\s*/, "")}
+                      </p>
+                    );
                   }
                   return m.role === "user" ? (
                     <div key={i} className="msg-wrap">
