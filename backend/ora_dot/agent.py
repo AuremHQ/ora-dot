@@ -36,6 +36,7 @@ from . import (
     claim_guard,
     context,
     documents,
+    gap_detection,
     gates,
     guard,
     guard_pipeline,
@@ -2335,6 +2336,15 @@ async def _run_chat_async_core(
     # AR-3: a cookie / key=value secret the model quoted never reaches
     # the saved chat or the screen.
     reply = guard.mask_secrets(settings, reply)
+    # F0 (Self-Ability v3): gap-check before any mana leaves. A
+    # refusal reply is classified (missing/broken/failed/forbidden/
+    # credential-missing), recorded in the ledger under its
+    # gap-check ID, and leaves carrying that ID; a missing ability
+    # is named as a recognised gap, never a bare mana. Normal
+    # replies pass untouched.
+    reply, _gap_result = gap_detection.apply_gap_gate(
+        reply, message=message, registry=registry, actions=actions,
+        matched_skill=skill.name, db=db, persist=persist, actor=actor)
     if persist:
         save_message(db, cid, "assistant", reply)
         turn_memory.record(db, settings, cid, actor, actions)
@@ -2384,6 +2394,8 @@ async def _run_chat_async_core(
             # Model selection (D-01): the model this turn actually ran
             # on, when it was not the configured one — None otherwise.
             "model_fallback": model_fallback,
+            "gap_check": (_gap_result.public()
+                          if _gap_result is not None else None),
             # Part E spec 8: no failure on a good turn.
             "failure": None}
 
