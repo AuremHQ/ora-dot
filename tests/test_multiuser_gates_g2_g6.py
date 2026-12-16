@@ -6,6 +6,7 @@ schedule + staging restore, G6 bootstrap/recovery/status/audit.
 """
 import json
 import os
+import socket
 import sqlite3
 import sys
 from pathlib import Path
@@ -26,6 +27,17 @@ from ora_dot.database import Database  # noqa: E402
 from ora_dot.user_wall import MigrationError  # noqa: E402
 
 PW = "correct-horse-10"
+
+
+def free_port():
+    # Migration guard Dot-live check karta hai (Fix3) — test apna
+    # khaali port deta hai taaki PC par Dot zinda ho to bhi suite
+    # hermetic rahe; asal run default 8898 par guard karta hai.
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
 HOST = {"host": "localhost"}
 ORIGIN = {"origin": "http://localhost:8898"}
 
@@ -86,9 +98,10 @@ def test_g2_apply_backup_migrate_merge_verify_idempotent(tmp_path):
     db_path, owner = real_db(tmp_path)
     backup_dir = tmp_path / "backups-g2"
     with pytest.raises(MigrationError):      # galat confirm id
-        multiuser_migration.apply_migration(db_path, backup_dir, "999")
+        multiuser_migration.apply_migration(db_path, backup_dir, "999",
+                                            port=free_port())
     out = multiuser_migration.apply_migration(
-        db_path, backup_dir, str(owner["id"]))
+        db_path, backup_dir, str(owner["id"]), port=free_port())
     assert out["ok"] and out["problems"] == []
     assert Path(out["backup"]).exists()
     manifest = json.loads(Path(out["manifest"]).read_text(encoding="utf-8"))
@@ -105,7 +118,7 @@ def test_g2_apply_backup_migrate_merge_verify_idempotent(tmp_path):
     conn.close()
     # dobara chalao: duplicate nahi, counts same
     out2 = multiuser_migration.apply_migration(
-        db_path, backup_dir, str(owner["id"]))
+        db_path, backup_dir, str(owner["id"]), port=free_port())
     assert out2["ok"] and out2["mu_notes_merge"]["merged"] == 0
     check = multiuser_migration.verify(db_path)
     assert check["ok"] and check["null_user_id"] == {}
@@ -114,10 +127,12 @@ def test_g2_apply_backup_migrate_merge_verify_idempotent(tmp_path):
 def test_g2_rollback_restores_pre_migration(tmp_path):
     db_path, owner = real_db(tmp_path)
     out = multiuser_migration.apply_migration(
-        db_path, tmp_path / "b", str(owner["id"]))
+        db_path, tmp_path / "b", str(owner["id"]), port=free_port())
     with pytest.raises(MigrationError):
-        multiuser_migration.rollback(db_path, out["backup"], "yes")
-    rb = multiuser_migration.rollback(db_path, out["backup"], "ROLLBACK")
+        multiuser_migration.rollback(db_path, out["backup"], "yes",
+                                     port=free_port())
+    rb = multiuser_migration.rollback(db_path, out["backup"],
+                                      "ROLLBACK", port=free_port())
     assert rb["ok"] and Path(rb["pre_rollback_backup"]).exists()
     conn = sqlite3.connect(str(db_path))
     cols = {r[1] for r in conn.execute("PRAGMA table_info(notes)")}
