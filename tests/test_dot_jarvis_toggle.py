@@ -8,12 +8,14 @@ def test_dot_jarvis_toggle():
     cv = (W/"frontend/src/components/ComposerVoice.tsx").read_text()
     css = (W/"frontend/src/styles.css").read_text()
 
-    # 1 Jarvis toggle slot inside input-row, right before Send button
+    # 1 Jarvis toggle slot lives in the top header, NOT in the
+    #   composer row (Teji, 2026-12-15, merged in #169). Spec change:
+    #   this used to pin "inside input-row before Send".
     i_row = app.find('className="input-row"')
-    i_slot = app.find('className="jarvis-slot"', i_row)
+    i_slot = app.find('className="jarvis-slot"')
     i_send = app.find('className="send"', i_row)
-    if not (0 <= i_row < i_slot < i_send):
-        fails.append("jarvis-slot not inside input-row before Send")
+    if not (0 <= i_slot < i_row < i_send):
+        fails.append("jarvis-slot not in the top header (before input-row)")
     if "jarvisSlot={jarvisSlot}" not in app:
         fails.append("App does not pass jarvisSlot to ComposerVoice")
 
@@ -46,13 +48,14 @@ def test_dot_jarvis_toggle():
     elif "#" in m.group(1):
         fails.append("new hex colour in .jarvis-toggle (colours must stay untouched)")
 
-    # 6 Mic (dictation) inside input card next to + button, before textarea;
-    #    Jarvis stays next to Send (after textarea)
+    # 6 Mic (dictation) merged with Send at the END of the composer row
+    #   (#169, spec change): + first, then textarea, then Send, with the
+    #   mic-slot sharing Send's footprint; Jarvis is in the header.
     i_plus = app.find('className="plus-wrap"', i_row)
     i_mic = app.find('className="mic-slot"', i_row)
     i_ta = app.find("<textarea", i_row)
-    if not (0 <= i_row < i_plus < i_mic < i_ta < i_slot < i_send):
-        fails.append("mic-slot not next to + / jarvis not next to Send in input card")
+    if not (0 <= i_slot < i_row < i_plus < i_ta < i_send < i_mic):
+        fails.append("composer order wrong: + / textarea / Send+mic, Jarvis in header")
     if "micSlot={micSlot}" not in app:
         fails.append("App does not pass micSlot to ComposerVoice")
     if "createPortal(micControls, props.micSlot)" not in cv:
