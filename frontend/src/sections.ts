@@ -119,3 +119,18 @@ export const STATUS_TAG: Record<SectionStatus, string> = {
   planned: "PLANNED",
   target: "TARGET",
 };
+
+/** Sidebar v3 chunk 2b: the nav is five things. Chat, Drop Inbox,
+ * Approvals, Browser (only while a run is active) and the Settings
+ * gear. Every other section moved into Settings (see settingsGroups).
+ * SECTIONS above is unchanged: ids, labels and Ctrl+K commands still
+ * resolve. Reverting this nav = reverting the PR. */
+export const NAV_ITEM_IDS: SectionId[] = [
+  "chat",
+  "inbox",
+  "approvals",
+  "browser-agent",
+];
+export const NAV_ITEMS: Section[] = NAV_ITEM_IDS.map(
+  (id) => SECTIONS.find((s) => s.id === id) as Section,
+);

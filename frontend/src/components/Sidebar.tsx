@@ -1,10 +1,5 @@
 import type { ReactNode } from "react";
-import {
-  SECTION_GROUPS,
-  SECTIONS,
-  STATUS_TAG,
-  type SectionId,
-} from "../sections";
+import { NAV_ITEMS, STATUS_TAG, type SectionId } from "../sections";
 
 /** Left navigation — the 14 sections in the brief's order, in 4
  * groups. Expanded it is a 224px sidebar; collapsed it is a 60px
@@ -24,6 +19,7 @@ export default function Sidebar({
   onOpenSettings,
   approvalsPending,
   inboxNew,
+  activeRuns = 0,
   ownerName,
   collapsed,
   roster,
@@ -35,6 +31,10 @@ export default function Sidebar({
   onOpenSettings: () => void;
   approvalsPending: number;
   inboxNew: number;
+  /** Non-finished browser runs. The Browser entry shows only while
+   * this is above 0 (or its section is open). It is last in the
+   * list, so nothing above it moves when it appears. */
+  activeRuns?: number;
   ownerName: string;
   collapsed: boolean;
   roster?: ReactNode;
@@ -47,25 +47,38 @@ export default function Sidebar({
       <div className="brand">{collapsed ? "D" : "ORA Dot"}</div>
       {roster}
       <nav className="nav" aria-label="Sections">
-        {SECTION_GROUPS.map((g) => (
-          <div key={g} className="nav-group">
-            {!collapsed && <div className="nav-group-label">{g}</div>}
-            {SECTIONS.filter((s) => s.group === g).map((s) => (
+        <div className="nav-group">
+          {NAV_ITEMS.filter(
+            (s) =>
+              s.id !== "browser-agent" ||
+              activeRuns > 0 ||
+              section === "browser-agent",
+          ).map((s) => {
+            const count =
+              s.id === "approvals"
+                ? approvalsPending
+                : s.id === "inbox"
+                  ? inboxNew
+                  : s.id === "browser-agent"
+                    ? activeRuns
+                    : 0;
+            const label = s.id === "browser-agent" ? "Browser" : s.label;
+            return (
               <button
                 key={s.id}
                 type="button"
                 className={section === s.id ? "active" : ""}
                 aria-current={section === s.id ? "page" : undefined}
-                title={collapsed ? s.label : undefined}
-                aria-label={s.label}
+                title={collapsed ? label : undefined}
+                aria-label={label}
                 onClick={() => onSelect(s.id)}
               >
                 <span className="nav-icon" aria-hidden="true">
-                  {s.label.charAt(0)}
+                  {label.charAt(0)}
                 </span>
                 {!collapsed && (
                   <>
-                    <span className="nav-label">{s.label}</span>
+                    <span className="nav-label">{label}</span>
                     <span className="tags">
                       {s.id === "approvals" && approvalsPending > 0 && (
                         <span className="tag count">{approvalsPending}</span>
@@ -73,28 +86,26 @@ export default function Sidebar({
                       {s.id === "inbox" && inboxNew > 0 && (
                         <span className="tag count">{inboxNew}</span>
                       )}
-                      <span
-                        className={`tag ${s.status === "live" ? "live" : s.status === "planned" ? "plan" : "build"}`}
-                      >
-                        {STATUS_TAG[s.status]}
-                      </span>
+                      {s.id === "browser-agent" && activeRuns > 0 && (
+                        <span className="tag count">{activeRuns}</span>
+                      )}
+                      {s.id !== "browser-agent" && (
+                        <span
+                          className={`tag ${s.status === "live" ? "live" : s.status === "planned" ? "plan" : "build"}`}
+                        >
+                          {STATUS_TAG[s.status]}
+                        </span>
+                      )}
                     </span>
                   </>
                 )}
-                {collapsed &&
-                  s.id === "approvals" &&
-                  approvalsPending > 0 && (
-                    <span className="tag count rail-count">
-                      {approvalsPending}
-                    </span>
-                  )}
-                {collapsed && s.id === "inbox" && inboxNew > 0 && (
-                  <span className="tag count rail-count">{inboxNew}</span>
+                {collapsed && count > 0 && (
+                  <span className="tag count rail-count">{count}</span>
                 )}
               </button>
-            ))}
-          </div>
-        ))}
+            );
+          })}
+        </div>
       </nav>
       <div className="side-foot">
         <button

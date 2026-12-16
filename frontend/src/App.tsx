@@ -28,6 +28,7 @@ import BotSelector, { botInitial } from "./components/BotSelector";
 import OldChats from "./components/OldChats";
 import { GO_TO_COMMANDS } from "./commandRegistry";
 import { parseLegacyLocation } from "./sectionAlias";
+import { routeSelect } from "./navRouting";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
@@ -256,6 +257,12 @@ export default function App() {
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
+  const [settingsNavKey, setSettingsNavKey] = useState(0);
+  // Chunk 2b: non-finished browser runs, for the sidebar Browser entry.
+  const [activeRunList, setActiveRunList] = useState<
+    { id: number; status: string; conversation_id: string | null }[]
+  >([]);
+  const [focusRunId, setFocusRunId] = useState<number | null>(null);
   // Back button support (navigation audit 2026-12-14): every section
   // change adds a history entry, and Back/popstate restores the
   // previous section instead of leaving the app. The URL is unchanged.
@@ -618,6 +625,14 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Ignore errors and keep the last value: a blip must not hide the entry.
+  const loadActiveRuns = useCallback(() => {
+    api.browserAgent
+      .active()
+      .then((r) => setActiveRunList(Array.isArray(r?.runs) ? r.runs : []))
+      .catch(() => {});
+  }, []);
+
   const loadHelloStatus = useCallback(() => {
     api.hello.status().then(setHelloStatus).catch(() => {});
   }, []);
@@ -689,6 +704,7 @@ export default function App() {
     loadInboxNew();
     loadHelloStatus();
     loadDesktop();
+    loadActiveRuns();
     const refreshAll = () => {
       loadAudit();
       loadApprovals();
@@ -698,6 +714,7 @@ export default function App() {
       loadInboxNew();
       loadDesktop();
       loadHelloStatus();
+      loadActiveRuns();
     };
     // A hidden tab has nobody to show the result to: skip the tick,
     // and catch up at once when the tab is visible again.
@@ -713,7 +730,7 @@ export default function App() {
       clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadTriggerEvents, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus, loadBots]);
+  }, [loadAudit, loadApprovals, loadTasks, loadDrafts, loadTriggerEvents, loadWindowsStatus, loadInboxNew, loadDesktop, loadHelloStatus, loadActiveRuns, loadBots]);
 
   // Deep links (tray companion, shell extension, dot://): consumed
   // once on load, then stripped from the URL so a reload does not
@@ -1949,10 +1966,43 @@ export default function App() {
     }
   }
 
-  function handleSelect(id: SectionId) {
-    setSection(id);
+  // Chunk 2b: one door for every section id. Moved sections open
+  // their Settings home; Browser focuses its chat card; the rest
+  // open as before. `anchor` lets a caller name an exact item.
+  function handleSelect(id: SectionId, anchor?: string | null) {
+    const r = routeSelect(id);
     setSideOpen(false);
+    if (r.kind === "settings") {
+      setSettingsAnchor(anchor ?? r.anchor);
+      setSettingsNavKey((n) => n + 1);
+      setSection("settings");
+      return;
+    }
+    if (r.kind === "browser") {
+      const run = activeRunList[0];
+      if (!run) {
+        setSection("browser-agent"); // nothing active: the old pane
+        return;
+      }
+      setSection("chat");
+      if (run.conversation_id && run.conversation_id !== conversationId) {
+        void loadConversation(run.conversation_id);
+      }
+      setFocusRunId(run.id);
+      return;
+    }
+    setSection(r.id);
   }
+
+  // Focus the card once it is in the DOM (it may need a chat load).
+  useEffect(() => {
+    if (focusRunId === null || section !== "chat") return;
+    const el = document.getElementById(`browser-card-${focusRunId}`);
+    if (!el) return;
+    el.scrollIntoView?.({ block: "center" });
+    el.focus();
+    setFocusRunId(null);
+  }, [focusRunId, section, chat]);
 
   function startVoice() {
     setSection("voice");
@@ -2086,8 +2136,7 @@ export default function App() {
       label: c.label,
       group: "Go to",
       run: () => {
-        setSettingsAnchor(c.settingsAnchor ?? null);
-        handleSelect(c.section);
+        handleSelect(c.section, c.settingsAnchor ?? null);
       },
     })),
     {
@@ -2387,6 +2436,7 @@ export default function App() {
         onOpenSettings={() => handleSelect("settings")}
         approvalsPending={approvalsPending}
         inboxNew={inboxNew}
+        activeRuns={activeRunList.length}
         ownerName={ownerName}
         collapsed={sidebarCollapsed}
         roster={
@@ -3569,6 +3619,7 @@ export default function App() {
           <div className="section">
             <SettingsHub
               initialAnchor={settingsAnchor}
+              navKey={settingsNavKey}
               render={(item) => {
                 if (item.what.kind === "settings-pages")
                   return (
