@@ -2,6 +2,8 @@
 // Picking a bot only says WHO answers the next message — the chat
 // window and thread never change. Popover: search, list, Edit, New.
 //
+// Compact rows (2026-12-15 screenshot): name only, never the long
+// job description (search still matches it); Edit is a small icon.
 // Keyboard (Patch 4): ArrowUp/ArrowDown move through the list, Enter
 // switches, Esc closes (focus returns to the button), and typing a
 // character anywhere in the popover focuses the search box.
@@ -163,20 +165,20 @@ export default function BotSelector({
                   <span aria-hidden="true" className="bot-avatar">
                     {botInitial(b.name)}
                   </span>{" "}
-                  {b.name}
+                  <span className="bot-selector-name">{b.name}</span>
                   {b.id === activeBotId ? " ✓" : ""}
-                  {b.job ? <span className="note"> — {b.job}</span> : null}
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="bot-selector-edit"
                   aria-label={`Edit ${b.name}`}
+                  title={`Edit ${b.name}`}
                   onClick={() => {
                     close(false);
                     onEdit(b.id);
                   }}
                 >
-                  Edit
+                  <span aria-hidden="true">✎</span>
                 </button>
               </li>
             ))}
