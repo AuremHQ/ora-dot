@@ -24,6 +24,7 @@ from .. import (
     agent,
     app_settings,
     audit,
+    bot_tags,
     bots,
     browser,
     browser_agent,
@@ -329,6 +330,13 @@ class ChatRequest(BaseModel):
     # bot — and an unknown bot id is a 400, never a silent run as
     # the main bot. None means the main bot.
     bot_id: str | None = None
+    # Sidebar v3 chunk 1 (one thread, many bots): who answers THIS
+    # message. When set, the thread stays the main thread, the whole
+    # thread is the shared context, only this bot's instructions are
+    # used, a leading "@name" overrides it, and every message of the
+    # turn is tagged with the bot. Old per-bot threads are read-only
+    # here. Without it, everything works exactly as before.
+    speaker: str | None = None
     # Temporary (incognito) chat: the turn runs, but nothing is
     # stored — no conversation, no messages, no audit events for it.
     temporary: bool = False
@@ -354,6 +362,16 @@ def _resolve_chat_bot(db: Database, conversation_id: str | None,
     if bots.get_bot(db, bot_id) is None:
         return None, f"unknown bot: {bot_id}"
     return bot_id, None
+
+
+def _tag_run_messages(db: Database, run) -> None:
+    """Sidebar v3 chunk 1: stamp this turn's messages with the speaking
+    bot. Best effort — a tag problem never fails a chat turn."""
+    if not (run.persist and run.tag_bot_id and run.conversation_id):
+        return
+    with contextlib.suppress(Exception):
+        bot_tags.tag_turn(db, run.conversation_id, run.tag_floor,
+                          run.tag_bot_id)
 
 
 async def _execute_run(app, run, system_addendum: str | None = None) -> None:
@@ -390,6 +408,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
                 persist=run.persist,
                 bot=bot,
             )
+            _tag_run_messages(db, run)
             if result.get("status") == "cancelled":
                 run.mark_cancelled()
             else:
@@ -426,6 +445,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
             if run.user_message_saved and run.conversation_id:
                 agent.save_message(db, run.conversation_id, "assistant",
                                    agent.cancel_note(run.partial_reply))
+                _tag_run_messages(db, run)
             # G6: a temporary turn writes no cancel row — same rule
             # as the guarded save_message above it.
             if run.persist:
@@ -453,19 +473,51 @@ async def chat(body: ChatRequest, request: Request):
     gone on purpose: a 68-second answer with no Stop was the P0 finding
     this endpoint fixes."""
     db = _db(request)
-    bot_id, error = _resolve_chat_bot(db, body.conversation_id,
-                                      body.bot_id)
-    if error is not None:
-        return JSONResponse({"error": error}, status_code=400)
+    message = body.message
+    conversation_id = body.conversation_id
+    speaker = (body.speaker or "").strip() or None
+    floor = 0
+    bot_id: str | None
+    if speaker is not None:
+        # One thread, many bots. The speaker (or a leading @name) is
+        # the bot for this message; the thread stays the main thread.
+        if bots.get_bot(db, speaker) is None:
+            return JSONResponse({"error": f"unknown bot: {speaker}"},
+                                status_code=400)
+        mention, rest = bot_tags.parse_mention(db, message)
+        if mention is not None:
+            if not rest:
+                return JSONResponse(
+                    {"error": "write a message after the @name"},
+                    status_code=400)
+            speaker, message = mention, rest
+        if conversation_id and bot_tags.is_read_only(db, conversation_id):
+            return JSONResponse(
+                {"error": "this is an old bot chat and it is read-only; "
+                          "start a new chat to keep talking"},
+                status_code=409)
+        bot_id = speaker
+        if not body.temporary:
+            # The thread belongs to main whoever speaks first.
+            conversation_id = agent.ensure_conversation(
+                db, conversation_id, message, bot_id=bots.MAIN_BOT_ID)
+            floor = bot_tags.max_message_id(db, conversation_id)
+    else:
+        bot_id, error = _resolve_chat_bot(db, conversation_id, body.bot_id)
+        if error is not None:
+            return JSONResponse({"error": error}, status_code=400)
     registry: RunRegistry = request.app.state.runs
     run = registry.create(
-        message=body.message,
-        conversation_id=body.conversation_id,
+        message=message,
+        conversation_id=conversation_id,
         skill=body.skill,
         actor=access.request_actor(request),
         persist=not body.temporary,
         bot_id=bot_id,
     )
+    if speaker is not None and not body.temporary:
+        run.tag_bot_id = speaker
+        run.tag_floor = floor
     registry.start(run, _execute_run(request.app, run))
     return run.public()
 
@@ -564,6 +616,7 @@ async def stop_run(run_id: str, request: Request):
 def list_conversations_endpoint(project_id: int | None = None,
                                 state: str = "active",
                                 bot_id: str | None = None,
+                                old_bots: bool = False,
                                 request: Request = None):
     """House rule 3 (older chats never vanish): every conversation,
     newest activity first, with its message count — so the chat
@@ -581,8 +634,14 @@ def list_conversations_endpoint(project_id: int | None = None,
     roster switch opens the first row, the bot's own thread."""
     db = _db(request)
     try:
-        return {"conversations": projects.list_conversations(
-            db, project_id=project_id, state=state, bot_id=bot_id)}
+        rows = projects.list_conversations(
+            db, project_id=project_id, state=state, bot_id=bot_id)
+        if old_bots:
+            # Sidebar v3 chunk 1: the old per-bot threads, read-only.
+            rows = [r for r in rows
+                    if (r.get("bot_id") or bots.MAIN_BOT_ID)
+                    != bots.MAIN_BOT_ID]
+        return {"conversations": rows}
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
 
@@ -683,6 +742,19 @@ def import_confirm_endpoint(body: ImportRequest, request: Request):
 
 
 
+def _messages_with_bot_tags(db: Database, conversation_id: str) -> list[dict]:
+    """The thread's messages; each carries bot_id / bot_name when a
+    bot is known to have written or answered it."""
+    messages = agent.get_history_with_ids(db, conversation_id)
+    tags = bot_tags.tags_for(db, conversation_id)
+    for m in messages:
+        t = tags.get(m["id"])
+        if t is not None:
+            m["bot_id"] = t["bot_id"]
+            m["bot_name"] = t["bot_name"]
+    return messages
+
+
 @chat_router.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str, request: Request):
     db = _db(request)
@@ -729,7 +801,8 @@ def get_conversation(conversation_id: str, request: Request):
         "updated_at": row["updated_at"],
         "summary": summary,
         "message_count": len(history),
-        "messages": agent.get_history_with_ids(db, conversation_id),
+        "messages": _messages_with_bot_tags(db, conversation_id),
+        "read_only": bot_tags.is_read_only(db, conversation_id),
         "context": usage,
     }
 

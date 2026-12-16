@@ -17,7 +17,7 @@
 //   confirms) and never deletes the bot's chats — the server moves
 //   them to the main bot. The main bot cannot be deleted.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   Bot,
   ModelInfo,
@@ -64,6 +64,9 @@ interface RosterProps {
     markdown: string,
     planHash: string,
   ) => Promise<PlaybookApplied>;
+  /** The chat input's bot selector asks to open the editor here
+   * (Edit a bot, or New). `n` changes on every request. */
+  editRequest?: { id: string | "new"; n: number } | null;
 }
 
 /** Chat-capable models only — the same rule as the server: exclude
@@ -92,6 +95,7 @@ export default function BotRoster({
   onPlaybookExport,
   onPlaybookPreview,
   onPlaybookApply,
+  editRequest = null,
 }: RosterProps) {
   // Editing: null = no editor, "new" = creating, or a bot id.
   const [editing, setEditing] = useState<string | "new" | null>(null);
@@ -115,6 +119,20 @@ export default function BotRoster({
   const playbookFile = useRef<HTMLInputElement>(null);
 
   const chatCapable = chatModels(models);
+
+  // Open the editor when the chat input's selector asks for it.
+  const lastRequest = useRef(0);
+  useEffect(() => {
+    if (!editRequest || editRequest.n === lastRequest.current) return;
+    lastRequest.current = editRequest.n;
+    if (editRequest.id === "new") {
+      startNew();
+    } else {
+      const b = bots.find((x) => x.id === editRequest.id);
+      if (b) startEdit(b);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editRequest]);
 
   function startNew() {
     setDraft({
