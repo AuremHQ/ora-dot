@@ -188,6 +188,36 @@ CREATE TABLE IF NOT EXISTS devices (
     revoked INTEGER NOT NULL DEFAULT 0
 );
 
+-- Permanent-link Chunk 2: 90-day browser sessions per device
+-- (sliding expiry, 1-year absolute cap, revocable; token hashed)
+-- and pairing-claim attempts for the brute-force limit (IP hashed,
+-- code never stored). CREATE TABLE IF NOT EXISTS on every init, so
+-- no migration number is claimed (see the MIGRATIONS rules below).
+CREATE TABLE IF NOT EXISTS device_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    expires_at TEXT NOT NULL,
+    absolute_expires_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_device_sessions_device
+    ON device_sessions(device_id, revoked);
+
+CREATE TABLE IF NOT EXISTS claim_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip_hash TEXT NOT NULL,
+    success INTEGER NOT NULL DEFAULT 0,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_claim_attempts_ip
+    ON claim_attempts(ip_hash, ts);
+CREATE INDEX IF NOT EXISTS idx_claim_attempts_ts
+    ON claim_attempts(ts);
+
 -- P2: verified citations, saved per run. The run registry lives in
 -- memory; this table is what lets the UI open an excerpt after a
 -- restart. One row per (run, passage) — re-saving is a no-op.
