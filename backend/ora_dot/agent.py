@@ -52,7 +52,7 @@ from . import (
 from .config import Settings
 from .database import Database
 from .house_rules import HOUSE_RULES
-from .models import OllamaAdapter, OllamaError
+from .models import OllamaAdapter, OllamaError, needs_continuation
 from .runs import CANCELLED_MARKER, Run, RunCancelled
 
 LOG = logging.getLogger(__name__)
@@ -990,8 +990,28 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
     first = {"ms": None}
     ok, err = True, None
     try:
-        return await _call_adapter_inner(adapter, messages, skill_tools, run,
-                                         model, first, t0)
+        msg = await _call_adapter_inner(adapter, messages, skill_tools, run,
+                                        model, first, t0)
+        # Dec 15 broken-response fix: a reply cut at the context
+        # wall (done_reason="length") continues from where it
+        # stopped instead of ending mid-sentence. Max 3
+        # continuations; each carries the partial so far.
+        for _ in range(3):
+            if not needs_continuation(msg):
+                break
+            partial = str(msg.get("content") or "")
+            cont_messages = list(messages) + [
+                {"role": "assistant", "content": partial},
+                {"role": "user", "content":
+                 "Continue exactly where you stopped. Do not repeat "
+                 "what you already wrote, do not start over."},
+            ]
+            more = await _call_adapter_inner(
+                adapter, cont_messages, skill_tools, run, model,
+                first, t0, partial_prefix=partial)
+            msg = {**more,
+                   "content": partial + str(more.get("content") or "")}
+        return msg
     except BaseException as e:
         ok, err = False, type(e).__name__
         raise
@@ -1015,7 +1035,7 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
 async def _call_adapter_inner(adapter, messages: list[dict],
                               skill_tools: list[dict], run: Run | None,
                               model: str | None, first: dict,
-                              t0: float) -> dict:
+                              t0: float, partial_prefix: str = "") -> dict:
     """One model call, cancellable when the adapter supports it.
 
     Adapters with an async achat() (the real OllamaAdapter) run on the
@@ -1046,7 +1066,8 @@ async def _call_adapter_inner(adapter, messages: list[dict],
                     # L3: streamed partial is user-visible too —
                     # never show reasoning/tool/envelope text live.
                     run.set_partial(sanitize_user_reply(
-                        str(chunk.get("content") or ""), fallback=False))
+                        partial_prefix + str(chunk.get("content") or ""),
+                        fallback=False))
                 # G23 (Part E): Stop must REALLY abort the generate,
                 # not just hide the UI. The stop endpoint cancels the
                 # worker task, which normally throws into this loop
