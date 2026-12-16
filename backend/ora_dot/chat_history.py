@@ -232,6 +232,8 @@ def delete_conversation(db: Database, conversation_id: str,
         return {"ok": False,
                 "error": "deleting needs two confirmations — confirm "
                          "once, then confirm again"}
+    from . import card_store
+    card_store.purge_conversation(db, conversation_id)
     db.execute("DELETE FROM messages WHERE conversation_id = ?",
                (conversation_id,))
     db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))

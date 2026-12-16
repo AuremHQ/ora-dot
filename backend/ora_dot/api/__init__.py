@@ -27,6 +27,7 @@ from .. import (
     bots,
     browser,
     browser_agent,
+    card_store,
     chat_history,
     citations,
     connectors,
@@ -732,6 +733,22 @@ def get_conversation(conversation_id: str, request: Request):
         "context": usage,
     }
 
+
+
+class CardStateRequest(BaseModel):
+    patch: dict
+
+
+@chat_router.post("/api/conversations/{conversation_id}/cards/{card_id}/state")
+def update_card_state_endpoint(conversation_id: str, card_id: int,
+                               body: CardStateRequest, request: Request):
+    """Save a card's latest state (button pending -> approved, last live
+    step) so a reload shows it as it was."""
+    res = card_store.update_state(_db(request), _settings(request),
+                                  conversation_id, card_id, body.patch)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=404)
+    return res
 
 
 @chat_router.patch("/api/conversations/{conversation_id}")
