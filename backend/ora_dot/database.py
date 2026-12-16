@@ -631,6 +631,15 @@ CREATE TABLE IF NOT EXISTS local_webhooks (
         is safe.
         """
         conn.executescript("""
+CREATE TABLE IF NOT EXISTS credential_skip (
+    conversation_id TEXT NOT NULL,
+    service TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, service)
+);
+
 CREATE TABLE IF NOT EXISTS vault_totp (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     site TEXT NOT NULL,

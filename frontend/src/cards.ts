@@ -41,6 +41,10 @@ export function applyCards(m: ChatMessage): ChatMessage {
           kind: typeof st.kind === "string" ? st.kind : "token",
           reason: typeof st.reason === "string" ? st.reason : "",
           saved: st.saved === true,
+          ...(typeof st.cancelled === "number" && st.cancelled > 0
+            ? { cancelled: st.cancelled }
+            : {}),
+          ...(st.skipped === true ? { skipped: true } : {}),
         },
       ];
     } else if (c.kind === "needs_setup") {
