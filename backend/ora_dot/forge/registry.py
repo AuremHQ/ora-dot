@@ -100,6 +100,30 @@ class SkillRegistry:
             self._conn.commit()
         return self.get(manifest["name"])
 
+    def update_version(self, name: str, manifest_data) -> dict:
+        """F5 repair path: same skill, naya version. Manifest dobara
+        validate hota hai; use/fail history aur feedback bache rehte
+        hain, skill wapas enabled ho jati hai. Purana version
+        learning ledger me rehta hai (rollback/pinning wahi se)."""
+        manifest = validate_manifest(manifest_data)
+        if manifest["name"] != name:
+            raise RegistryError(
+                f"repair manifest name {manifest['name']!r} != {name!r}")
+        with self._lock:
+            cur = self._conn.execute(
+                """UPDATE forged_skills SET version = ?, trigger_json = ?,
+                   risk_class = ?, dependencies_json = ?,
+                   manifest_json = ?, enabled = 1, updated_at = ?
+                   WHERE name = ?""",
+                (manifest["version"], json.dumps(manifest["trigger"]),
+                 manifest["risk_class"],
+                 json.dumps(manifest["dependencies"]),
+                 json.dumps(manifest), _now(), name))
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise RegistryError(f"unknown skill {name!r}")
+        return self.get(name)
+
     def set_enabled(self, name: str, enabled: bool) -> dict:
         with self._lock:
             cur = self._conn.execute(
