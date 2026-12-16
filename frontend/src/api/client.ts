@@ -1127,6 +1127,14 @@ export const REPLY_UTTERANCE_LANG: Record<string, string> = {
 // card may offer "don't ask this kind again" and what exact target
 // that grant would cover. `deny_reason` is client-side only: the
 // reason the user typed when denying, shown on the collapsed card.
+// CV-1: the result of testing a credential when it was saved. The
+// message is a fixed sentence from the server; it never holds the token.
+export interface CredentialTest {
+  status: "works" | "expired" | "insufficient" | "network" | "untested";
+  message: string;
+  flagged?: boolean;
+}
+
 export interface ApprovalFile {
   path: string;
   size_bytes: number;
@@ -2517,7 +2525,12 @@ export const api = {
       account_id: string,
       credential: string,
     ) =>
-      req<{ ok: boolean; account?: VaultAccount; error?: string }>(
+      req<{
+        ok: boolean;
+        account?: VaultAccount;
+        error?: string;
+        test?: CredentialTest;
+      }>(
         "/api/vault/card-credential",
         {
           method: "POST",

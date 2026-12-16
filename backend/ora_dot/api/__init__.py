@@ -36,6 +36,7 @@ from .. import (
     citations,
     connectors,
     context,
+    credential_check,
     customer_goal,
     customer_mail,
     diagnostics,
@@ -4267,6 +4268,14 @@ def save_vault_card_credential(body: VaultCardCredential,
     if not result.get("ok"):
         return result
     account = result["account"]
+    # CV-1: test it. A token that fails is still saved — the result
+    # carries a flag, never a silent drop.
+    test = credential_check.check(
+        account["site"], body.credential, _settings(request))
+    credential_check.record(db, account["site"], account["account_id"],
+                            test)
+    result["test"] = test
+
     # CV-2: a fresh token un-pauses that service.
     paused_svc = auth_pause.service_for_site(account["site"])
     if paused_svc:
@@ -4274,6 +4283,13 @@ def save_vault_card_credential(body: VaultCardCredential,
     audit.log_event(db, actor="user", kind="vault", action="card-save",
                     target=f"{account['site']} {account['account_id']}",
                     detail="", status="ok")
+    # The test outcome is its own event (status word only, no secret),
+    # so the card-save event keeps its empty detail.
+    audit.log_event(db, actor="user", kind="credential",
+                    action="test-on-save",
+                    target=f"{account['site']} {account['account_id']}",
+                    detail=f"test={test['status']}",
+                    status="ok" if test["status"] == "works" else "warn")
     return result
 
 
