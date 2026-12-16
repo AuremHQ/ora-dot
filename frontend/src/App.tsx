@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   api,
   formatBytes,
@@ -56,6 +56,8 @@ import PromptLibrary from "./components/PromptLibrary";
 import ProjectsBar from "./components/ProjectsBar";
 import ScheduledTasksPane from "./components/ScheduledTasksPane";
 import SettingsPane from "./components/SettingsPane";
+import SettingsHub from "./components/SettingsHub";
+import GoalsPane from "./components/GoalsPane";
 import Sidebar from "./components/Sidebar";
 import SkillsPane from "./components/SkillsPane";
 import StructuredAnswer, {
@@ -253,6 +255,7 @@ export default function App() {
   }
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [section, setSection] = useState<SectionId>("chat");
+  const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
   // Back button support (navigation audit 2026-12-14): every section
   // change adds a history entry, and Back/popstate restores the
   // previous section instead of leaving the app. The URL is unchanged.
@@ -2082,7 +2085,10 @@ export default function App() {
       id: c.id,
       label: c.label,
       group: "Go to",
-      run: () => handleSelect(c.section),
+      run: () => {
+        setSettingsAnchor(c.settingsAnchor ?? null);
+        handleSelect(c.section);
+      },
     })),
     {
       id: "toggle-theme",
@@ -2230,6 +2236,146 @@ export default function App() {
       </div>
     );
   }
+
+  const paneFor = (id: SectionId): ReactNode => {
+    switch (id) {
+      case "documents":
+        return (
+          <DocumentsPane
+            onError={setError}
+            openDocId={openDocId}
+            onOpenHandled={() => setOpenDocId(null)}
+          />
+        );
+      case "memory":
+        return (
+          <MemoryPane />
+        );
+      case "notes":
+        return (
+          <NotesPane />
+        );
+      case "devices":
+        return (
+          <DevicesPane />
+        );
+      case "browser-agent":
+        return (
+          <BrowserAgentPane
+            approvals={approvals}
+            onApprove={handleApprove}
+            onReject={handleReject}
+            onUndo={handleUndo}
+            helloRequired={helloStatus?.hello_approvals ?? false}
+          />
+        );
+      case "approvals":
+        return (
+          <div className="section">
+            <ApprovalsPane
+              approvals={approvals}
+              loading={approvalsLoading}
+              loadError={approvalsError}
+              onRetryApprovals={loadApprovals}
+              onApprove={handleApprove}
+              onReject={handleReject}
+              onUndo={handleUndo}
+              helloRequired={helloStatus?.hello_approvals ?? false}
+            />
+          </div>
+        );
+      case "tasks":
+        return (
+          <div className="section">
+            <ScheduledTasksPane
+              tasks={tasks}
+              loading={tasksLoading}
+              loadError={tasksError}
+              onRetryTasks={loadTasks}
+              onCreate={handleTaskCreate}
+              onToggle={handleTaskToggle}
+              onDelete={handleTaskDelete}
+              onRunNow={handleTaskRunNow}
+              onUndo={handleTaskUndo}
+              drafts={drafts}
+              events={triggerEvents}
+              webhookSecret={lastWebhookSecret}
+              onDismissWebhookSecret={() => setLastWebhookSecret(null)}
+              onCreateFromText={handleTaskFromText}
+              onCreateDigest={handleCreateDigest}
+              onReviewDraft={handleReviewDraft}
+              onDismissDraft={handleDismissDraft}
+              windowsStatus={windowsStatus}
+              onSyncWindows={handleSyncWindows}
+            />
+          </div>
+        );
+      case "studio":
+        return (
+          <div className="section">
+            <StudioPane />
+          </div>
+        );
+      case "skills":
+        return (
+          <div className="section">
+            <SkillsPane />
+          </div>
+        );
+      case "inbox":
+        return (
+          <div className="section">
+            <DropInboxPane />
+          </div>
+        );
+      case "vault":
+        return (
+          <div className="section">
+            <VaultPane />
+          </div>
+        );
+      case "voice":
+        return (
+          <div className="section">
+            <VoicePane
+              autoListen={autoListen}
+              onAutoListenDone={() => setAutoListen(false)}
+            />
+          </div>
+        );
+      case "sources":
+        return (
+          <div className="section">
+            <CitedSourcesPane />
+          </div>
+        );
+      case "connectors":
+        return (
+          <div className="section">
+            <ConnectorsPane />
+          </div>
+        );
+      case "profile":
+        return (
+          <div className="section">
+            <ProfilePane
+              onSaved={(ownerName) => {
+                setOwnerName(ownerName);
+                api.health().then(setHealth).catch(() => undefined);
+              }}
+            />
+          </div>
+        );
+      case "permissions":
+        return (
+          <div className="section">
+            <PermissionsPane />
+          </div>
+        );
+      default:
+        return null;
+    }
+  };
 
   return (
     <div
@@ -3419,123 +3565,53 @@ export default function App() {
               </div>
             </div>
           </>
-        ) : section === "documents" ? (
-          <DocumentsPane
-            onError={setError}
-            openDocId={openDocId}
-            onOpenHandled={() => setOpenDocId(null)}
-          />
-        ) : section === "memory" ? (
-          <MemoryPane />
-        ) : section === "notes" ? (
-          <NotesPane />
-        ) : section === "devices" ? (
-          <DevicesPane />
-        ) : section === "browser-agent" ? (
-          <BrowserAgentPane
-            approvals={approvals}
-            onApprove={handleApprove}
-            onReject={handleReject}
-            onUndo={handleUndo}
-            helloRequired={helloStatus?.hello_approvals ?? false}
-          />
-        ) : section === "approvals" ? (
-          <div className="section">
-            <ApprovalsPane
-              approvals={approvals}
-              loading={approvalsLoading}
-              loadError={approvalsError}
-              onRetryApprovals={loadApprovals}
-              onApprove={handleApprove}
-              onReject={handleReject}
-              onUndo={handleUndo}
-              helloRequired={helloStatus?.hello_approvals ?? false}
-            />
-          </div>
-        ) : section === "tasks" ? (
-          <div className="section">
-            <ScheduledTasksPane
-              tasks={tasks}
-              loading={tasksLoading}
-              loadError={tasksError}
-              onRetryTasks={loadTasks}
-              onCreate={handleTaskCreate}
-              onToggle={handleTaskToggle}
-              onDelete={handleTaskDelete}
-              onRunNow={handleTaskRunNow}
-              onUndo={handleTaskUndo}
-              drafts={drafts}
-              events={triggerEvents}
-              webhookSecret={lastWebhookSecret}
-              onDismissWebhookSecret={() => setLastWebhookSecret(null)}
-              onCreateFromText={handleTaskFromText}
-              onCreateDigest={handleCreateDigest}
-              onReviewDraft={handleReviewDraft}
-              onDismissDraft={handleDismissDraft}
-              windowsStatus={windowsStatus}
-              onSyncWindows={handleSyncWindows}
-            />
-          </div>
         ) : section === "settings" ? (
           <div className="section">
-            <SettingsPane
-              theme={theme}
-              onToggleTheme={() =>
-                setTheme((t) => (t === "dark" ? "light" : "dark"))
-              }
-              health={health}
-              onOpenSection={handleSelect}
-              onProfileSaved={(ownerName) => {
-                setOwnerName(ownerName);
-                api.health().then(setHealth).catch(() => undefined);
+            <SettingsHub
+              initialAnchor={settingsAnchor}
+              render={(item) => {
+                if (item.what.kind === "settings-pages")
+                  return (
+                    <SettingsPane
+                      theme={theme}
+                      onToggleTheme={() =>
+                        setTheme((t) => (t === "dark" ? "light" : "dark"))
+                      }
+                      health={health}
+                      onOpenSection={handleSelect}
+                      onProfileSaved={(ownerName) => {
+                        setOwnerName(ownerName);
+                        api.health().then(setHealth).catch(() => undefined);
+                      }}
+                    />
+                  );
+                if (item.what.kind === "goals") return <GoalsPane />;
+                if (item.what.kind === "bots")
+                  return (
+                    <BotRoster
+                      bots={bots}
+                      activeBotId={activeBotId}
+                      collapsed={false}
+                      models={installedModels}
+                      defaultModel={health?.model ?? "qwen3:8b"}
+                      skills={skills}
+                      onSelect={(id) => switchBot(id)}
+                      onCreate={createBot}
+                      onUpdate={updateBot}
+                      onRemove={removeBot}
+                      voices={piperVoices}
+                      onPlaybookExport={exportPlaybook}
+                      onPlaybookPreview={previewPlaybook}
+                      onPlaybookApply={applyPlaybook}
+                    />
+                  );
+                return paneFor(item.what.section);
               }}
             />
           </div>
-        ) : section === "studio" ? (
-          <div className="section">
-            <StudioPane />
-          </div>
-        ) : section === "skills" ? (
-          <div className="section">
-            <SkillsPane />
-          </div>
-        ) : section === "inbox" ? (
-          <div className="section">
-            <DropInboxPane />
-          </div>
-        ) : section === "vault" ? (
-          <div className="section">
-            <VaultPane />
-          </div>
-        ) : section === "voice" ? (
-          <div className="section">
-            <VoicePane
-              autoListen={autoListen}
-              onAutoListenDone={() => setAutoListen(false)}
-            />
-          </div>
-        ) : section === "sources" ? (
-          <div className="section">
-            <CitedSourcesPane />
-          </div>
-        ) : section === "connectors" ? (
-          <div className="section">
-            <ConnectorsPane />
-          </div>
-        ) : section === "profile" ? (
-          <div className="section">
-            <ProfilePane
-              onSaved={(ownerName) => {
-                setOwnerName(ownerName);
-                api.health().then(setHealth).catch(() => undefined);
-              }}
-            />
-          </div>
-        ) : section === "permissions" ? (
-          <div className="section">
-            <PermissionsPane />
-          </div>
-        ) : null}
+        ) : (
+          paneFor(section)
+        )}
 
         {firstWaiting && section === "chat" && (
           <div className="approval-dock">
