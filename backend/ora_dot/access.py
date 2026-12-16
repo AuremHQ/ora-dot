@@ -45,22 +45,42 @@ What a caller without a token gets: 401 ``{"error": "authentication
 required"}`` on any ``/api/`` or docs path, and the pairing page on
 any other path — the app itself never loads for it.
 
-``testserver`` counts as the desktop: it is the Host header the
-FastAPI TestClient sends, so the existing tests keep working
-unchanged. It only ever appears in tests, and a real attacker
-cannot make a victim's browser send ``Host: testserver`` — the
-browser sets Host from the URL, and ``testserver`` is not a name
-an attacker can point at a victim. State-changing requests from
-``testserver`` skip the Origin check for the same reason; the
-token and Origin rules are proven by tests that use a real
-loopback Host instead.
+Phase 0 (multi-user v2, 2026-12-16) — Host is never proof of who
+the caller is. Before this, ``Host: localhost`` alone made a caller
+"the desktop" and handed it the desktop-token cookie, and
+``Host: testserver`` was full desktop auth on every route: any
+client that can reach the port (LAN, a mis-bound interface, a
+tunnel that forwards a chosen Host) could forge either. Now:
+
+- Desktop bootstrap (the app shell + desktop cookie without a
+  token) needs ALL of: a loopback Host, a loopback TCP peer, and
+  no proxy/tunnel forwarded headers. Behind the tunnel the peer
+  is loopback too, so the forwarded headers are what prove the
+  caller is remote. A forged Host from anywhere else gets the
+  pairing page and 401s, exactly like any stranger.
+- ``testserver`` counts as the desktop only when the peer is the
+  TestClient itself (``testclient``) — a remote caller forging
+  that Host gets nothing.
+- Every state-changing request that relies on a cookie (desktop,
+  session or device) needs an allowed Origin AND the CSRF
+  double-submit token (``od_csrf`` cookie echoed in the
+  ``x-csrf-token`` header). Header-token clients are exempt: a
+  cross-origin page cannot set that header without a CORS
+  preflight this app never grants. The public pairing claim keeps
+  its Origin check + rate limit (it is the login door; there is
+  no session yet to bind a CSRF token to).
+- No session, no data: without a valid desktop token, device
+  token or server-side session, the API answers 401 and every
+  other path answers the pairing page (public static PWA assets
+  and the pairing bootstrap excepted — they carry no user data).
 
 Honest limit, stated plainly: the Host header is not a secret, and
-this module does not try to make it one — the token and the Origin
-check do the real work. A caller that already has the desktop
-token (any local process, or anyone who can read the token file)
-is the desktop. That is the design: the token file lives next to
-the database, readable only by this computer's user.
+this module does not try to make it one — the session/token, the
+Origin check and the CSRF token do the real work. A caller that
+already has the desktop token (any local process, or anyone who
+can read the token file) is the desktop. That is the design: the
+token file lives next to the database, readable only by this
+computer's user.
 """
 
 import contextlib
@@ -85,6 +105,14 @@ TEST_HOST = "testserver"
 
 DEVICE_COOKIE = "od_device"
 DEVICE_HEADER = "x-ora-dot-token"
+
+# CSRF double-submit cookie: set by the server on authenticated
+# responses, readable by the app's own JS (not HttpOnly — that is
+# the point of double-submit), echoed back in CSRF_HEADER on every
+# cookie-authenticated state-changing request. SameSite=Lax to
+# match the session cookie; Secure whenever the request is HTTPS.
+CSRF_COOKIE = "od_csrf"
+CSRF_HEADER = "x-csrf-token"
 
 DESKTOP_COOKIE = "od_desktop"
 DESKTOP_PREFIX = "odd_"
@@ -140,10 +168,45 @@ def _public_hostname(settings: Settings) -> str | None:
     return (parsed.hostname or "").lower() or None
 
 
+def peer_host(request) -> str | None:
+    """The TCP peer address, as the server saw it (never a header)."""
+    client = getattr(request, "client", None)
+    return client.host if client else None
+
+
+# Headers a proxy/tunnel adds. Their presence proves the TCP peer
+# is the tunnel, not the caller — so a loopback peer carrying any
+# of these is a REMOTE caller and never bootstraps the desktop.
+_FORWARDED_HEADERS = ("cf-connecting-ip", "x-forwarded-for",
+                      "x-forwarded-host", "x-forwarded-proto",
+                      "forwarded")
+
+
+def via_proxy(request) -> bool:
+    return any(request.headers.get(h) for h in _FORWARDED_HEADERS)
+
+
+def is_test_client(request) -> bool:
+    """The FastAPI TestClient, and only it: testserver Host + the
+    testclient peer together. Either one alone proves nothing."""
+    host, _ = _split_host(request.headers.get("host", ""))
+    return host == TEST_HOST and peer_host(request) == "testclient"
+
+
+def is_local_desktop_request(request) -> bool:
+    """A caller that is really on this computer: loopback Host,
+    loopback peer, no proxy headers. This — never the Host header
+    alone — is what may bootstrap the desktop cookie."""
+    host, _ = _split_host(request.headers.get("host", ""))
+    return (host in LOOPBACK_HOSTS
+            and peer_host(request) in LOOPBACK_HOSTS
+            and not via_proxy(request))
+
+
 def _host_allowed(request: Request, settings: Settings) -> bool:
     host, port = _split_host(request.headers.get("host", ""))
     if host == TEST_HOST:
-        return True  # tests only
+        return is_test_client(request)  # tests only, peer-checked
     if host in LOOPBACK_HOSTS:
         if port is None:
             return True
@@ -352,33 +415,55 @@ def is_https_request(request: Request, settings: Settings) -> bool:
                 and (settings.public_url or "").startswith("https://"))
 
 
+def _csrf_ok(request: Request) -> bool:
+    """Double-submit check: cookie and header must both be present
+    and equal. A cross-origin page can make the browser SEND the
+    cookie (same-site) but cannot READ it, so it cannot echo it."""
+    cookie = request.cookies.get(CSRF_COOKIE) or ""
+    header = request.headers.get(CSRF_HEADER) or ""
+    return bool(cookie and header
+                and hmac.compare_digest(cookie, header))
+
+
 class DeviceAuthMiddleware(BaseHTTPMiddleware):
     """Host check, Origin check, per-install token on every route."""
 
     async def dispatch(self, request, call_next):
         settings = getattr(request.app.state, "settings", None) or Settings()
 
-        # 1. Host validation — before anything else.
+        # 1. Host validation — a routing allowlist, before anything
+        # else. It proves nothing about the caller (Phase 0).
         if not _host_allowed(request, settings):
             _log_denied(request, "host not allowed")
             return JSONResponse({"error": "host not allowed"}, status_code=403)
 
-        host, _ = _split_host(request.headers.get("host", ""))
-        is_test = host == TEST_HOST
-        if is_test:
-            # Tests only: the test client is the desktop.
+        if is_test_client(request):
+            # Tests only, peer-checked: the TestClient is the desktop.
             request.state.auth_kind = "desktop"
             return await call_next(request)
 
         # 2. Work out who the caller is, once, before any other check.
+        # A header/Bearer token and a cookie are tracked separately:
+        # only cookie-reliant requests can be CSRF'd, so only they
+        # owe an Origin + CSRF token on state-changing calls.
         data_dir = _data_dir(request)
         desktop_token = (get_or_create_desktop_token(data_dir)
                          if data_dir is not None else "")
         cookie_token = request.cookies.get(DESKTOP_COOKIE)
-        desktop_ok = verify_desktop_token(
-            desktop_token_of(request), desktop_token)
+        header_token = request.headers.get(DEVICE_HEADER)
+        auth_header = request.headers.get("authorization") or ""
+        bearer_token = (auth_header[7:].strip()
+                        if auth_header.lower().startswith("bearer ")
+                        else None)
+        presented_header = header_token or bearer_token
+        desktop_header_ok = verify_desktop_token(presented_header,
+                                                 desktop_token)
+        desktop_cookie_ok = verify_desktop_token(cookie_token,
+                                                 desktop_token)
+        desktop_ok = desktop_header_ok or desktop_cookie_ok
         db = getattr(request.app.state, "db", None)
         device = None
+        device_header_ok = False
         session = None
         legacy_cookie_device = None
         if not desktop_ok and db is not None:
@@ -395,50 +480,80 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
                 token = device_token_of(request)
                 if token:
                     device = pairing.verify_device_token(db, token)
+                device_header_ok = bool(
+                    device is not None and presented_header
+                    and pairing.verify_device_token(db, presented_header))
                 # A phone paired before Chunk 2 holds only the legacy
                 # od_device cookie. Remember it so the response can
                 # migrate it to a session instead of logging it out.
-                if (device is not None
-                        and not request.headers.get(DEVICE_HEADER)
-                        and not (request.headers.get("authorization") or "")
-                        .lower().startswith("bearer ")
+                if (device is not None and not presented_header
                         and request.cookies.get(DEVICE_COOKIE)):
                     legacy_cookie_device = device
 
         path = request.url.path
         is_hook = path.startswith(_HOOK_PATH_PREFIX)
-
-        # 3. Origin allowlist on state-changing requests from callers
-        # WITHOUT a valid token (see the module docstring: a valid
-        # token already proves the caller, so the check does not
-        # apply to it). Hook calls are exempt: they carry their own
-        # per-trigger secret, verified by the route, and the route
-        # enforces loopback — a browser page cannot present the
-        # secret, and a loopback program needs no Origin.
-        if (request.method in _STATE_CHANGING and not desktop_ok
-                and device is None and not is_hook
-                and not _origin_allowed(request, settings)):
-            _log_denied(request, "origin not allowed")
-            return JSONResponse({"error": "origin not allowed"}, status_code=403)
-
         is_public = (path in _PUBLIC_PATHS or is_hook)
+        header_authed = desktop_header_ok or device_header_ok
+        cookie_authed = (desktop_cookie_ok or session is not None
+                         or legacy_cookie_device is not None)
+        # The real desktop browser, before it holds any cookie: a
+        # loopback peer on a loopback Host with no proxy headers.
+        local_desktop = is_local_desktop_request(request)
+
+        # 3. Origin + CSRF on state-changing requests. Hook calls are
+        # exempt: they carry their own per-trigger secret, verified
+        # by the route, and the route enforces a loopback peer.
+        # Header-token clients are exempt (see module docstring).
+        # Everyone else — cookie-authenticated, the local desktop
+        # bootstrap, and unauthenticated callers at the public
+        # pairing door — must present an allowed Origin, and a
+        # cookie-authenticated caller must also echo the CSRF token.
+        # The demo portal's own forms carry no CSRF token; it is
+        # loopback-only demo data, so Origin alone guards it.
+        if (request.method in _STATE_CHANGING and not is_hook
+                and not header_authed):
+            if not _origin_allowed(request, settings):
+                _log_denied(request, "origin not allowed")
+                return JSONResponse({"error": "origin not allowed"},
+                                    status_code=403)
+            if (cookie_authed and not is_public
+                    and not path.startswith("/demo/")
+                    and not _csrf_ok(request)):
+                _log_denied(request, "csrf token missing or wrong")
+                return JSONResponse(
+                    {"error": "csrf token missing or wrong — reload "
+                              "the app and try again"},
+                    status_code=403)
 
         if is_public:
+            # Public bootstrap paths still learn who is calling, so
+            # a route can answer an authenticated caller with more
+            # than it tells a stranger (setup/status owner name).
+            if desktop_ok or local_desktop:
+                request.state.auth_kind = "desktop"
+            elif device is not None:
+                request.state.device = device
+                request.state.auth_kind = "device"
             response = await call_next(request)
             self._set_desktop_cookie(request, response, desktop_token,
                                      had_cookie=bool(cookie_token)
                                      and desktop_ok)
+            if desktop_ok or device is not None or local_desktop:
+                self._apply_csrf_cookie(request, response, settings)
             return response
 
         if not (path.startswith("/api/") or path in _DOC_PATHS):
-            # The app itself (or a static asset): the desktop gets it,
-            # a paired phone gets it, anyone else gets the pairing page.
-            if host in LOOPBACK_HOSTS:
+            # The app itself (or a static asset): the real desktop
+            # gets it, a paired phone gets it, anyone else gets the
+            # pairing page. A forged loopback/testserver Host from a
+            # remote or proxied caller is anyone else.
+            if desktop_ok or local_desktop:
                 request.state.auth_kind = "desktop"
                 response = await call_next(request)
                 self._set_desktop_cookie(request, response, desktop_token,
                                          had_cookie=bool(cookie_token)
                                          and desktop_ok)
+                self._apply_csrf_cookie(request, response, settings)
                 return response
             if device is None:
                 return _pairing_page_response()
@@ -448,15 +563,18 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             self._apply_session_cookie(request, response, settings, db,
                                        session, legacy_cookie_device)
+            self._apply_csrf_cookie(request, response, settings)
             return response
 
-        # 4. Token auth on every /api/ and docs route.
+        # 4. Session/token auth on every /api/ and docs route. No
+        # session, no data — the Host header never substitutes.
         if desktop_ok:
             request.state.auth_kind = "desktop"
             response = await call_next(request)
             self._set_desktop_cookie(request, response, desktop_token,
                                      had_cookie=bool(cookie_token)
                                      and desktop_ok)
+            self._apply_csrf_cookie(request, response, settings)
             return response
 
         if device is not None:
@@ -466,6 +584,7 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             self._apply_session_cookie(request, response, settings, db,
                                        session, legacy_cookie_device)
+            self._apply_csrf_cookie(request, response, settings)
             return response
 
         _log_denied(request, "authentication required")
@@ -474,6 +593,25 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
                       "or send the desktop token"},
             status_code=401,
         )
+
+    @staticmethod
+    def _apply_csrf_cookie(request, response, settings):
+        """Set the CSRF double-submit cookie if the browser has none.
+
+        Not HttpOnly (the app's JS reads it to echo the header),
+        SameSite=Lax like the session cookie, Secure on HTTPS.
+        An existing cookie is left alone so in-flight pages keep
+        working; claim/logout rotate it (api/__init__.py).
+        """
+        if response.status_code >= 400:
+            return
+        if request.cookies.get(CSRF_COOKIE):
+            return
+        response.set_cookie(
+            CSRF_COOKIE, secrets.token_urlsafe(32),
+            max_age=sessions.SESSION_TTL_DAYS * 24 * 60 * 60,
+            httponly=False, samesite="lax", path="/",
+            secure=is_https_request(request, settings))
 
     @staticmethod
     def _apply_session_cookie(request, response, settings, db,
@@ -522,15 +660,18 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
         """
         if had_cookie or not desktop_token:
             return
-        host, _ = _split_host(request.headers.get("host", ""))
-        if host not in LOOPBACK_HOSTS:
+        if not is_local_desktop_request(request):
+            # A forged loopback Host from a remote/proxied caller
+            # must never be handed the desktop token (Phase 0).
             return
         if getattr(request.state, "auth_kind", None) == "device":
             return
         if response.status_code >= 400:
             return
+        settings = getattr(request.app.state, "settings", None) or Settings()
         response.set_cookie(DESKTOP_COOKIE, desktop_token,
-                            httponly=True, samesite="strict", path="/")
+                            httponly=True, samesite="strict", path="/",
+                            secure=is_https_request(request, settings))
 
 
 def _pairing_page_response():

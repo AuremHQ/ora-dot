@@ -301,9 +301,11 @@ def test_claim_route_sets_90_day_session_cookie_and_logout_revokes(tmp_path):
     # Device list (desktop) shows the session with its expiry.
     devices = client.get("/api/pairing/devices").json()["devices"]
     assert devices[0]["sessions"][0]["expires_at"]
-    # Logout kills the session at once.
+    # Logout kills the session at once. Phase 0: a cookie-authenticated
+    # POST echoes the od_csrf cookie (set by the claim) as a header.
     r = phone.post("/api/session/logout",
-                   headers={**PHONE_HOST, **PHONE_ORIGIN})
+                   headers={**PHONE_HOST, **PHONE_ORIGIN,
+                            "x-csrf-token": phone.cookies.get("od_csrf")})
     assert r.json()["ok"] is True
     fresh = TestClient(app)
     cookie = phone.cookies.get("od_session")

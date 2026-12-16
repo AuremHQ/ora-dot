@@ -1523,10 +1523,24 @@ export function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Phase 0 CSRF: the server sets an od_csrf cookie on authenticated
+// responses; every state-changing request echoes it in the
+// x-csrf-token header (double-submit — a cross-origin page can make
+// the browser send the cookie but cannot read it to echo it).
+function csrfHeaders(): Record<string, string> {
+  const match = document.cookie.match(/(?:^|; )od_csrf=([^;]*)/);
+  return match ? { "x-csrf-token": decodeURIComponent(match[1]) } : {};
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
   const r = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(method !== "GET" && method !== "HEAD" ? csrfHeaders() : {}),
+      ...((init?.headers as Record<string, string>) ?? {}),
+    },
   });
   if (!r.ok) {
     // The server's plain error sentence, when it sent one — a bare
@@ -2528,7 +2542,7 @@ export const api = {
     ): Promise<{ ok: true; url: string } | VoiceSpeakError> => {
       const r = await fetch("/api/voice/speak", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...csrfHeaders() },
         body: JSON.stringify({
           text,
           reply_language: replyLanguage,
@@ -2548,7 +2562,7 @@ export const api = {
     transcribeLocal: (pcm: Blob, language: string) =>
       fetch(`/api/voice/transcribe?language=${encodeURIComponent(language)}`, {
         method: "POST",
-        headers: { "Content-Type": "audio/x-pcm16" },
+        headers: { "Content-Type": "audio/x-pcm16", ...csrfHeaders() },
         body: pcm,
       }).then(async (r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status} on /api/voice/transcribe`);
@@ -3002,7 +3016,7 @@ export const api = {
     createBlob: async (passphrase?: string) => {
       const r = await fetch("/api/backup/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...csrfHeaders() },
         body: JSON.stringify(
           passphrase ? { passphrase } : {},
         ),
@@ -3031,6 +3045,7 @@ export const api = {
       form.append("confirm_again", String(confirm_again));
       const r = await fetch("/api/backup/restore", {
         method: "POST",
+        headers: { ...csrfHeaders() },
         body: form,
       });
       return r.json() as Promise<{ ok: boolean; restored?: string[]; error?: string }>;

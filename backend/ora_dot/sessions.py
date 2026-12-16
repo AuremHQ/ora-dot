@@ -19,6 +19,13 @@ to that link painless and bounded:
   in an hour from anywhere pauses claiming (backstop against IP
   rotation). Attempts store a hash of the IP, never the address, and
   never the code that was tried.
+- Phase 0 (multi-user v2): that limiter is now the generic
+  login/invite foundation — ``record_auth_attempt`` /
+  ``auth_rate_status`` with separate buckets ("login", "invite",
+  "pairing_claim"), so the coming password-login and invite-accept
+  doors get the same per-IP lockout + global backstop without a
+  second system. Keys are hashed with the bucket name; no raw IP,
+  account name, invite token or code is ever stored.
 
 The long-lived device token (``odt_``, header/Bearer) stays for
 non-browser clients and is unchanged: revocable, listed, audited.
@@ -77,6 +84,18 @@ CREATE INDEX IF NOT EXISTS idx_claim_attempts_ip
     ON claim_attempts(ip_hash, ts);
 CREATE INDEX IF NOT EXISTS idx_claim_attempts_ts
     ON claim_attempts(ts);
+
+CREATE TABLE IF NOT EXISTS auth_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bucket TEXT NOT NULL,
+    key_hash TEXT NOT NULL,
+    success INTEGER NOT NULL DEFAULT 0,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_attempts_bucket_key
+    ON auth_attempts(bucket, key_hash, ts);
+CREATE INDEX IF NOT EXISTS idx_auth_attempts_bucket_ts
+    ON auth_attempts(bucket, ts);
 """
 
 
@@ -255,79 +274,116 @@ def list_device_sessions(db: Database) -> list[dict]:
     return out
 
 
-# --- brute-force limits on the claim endpoint -------------------------------
+# --- brute-force limits: login / invite / pairing claim -------------------
+#
+# One limiter, separate buckets. The pairing claim was first; Phase 0
+# generalises it so password login and invite acceptance (multi-user
+# v2) inherit the same shape: per-key lockout after a few failures,
+# a global backstop against key rotation, success clears the key's
+# failures, and only a salted hash of the key is stored.
 
-def _ip_hash(ip: str) -> str:
-    return _hash("claim-ip:" + (ip or "unknown"))
+AUTH_FAIL_LIMIT_PER_KEY = CLAIM_FAIL_LIMIT_PER_IP
+AUTH_LOCKOUT_SECONDS = CLAIM_LOCKOUT_SECONDS
+AUTH_FAIL_LIMIT_GLOBAL = CLAIM_FAIL_LIMIT_GLOBAL
+AUTH_GLOBAL_WINDOW_SECONDS = CLAIM_GLOBAL_WINDOW_SECONDS
+
+# Buckets the app uses. A new auth door adds its bucket here and
+# calls record_auth_attempt/auth_rate_status around the check —
+# it does not invent its own limiter.
+AUTH_BUCKETS = ("login", "invite", "pairing_claim")
 
 
-def record_claim_attempt(db: Database, ip: str, success: bool,
-                         now: datetime | None = None) -> None:
-    """Record one claim attempt. Success clears the IP's failures, so a
-    fat-fingered code followed by the right one never locks the owner
-    out. The code tried is never recorded."""
+def _auth_key_hash(bucket: str, key: str) -> str:
+    return _hash(f"auth-attempt:{bucket}:" + (key or "unknown"))
+
+
+def record_auth_attempt(db: Database, bucket: str, key: str,
+                        success: bool,
+                        now: datetime | None = None) -> None:
+    """Record one auth attempt in ``bucket`` for ``key`` (usually the
+    caller IP; an account identifier may be appended by the caller —
+    either way only its hash is stored). Success clears the key's
+    failures in that bucket, so a fat-fingered try followed by the
+    right one never locks the owner out. The secret tried is never
+    recorded."""
     ensure_schema(db)
     now = _now(now)
+    key_hash = _auth_key_hash(bucket, key)
     if success:
         db.execute(
-            "DELETE FROM claim_attempts WHERE ip_hash = ? AND success = 0",
-            (_ip_hash(ip),))
+            "DELETE FROM auth_attempts WHERE bucket = ? AND key_hash = ?"
+            " AND success = 0", (bucket, key_hash))
     db.execute(
-        "INSERT INTO claim_attempts (ip_hash, success, ts) VALUES (?, ?, ?)",
-        (_ip_hash(ip), 1 if success else 0, now.isoformat()))
+        "INSERT INTO auth_attempts (bucket, key_hash, success, ts)"
+        " VALUES (?, ?, ?, ?)",
+        (bucket, key_hash, 1 if success else 0, now.isoformat()))
     # Keep the table small: attempts older than the global window are
     # never consulted again.
-    cutoff = (now - timedelta(seconds=CLAIM_GLOBAL_WINDOW_SECONDS)).isoformat()
-    db.execute("DELETE FROM claim_attempts WHERE ts < ?", (cutoff,))
+    cutoff = (now - timedelta(
+        seconds=AUTH_GLOBAL_WINDOW_SECONDS)).isoformat()
+    db.execute("DELETE FROM auth_attempts WHERE ts < ?", (cutoff,))
 
 
 def _retry_after(fail_times: list[datetime], limit: int,
                  lockout_seconds: int, now: datetime) -> int:
-    """Seconds until claiming is allowed again, given sorted failures."""
+    """Seconds until trying is allowed again, given sorted failures."""
     # The failure that tripped the limit is the limit-th newest.
     trip = fail_times[-limit]
     return max(1, int((trip + timedelta(seconds=lockout_seconds)
                        - now).total_seconds()))
 
 
-def claim_rate_status(db: Database, ip: str,
-                      now: datetime | None = None) -> dict:
-    """May this IP try a pairing code right now?
+def auth_rate_status(db: Database, bucket: str, key: str,
+                     now: datetime | None = None) -> dict:
+    """May this key try ``bucket`` right now?
 
-    Per-IP: 5 failures → locked out 15 minutes from the
-    5th failure. Global backstop: 30 failures in an hour from anywhere
-    → claiming pauses until the oldest of them ages out. The global
-    pause can delay the owner too — that is the honest trade for
-    stopping IP-rotating guessing; the desktop can still see it in the
-    audit log and the window is one hour at most.
+    Per key: 5 failures lock it out for 15 minutes from the 5th
+    failure. Global backstop: 30 failures in an hour in the bucket,
+    from anywhere, pause the bucket until the oldest ages out —
+    that can delay the owner too, the honest trade for stopping
+    key-rotating guessing; the window is one hour at most.
     """
     ensure_schema(db)
     now = _now(now)
 
-    # Look back one lockout: 5 failures inside it means the lockout
-    # from the 5th failure is still running.
     window_start = (now - timedelta(
-        seconds=CLAIM_LOCKOUT_SECONDS)).isoformat()
+        seconds=AUTH_LOCKOUT_SECONDS)).isoformat()
     rows = db.query(
-        "SELECT ts FROM claim_attempts WHERE ip_hash = ? AND success = 0"
-        " AND ts >= ? ORDER BY ts", (_ip_hash(ip), window_start))
+        "SELECT ts FROM auth_attempts WHERE bucket = ? AND key_hash = ?"
+        " AND success = 0 AND ts >= ? ORDER BY ts",
+        (bucket, _auth_key_hash(bucket, key), window_start))
     fails = [datetime.fromisoformat(r["ts"]) for r in rows]
-    if len(fails) >= CLAIM_FAIL_LIMIT_PER_IP:
+    if len(fails) >= AUTH_FAIL_LIMIT_PER_KEY:
         return {"allowed": False, "reason": "too many failed attempts",
                 "retry_after_seconds": _retry_after(
-                    fails, CLAIM_FAIL_LIMIT_PER_IP,
-                    CLAIM_LOCKOUT_SECONDS, now)}
+                    fails, AUTH_FAIL_LIMIT_PER_KEY,
+                    AUTH_LOCKOUT_SECONDS, now)}
 
     global_start = (now - timedelta(
-        seconds=CLAIM_GLOBAL_WINDOW_SECONDS)).isoformat()
+        seconds=AUTH_GLOBAL_WINDOW_SECONDS)).isoformat()
     rows = db.query(
-        "SELECT ts FROM claim_attempts WHERE success = 0 AND ts >= ?"
-        " ORDER BY ts", (global_start,))
+        "SELECT ts FROM auth_attempts WHERE bucket = ? AND success = 0"
+        " AND ts >= ? ORDER BY ts", (bucket, global_start))
     fails = [datetime.fromisoformat(r["ts"]) for r in rows]
-    if len(fails) >= CLAIM_FAIL_LIMIT_GLOBAL:
+    if len(fails) >= AUTH_FAIL_LIMIT_GLOBAL:
         return {"allowed": False, "reason": "too many failed attempts",
                 "retry_after_seconds": _retry_after(
-                    fails, CLAIM_FAIL_LIMIT_GLOBAL,
-                    CLAIM_GLOBAL_WINDOW_SECONDS, now)}
+                    fails, AUTH_FAIL_LIMIT_GLOBAL,
+                    AUTH_GLOBAL_WINDOW_SECONDS, now)}
 
     return {"allowed": True, "retry_after_seconds": 0}
+
+
+# The pairing claim keeps its original names (routes/tests use them);
+# it is the "pairing_claim" bucket of the generic limiter. Rows in
+# the old claim_attempts table are not migrated — they only ever
+# described the last hour, so the switch costs at most that window
+# of claim history, once.
+def record_claim_attempt(db: Database, ip: str, success: bool,
+                         now: datetime | None = None) -> None:
+    record_auth_attempt(db, "pairing_claim", ip, success, now=now)
+
+
+def claim_rate_status(db: Database, ip: str,
+                      now: datetime | None = None) -> dict:
+    return auth_rate_status(db, "pairing_claim", ip, now=now)
