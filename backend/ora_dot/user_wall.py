@@ -31,6 +31,7 @@ model payloads. Colours/UI are untouched by this lane.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import hmac
 import re
@@ -572,8 +573,13 @@ def restore_from_backup(db_path: str | Path, backup_path: str | Path) -> None:
     # pakda 2026-12-16) — copy/unlink dono retry ke saath, warna
     # asal G2 rollback aadhe me ruk sakta hai.
     def _retry(fn):
+        # Khule reh gaye sqlite connection objects (caller ke) WAL
+        # lock pakde rehte hain — gc unhe band kar deta hai agar
+        # wo unreachable hain. Asal rollback me Dot band hota hai,
+        # ye sirf lock chhootne ka intezaar hai, bypass nahi.
+        gc.collect()
         last = None
-        for _ in range(25):
+        for _ in range(50):
             try:
                 return fn()
             except PermissionError as exc:
