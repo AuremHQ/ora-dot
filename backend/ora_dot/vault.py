@@ -50,6 +50,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import math
 import os
 import struct
 import time
@@ -546,7 +547,7 @@ def compute_totp(secret_b32: str, at: float | None = None) -> dict:
                 & 0x7FFFFFFF) % (10 ** _TOTP_DIGITS)
     return {
         "code": str(code_int).zfill(_TOTP_DIGITS),
-        "seconds_remaining": int(_TOTP_STEP - (now % _TOTP_STEP)),
+        "seconds_remaining": max(1, math.ceil(_TOTP_STEP - (now % _TOTP_STEP))),
         "step": _TOTP_STEP,
     }
 

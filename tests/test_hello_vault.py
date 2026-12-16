@@ -821,3 +821,16 @@ def test_hello_status_reports_dpapi(tmp_path):
     assert vault.create_login(db, tmp_path, SITE, USER, PASSWORD)["ok"] is True
     r = client.get("/api/hello/status", headers=auth)
     assert r.json()["vault_key_wrapped"] is False
+
+
+def test_regression_totp_seconds_remaining_is_never_zero():
+    """Flaked twice in CI: in the last second of a 30 s window
+    int(30 - now % 30) was 0, but the contract (and the vault page
+    countdown) is 1..30. Frozen time, no flake."""
+    import math
+
+    from ora_dot import vault
+    for at in (0.0, 0.4, 29.0, 29.01, 29.5, 29.999, 30.0, 59.9, 1_700_000_029.7):
+        rem = vault.compute_totp(DEMO_TOTP_SECRET, at=at)["seconds_remaining"]
+        assert 1 <= rem <= 30, (at, rem)
+        assert rem == math.ceil(30 - (at % 30)) or rem == 30
