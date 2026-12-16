@@ -1139,6 +1139,15 @@ export interface CredentialTest {
   flagged?: boolean;
 }
 
+// CV-5: one entry of the service catalog the credential card reads.
+export interface ServiceInfo {
+  id: string;
+  name: string;
+  hint: string;
+  kind: string;
+  testable: boolean;
+}
+
 export interface ApprovalFile {
   path: string;
   size_bytes: number;
@@ -2542,6 +2551,7 @@ export const api = {
           body: JSON.stringify(patch),
         },
       ),
+    services: () => req<{ services: ServiceInfo[] }>("/api/vault/services"),
     cardCredential: (
       platform: string,
       account_id: string,

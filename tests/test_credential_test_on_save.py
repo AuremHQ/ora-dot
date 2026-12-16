@@ -146,8 +146,10 @@ def test_network_failure_still_saves(tmp_path, fake):
 
 
 def test_other_service_saved_untested(tmp_path, fake):
+    # Spec change (Teji, CV-5): openai now has a catalog ping, so this
+    # test uses a service that is NOT in the catalog. Same intent.
     c, h = _authed_client(tmp_path)
-    r = _save(c, h, platform="openai").json()
+    r = _save(c, h, platform="instagram").json()
     assert r["ok"] is True and r["test"]["status"] == "untested"
     assert fake.calls == []
 

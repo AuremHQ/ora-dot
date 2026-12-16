@@ -58,7 +58,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from . import dpapi
+from . import dpapi, service_catalog
 from .audit import now_iso
 from .database import Database, row_to_dict
 
@@ -353,6 +353,9 @@ def _card_site(platform: str) -> str:
     platform = (platform or "").strip().lower()
     if not platform:
         return ""
+    known = service_catalog.site_for(platform)
+    if known:
+        return known
     if "." in platform:
         return platform
     return f"{platform}.com"
