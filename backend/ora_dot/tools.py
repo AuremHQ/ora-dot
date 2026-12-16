@@ -1653,6 +1653,16 @@ def _mark_untrusted(run_key: str | None, name: str, args: dict,
             result["text"] = untrusted.mark(text, source)
             result["untrusted"] = True
             result["untrusted_source"] = source
+    elif name.startswith("mcp__"):
+        # M0: MCP output is outside content. Registered for the
+        # injection check and flagged; the text keeps its shape.
+        text = result.get("text")
+        if isinstance(text, str) and text:
+            source = "MCP server " + str(result.get("server") or "?")
+            untrusted.register(run_key, source, text)
+            result["untrusted"] = True
+            result["untrusted_source"] = source
+            result["untrusted_note"] = untrusted.note(source)
     elif name in ("search_documents", "search_notes", "search_chats"):
         matches = result.get("matches") or []
         text = "\n".join(
