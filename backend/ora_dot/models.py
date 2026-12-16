@@ -44,8 +44,20 @@ SAMPLING_OPTIONS = {"temperature": 0, "top_p": 1.0}
 # enough for the capped history the agent sends (agent.py caps the
 # injected history, so the prompt stays inside this window).
 KEEP_ALIVE = "30m"
-NUM_CTX = 8192
+NUM_CTX = 16384
 
+
+
+def needs_continuation(msg: dict) -> bool:
+    """True when Ollama cut the reply at the context wall
+    (done_reason="length") and there is prose to continue.
+    Tool calls are never continued — a cut tool call must not be
+    guessed at; the agent loop handles those as before."""
+    return bool(
+        isinstance(msg, dict)
+        and msg.get("done_reason") == "length"
+        and str(msg.get("content") or "").strip()
+        and not msg.get("tool_calls"))
 
 class OllamaError(RuntimeError):
     pass
@@ -212,9 +224,12 @@ class OllamaAdapter:
             raise OllamaError(f"Ollama request failed: {e}") from e
         if r.status_code != 200:
             raise OllamaError(f"Ollama chat failed: HTTP {r.status_code}: {r.text[:300]}")
-        msg = r.json().get("message", {})
+        body = r.json()
+        msg = body.get("message", {})
         if not isinstance(msg, dict):
-            raise OllamaError(f"unexpected Ollama reply: {str(r.json())[:300]}")
+            raise OllamaError(f"unexpected Ollama reply: {str(body)[:300]}")
+        if body.get("done_reason"):
+            msg["done_reason"] = body["done_reason"]
         # Honesty: record how this reply's tool calls were produced.
         # Tool calls come ONLY from Ollama's tool_calls field — never
         # parsed out of prose.
@@ -277,6 +292,7 @@ class OllamaAdapter:
                         self.last_stats = _timing_fields(chunk)
                     yield {"role": "assistant", "content": content,
                            "tool_calls": tool_calls,
+                           "done_reason": chunk.get("done_reason"),
                            "done": bool(chunk.get("done"))}
                     if chunk.get("done"):
                         return
@@ -330,9 +346,12 @@ class OllamaAdapter:
             raise OllamaError(f"Ollama request failed: {e}") from e
         if r.status_code != 200:
             raise OllamaError(f"Ollama chat failed: HTTP {r.status_code}: {r.text[:300]}")
-        msg = r.json().get("message", {})
+        body = r.json()
+        msg = body.get("message", {})
         if not isinstance(msg, dict):
-            raise OllamaError(f"unexpected Ollama reply: {str(r.json())[:300]}")
+            raise OllamaError(f"unexpected Ollama reply: {str(body)[:300]}")
+        if body.get("done_reason"):
+            msg["done_reason"] = body["done_reason"]
         self.last_tool_call_mode = (
             "ollama-tool-calls" if msg.get("tool_calls") else "prose-only")
         return msg
