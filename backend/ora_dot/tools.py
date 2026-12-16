@@ -1864,7 +1864,9 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     # CAPTURE: nothing a tool returns reaches the model, the chat
     # history or the screen with a secret in it (the audit log was the
     # only place masked before).
-    return guard.mask_result(settings, result)
+    # AR-3: the text of a file the user asked to read keeps its name=value
+    # lines (that is the content asked for); cookies still never pass.
+    return guard.mask_result(settings, result, pairs=name != "read_file")
 
 
 def _run_tool_dispatch(db: Database, settings: Settings, name: str,

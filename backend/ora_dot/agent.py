@@ -36,6 +36,7 @@ from . import (
     context,
     documents,
     gates,
+    guard,
     guard_pipeline,
     intent_rules,
     memory,
@@ -2310,6 +2311,9 @@ async def _run_chat_async_core(
     # actions / audit keep the tool details as metadata; the saved
     # and returned reply is clean natural text only.
     reply = sanitize_user_reply(reply, structured)
+    # AR-3: a cookie / key=value secret the model quoted never reaches
+    # the saved chat or the screen.
+    reply = guard.mask_secrets(settings, reply)
     if persist:
         save_message(db, cid, "assistant", reply)
         turn_memory.record(db, settings, cid, actor, actions)
