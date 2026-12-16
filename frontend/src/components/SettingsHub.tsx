@@ -92,7 +92,7 @@ export default function SettingsHub({
         )}
       </div>
 
-      <nav aria-label="Settings groups">
+      <nav aria-label="Settings groups" className="settings-nav">
         {GROUPS.map((g) => (
           <button
             key={g.id}
@@ -107,7 +107,7 @@ export default function SettingsHub({
       </nav>
 
       {items.length > 1 && (
-        <nav aria-label={`${group.label} sections`}>
+        <nav aria-label={`${group.label} sections`} className="settings-nav">
           {items.map((i) => (
             <button
               key={i.anchor}

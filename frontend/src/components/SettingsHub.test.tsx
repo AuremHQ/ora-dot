@@ -46,6 +46,27 @@ describe("SettingsHub", () => {
     fireEvent.keyDown(box, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
   });
+  it("Devices is reachable: Connections group shows a Devices tab", () => {
+    r();
+    fireEvent.click(screen.getByRole("button", { name: "Connections" }));
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
+    expect(screen.getByTestId("body").textContent).toBe(
+      "settings.connections.devices",
+    );
+  });
+  it("group and item tabs use the styled settings-nav pills", () => {
+    r();
+    // Without this class the tabs render as plain unstyled buttons
+    // and the groups (Connections -> Devices) are easy to miss.
+    expect(
+      screen.getByRole("navigation", { name: "Settings groups" }).className,
+    ).toContain("settings-nav");
+    fireEvent.click(screen.getByRole("button", { name: "Connections" }));
+    expect(
+      screen.getByRole("navigation", { name: "Connections sections" })
+        .className,
+    ).toContain("settings-nav");
+  });
   it("no match shows a plain message, no crash", () => {
     r();
     fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "qqqq" } });
