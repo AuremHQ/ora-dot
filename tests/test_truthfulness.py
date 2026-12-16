@@ -368,7 +368,7 @@ def test_temp_lock_is_pinned_in_the_payload(monkeypatch):
     # assertion (top-level 8192) was asserting a dead value. The
     # temp lock itself is unchanged: temperature 0 / top_p 1.0.
     assert seen["payload"]["options"] == {
-        "temperature": 0, "top_p": 1.0, "num_ctx": 8192}
+        "temperature": 0, "top_p": 1.0, "num_ctx": 16384}
     # Spec change ordered by the plan (Phase 3, speed): a cold model
     # load cost 20.4 s on Teji's PC, so keep_alive is 30m (was 10m).
     assert seen["payload"]["keep_alive"] == "30m"
@@ -447,7 +447,7 @@ def test_streaming_yields_first_chunk_promptly(monkeypatch):
     assert chunks[-1]["done"] is True
     # Lane A: num_ctx lives in options (see the temp-lock test above).
     assert seen["payload"]["options"] == {
-        "temperature": 0, "top_p": 1.0, "num_ctx": 8192}
+        "temperature": 0, "top_p": 1.0, "num_ctx": 16384}
 
 
 def test_streamed_turn_updates_partial_reply(tmp_path):
