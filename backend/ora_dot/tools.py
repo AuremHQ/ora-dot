@@ -2155,19 +2155,36 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                             with contextlib.suppress(ImportError):
                                 from . import browser as _browser
                                 dom = _browser.current_page(settings)
-                        what, why, files, kind = gates.describe_tool_call(
-                            name, args or {}, dom=dom)
-                        approval = gates.create_approval(
-                            db, tool=name, args=args or {}, what=what, why=why,
-                            files=files, kind=kind, source=gate.origin,
-                            run_id=gate.run_id,
-                            conversation_id=gate.conversation_id,
+                        # AR-2: the same command fired again while its card
+                        # is still waiting gets that card back — never a
+                        # second card, never a second execution.
+                        waiting = gates.find_pending(
+                            db, name, args or {}, gate.conversation_id,
                             settings=settings)
-                        result = {"ok": False,
-                                  "error": "needs approval — the user must approve "
-                                           "this exact action first",
-                                  "approval_id": approval["id"],
-                                  "approval": approval}
+                        if waiting is not None:
+                            result = {
+                                "ok": False,
+                                "error": "needs approval — already pending "
+                                         f"on card #{waiting['id']}: the "
+                                         "user must approve that card; no "
+                                         "new card was made",
+                                "approval_id": waiting["id"],
+                                "approval": waiting,
+                                "already_pending": True}
+                        else:
+                            what, why, files, kind = gates.describe_tool_call(
+                                name, args or {}, dom=dom)
+                            approval = gates.create_approval(
+                                db, tool=name, args=args or {}, what=what,
+                                why=why, files=files, kind=kind,
+                                source=gate.origin, run_id=gate.run_id,
+                                conversation_id=gate.conversation_id,
+                                settings=settings)
+                            result = {"ok": False,
+                                      "error": "needs approval — the user must "
+                                               "approve this exact action first",
+                                      "approval_id": approval["id"],
+                                      "approval": approval}
         else:
             # Direct execution: a direct API call (no gate), a schedule
             # (standing approval), or a read. Permission and injection

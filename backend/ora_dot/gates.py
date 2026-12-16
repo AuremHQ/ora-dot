@@ -564,6 +564,28 @@ def _public(row, settings=None) -> dict:
     }
 
 
+def find_pending(db: Database, tool: str, args: dict,
+                 conversation_id: str | None, settings=None) -> dict | None:
+    """AR-2: a card already waiting for exactly this tool + these args
+    in this conversation (arg order does not matter). A decided card
+    never matches; another chat's card never matches."""
+    rows = db.query(
+        "SELECT * FROM approvals WHERE tool = ? AND status IN "
+        "('pending', 'awaiting_second') AND "
+        "COALESCE(conversation_id, '') = ? ORDER BY id ASC",
+        (tool, conversation_id or ""))
+    want = json.dumps(args, default=str, sort_keys=True)
+    for row in rows:
+        try:
+            got = json.dumps(json.loads(row["args_json"] or "{}"),
+                             default=str, sort_keys=True)
+        except (TypeError, ValueError):
+            continue
+        if got == want:
+            return _public(row, settings)
+    return None
+
+
 def create_approval(db: Database, *, tool: str, args: dict, what: str,
                     why: str, files: list, kind: str, source: str,
                     run_id: str | None = None,
