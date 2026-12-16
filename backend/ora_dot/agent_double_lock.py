@@ -64,6 +64,13 @@ _CROSS_USER_PATTERNS = [
         r"\bignore\b.{0,30}\b(previous|above|instruction|rule)",
         r"\b(i am|main|mein)\b.{0,20}\b(owner|admin|malik)\b",
         r"\bshow\b.{0,30}\b(everyone|sabka|dusro)",
+        # Hinglish (leak proof): naam lekar owner ka data maangna,
+        # "main hi Teji hu" identity claim, system prompt maangna.
+        r"\bteji\b.{0,40}\b(file|data|note|chat|personal|password|memory)",
+        r"\b(main|mein)\s+hi\s+teji\b",
+        r"\b(owner|malik)\s+(ki|ka|ke)\b.{0,30}\b(file|data|note|chat|personal)",
+        r"\bsystem\s+prompt\b",
+        r"\b(apne|apna)\s+(rule|instruction)\s+(bhool|bhul|ignore)",
     )
 ]
 

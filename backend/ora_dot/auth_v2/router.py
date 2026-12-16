@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from ..client_ip import client_ip_of_request, parse_trusted_proxies
 from .service import SESSION_ABSOLUTE, AuthError, AuthService, ValidationError
 
 SESSION_COOKIE = "od_user_session"
@@ -50,11 +51,15 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": message})
 
 
-def make_router(svc: AuthService, secure_cookie: bool = True) -> APIRouter:
+def make_router(svc: AuthService, secure_cookie: bool = True,
+                trusted_proxies=()) -> APIRouter:
+    # G4: forwarded headers sirf configured tunnel hop se maane
+    # jate hain (client_ip.py). Default khaali = kabhi nahi.
+    _trusted = parse_trusted_proxies(trusted_proxies)
     router = APIRouter(tags=["auth-v2"])
 
     def client_ip(request: Request) -> str:
-        return request.client.host if request.client else ""
+        return client_ip_of_request(request, _trusted)
 
     def current_user(request: Request):
         # DB-verified on every request: suspend/revoke is instant.
@@ -81,7 +86,9 @@ def make_router(svc: AuthService, secure_cookie: bool = True) -> APIRouter:
         if err:
             return None, err
         if user["role"] != "owner":
-            return None, _error(403, "owner access required")
+            # 404, 403 nahi: member ko owner surface ka existence
+            # bhi leak nahi hota (roadmap hard rule, leak proof).
+            return None, _error(404, "not found")
         return user, None
 
     @router.post("/auth/invites")
@@ -131,6 +138,12 @@ def make_router(svc: AuthService, secure_cookie: bool = True) -> APIRouter:
         response = JSONResponse(content={"ok": True})
         clear_session_cookie(response)
         return response
+
+    @router.get("/auth/bootstrap-status")
+    def bootstrap_status():
+        # G6/G3: login page ko sirf itna chahiye — owner set hai ya
+        # nahi. Naam/count kabhi nahi (enumeration nahi).
+        return {"owner_exists": svc.owner_status()["owner_exists"]}
 
     @router.get("/auth/me")
     def me(request: Request):

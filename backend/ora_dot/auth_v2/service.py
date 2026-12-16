@@ -52,6 +52,12 @@ SESSION_ABSOLUTE = timedelta(days=14)
 PASSWORD_MIN_LENGTH = 10
 NAME_MAX_LENGTH = 80
 RATE_LIMIT_FAILURES = 5
+# G4: the IP-only bucket gets a higher threshold. Behind a tunnel /
+# shared NAT many real users share one bucket key; 5 failures from
+# one person must not lock out everyone. The IP+subject bucket stays
+# at 5, so guessing one account's password still locks fast, and a
+# password-spray across many names still trips the IP bucket at 25.
+RATE_LIMIT_IP_FAILURES = 25
 RATE_LIMIT_LOCK = timedelta(minutes=15)
 
 GENERIC_LOGIN_ERROR = "invalid credentials"
@@ -108,6 +114,16 @@ CREATE TABLE IF NOT EXISTS auth_v2_rate_limits (
     failures INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT,
     updated_at TEXT NOT NULL
+);
+-- G6: owner bootstrap / recovery audit. Actor + action + user id
+-- only — never a password, token or code. Append-only from the app.
+CREATE TABLE IF NOT EXISTS auth_v2_audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    user_id INTEGER,
+    detail TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -183,15 +199,21 @@ class AuthService:
     # hashed. A lock is not extended by attempts made during it.
 
     def _rate_keys(self, scope, ip, subject=""):
+        # (key, failure threshold) pairs — see RATE_LIMIT_IP_FAILURES.
         ip_hash = _hash_token(ip or "unknown")
-        keys = [f"{scope}:ip:{ip_hash}"]
+        keys = [(f"{scope}:ip:{ip_hash}", RATE_LIMIT_IP_FAILURES)]
         if subject:
-            keys.append(f"{scope}:ip+subject:{ip_hash}:{_hash_token(subject)}")
+            keys.append((f"{scope}:ip+subject:{ip_hash}:"
+                         f"{_hash_token(subject)}", RATE_LIMIT_FAILURES))
+        else:
+            # Invite/reset guessing has no subject: keep the strict
+            # threshold on the IP bucket itself.
+            keys = [(keys[0][0], RATE_LIMIT_FAILURES)]
         return keys
 
     def _rate_locked(self, conn, keys) -> bool:
         now = self._now()
-        for key in keys:
+        for key, _threshold in keys:
             row = conn.execute(
                 "SELECT locked_until FROM auth_v2_rate_limits WHERE key = ?",
                 (key,)).fetchone()
@@ -202,7 +224,7 @@ class AuthService:
 
     def _rate_fail(self, conn, keys):
         now = self._now()
-        for key in keys:
+        for key, threshold in keys:
             row = conn.execute(
                 "SELECT failures, locked_until FROM auth_v2_rate_limits"
                 " WHERE key = ?", (key,)).fetchone()
@@ -216,7 +238,7 @@ class AuthService:
                 failures = 0 if locked_until else row["failures"]
                 locked_until = None
             failures += 1
-            if failures >= RATE_LIMIT_FAILURES:
+            if failures >= threshold:
                 locked_until = (now + RATE_LIMIT_LOCK).isoformat()
                 failures = 0
             conn.execute(
@@ -231,8 +253,37 @@ class AuthService:
         conn.commit()
 
     def _rate_clear(self, conn, keys):
-        for key in keys:
+        for key, _threshold in keys:
             conn.execute("DELETE FROM auth_v2_rate_limits WHERE key = ?", (key,))
+
+    def _audit(self, conn, actor, action, user_id, detail=""):
+        conn.execute(
+            "INSERT INTO auth_v2_audit_events"
+            " (ts, actor, action, user_id, detail) VALUES (?,?,?,?,?)",
+            (self._now().isoformat(), actor, action, user_id, detail))
+
+    def owner_status(self) -> dict:
+        """G6 status: owner hai ya nahi, kitne user, kitne live
+        session. Koi secret nahi. Public bootstrap-status route sirf
+        owner_exists boolean deta hai; poora status CLI/owner ka hai."""
+        with self._lock, self._conn() as conn:
+            owner = conn.execute(
+                "SELECT id, name, status, created_at FROM auth_v2_users"
+                " WHERE role='owner' ORDER BY id LIMIT 1").fetchone()
+            users = conn.execute(
+                "SELECT COUNT(*) FROM auth_v2_users").fetchone()[0]
+            sessions = conn.execute(
+                "SELECT COUNT(*) FROM auth_v2_sessions WHERE revoked=0"
+                " AND absolute_expires_at > ?",
+                (self._now().isoformat(),)).fetchone()[0]
+            return {
+                "owner_exists": owner is not None,
+                "owner": ({"id": owner["id"], "name": owner["name"],
+                           "status": owner["status"],
+                           "created_at": owner["created_at"]}
+                          if owner else None),
+                "users": users, "active_sessions": sessions,
+            }
 
     # -- owner bootstrap / recovery (local console calls these) ----------
 
@@ -249,6 +300,8 @@ class AuthService:
                 " VALUES (?,?,?,'owner','active',?,?)",
                 (clean, _norm_name(clean), self._hasher.hash(password),
                  now.isoformat(), now.isoformat()))
+            self._audit(conn, "local-console", "owner-bootstrap",
+                        cur.lastrowid)
             row = conn.execute("SELECT * FROM auth_v2_users WHERE id = ?",
                                (cur.lastrowid,)).fetchone()
             return self._public_user(row)
@@ -263,6 +316,14 @@ class AuthService:
             row = conn.execute(
                 "SELECT * FROM auth_v2_users WHERE role='owner'"
                 " ORDER BY id LIMIT 1").fetchone()
+            clash = conn.execute(
+                "SELECT id FROM auth_v2_users WHERE name_norm = ?",
+                (_norm_name(clean),)).fetchone()
+            if clash is not None and (row is None
+                                      or clash["id"] != row["id"]):
+                raise ValidationError(
+                    "ye naam kisi aur user ka hai — owner ka purana "
+                    "naam use karo ya alag naam chuno")
             if row is None:
                 cur = conn.execute(
                     "INSERT INTO auth_v2_users (name, name_norm,"
@@ -286,6 +347,10 @@ class AuthService:
                 conn.execute(
                     "UPDATE auth_v2_reset_tokens SET revoked=1"
                     " WHERE user_id=? AND used_at IS NULL", (user_id,))
+            self._audit(conn, "local-console",
+                        "owner-bootstrap" if row is None
+                        else "owner-recovery", user_id,
+                        "all sessions revoked" if row is not None else "")
             row = conn.execute("SELECT * FROM auth_v2_users WHERE id = ?",
                                (user_id,)).fetchone()
             return self._public_user(row)

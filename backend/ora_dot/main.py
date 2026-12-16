@@ -251,7 +251,10 @@ def create_app() -> FastAPI:
     # hone par hi True (tunnel HTTPS hai).
     multiuser.install(
         app, db_path=settings.db_path, data_dir=settings.data_dir,
-        secure_cookie=bool(getattr(settings, "public_url", "")))
+        secure_cookie=bool(getattr(settings, "public_url", "")),
+        trusted_proxies=getattr(settings, "trusted_proxies", ""),
+        backup_dir=(getattr(settings, "mu_backup_dir", "")
+                    or settings.data_dir / "backups-multiuser"))
 
     if FRONTEND_DIST.is_dir():
         # P0: index.html is served with Cache-Control: no-cache, so a

@@ -568,3 +568,13 @@ def restore_from_backup(db_path: str | Path, backup_path: str | Path) -> None:
     if not backup.exists():
         raise MigrationError(f"backup missing: {backup}")
     shutil.copyfile(backup, db)
+    # WAL sidecars purani (migrated) haalat ke hain — unhe chhod diya
+    # to sqlite restore ki hui file par WAL replay karke migration
+    # wapas le aata hai (leak-proof suite me pakda gaya). Dot band
+    # haalat me hi rollback chalta hai, isliye sidecar hatana safe hai.
+    for suffix in ("-wal", "-shm"):
+        sidecar = db.with_name(db.name + suffix)
+        try:
+            sidecar.unlink()
+        except FileNotFoundError:
+            pass

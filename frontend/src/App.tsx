@@ -90,6 +90,7 @@ import VoicePane from "./components/VoicePane";
 import { SECTIONS, type SectionId } from "./sections";
 import { NeedsSetupButtons } from "./components/NeedsSetupButtons";
 import CredentialCard from "./components/CredentialCard";
+import AuthGate from "./components/AuthGate";
 import { useCompactSidebar } from "./hooks/useCompactSidebar";
 
 /** ORA Dot — chat-first layout.
@@ -133,7 +134,16 @@ function stepIndex(stage: string): number {
   return 1;
 }
 
+// G3: /login, /invite, /reset par sirf AuthGate — baaki app
+// pehle jaisa. Shell bina login ke milta hai (access.py), data nahi.
 export default function App() {
+  if (["/login", "/invite", "/reset"].includes(window.location.pathname)) {
+    return <AuthGate />;
+  }
+  return <AppMain />;
+}
+
+function AppMain() {
   const [health, setHealth] = useState<Health | null>(null);
   // Autonomy mode (spec 24): the pill in the status strip. Fetched
   // with health on mount and whenever the section changes (so a mode
