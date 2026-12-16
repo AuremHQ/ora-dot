@@ -46,6 +46,7 @@ from . import audit, guard
 
 SCHEMA_VERSION = 1
 ASK_TIMEOUT_S = 600            # 10 minutes with no answer = SAFE PAUSE
+HEARTBEAT_S = 60               # a live goal reports in every minute
 LOGIC_RETRIES = 2
 NETWORK_RERUNS = 1
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -312,6 +313,12 @@ def active_goal_id() -> str | None:
     return _ACTIVE
 
 
+def live_scope() -> list[str]:
+    """The scope of the goal running now (empty when none)."""
+    r = _LIVE.get(_ACTIVE) if _ACTIVE else None
+    return list((r._goal or {}).get("scope") or []) if r else []
+
+
 def live_runner(goal_id: str | None = None):
     gid = goal_id or _ACTIVE
     return _LIVE.get(gid) if gid else None
@@ -348,7 +355,8 @@ class GoalRunner:
                  asker: Callable | None = None,
                  ask_timeout_s: float = ASK_TIMEOUT_S,
                  clock: Callable[[], float] = time.monotonic,
-                 http_get: Callable | None = None):
+                 http_get: Callable | None = None,
+                 heartbeat_s: float = HEARTBEAT_S):
         self.settings = settings
         self.db = db
         self.executor = executor
@@ -356,6 +364,8 @@ class GoalRunner:
         self.ask_timeout_s = ask_timeout_s
         self.clock = clock
         self.http_get = http_get
+        self.heartbeat_s = heartbeat_s
+        self.last_heartbeat: str | None = None
         self._stop = threading.Event()
         self._answer: str | None = None
         self._answer_ev = threading.Event()
@@ -436,13 +446,34 @@ class GoalRunner:
                         goal, indent=2, ensure_ascii=False)))
             self._log("start" if fresh else "resume", goal["goal"])
             self._save()
-            self._loop()
+            hb_stop = threading.Event()
+            hb = threading.Thread(target=self._heartbeat, args=(hb_stop,),
+                                  daemon=True, name="goal-heartbeat")
+            hb.start()
+            try:
+                self._loop()
+            finally:
+                hb_stop.set()
+                hb.join(2)
             self._save()
             return self.state
         finally:
             with _LOCK:
                 _ACTIVE = None
                 _LIVE.pop(goal["goal_id"], None)
+
+    def _heartbeat(self, done: threading.Event) -> None:
+        """While the goal lives, report in: which step, what the budget
+        has used, how long since the last progress. A stalled goal is
+        visible in the audit log, not silent."""
+        while not done.wait(self.heartbeat_s):
+            st = self.state
+            self.last_heartbeat = audit.now_iso()
+            self._log("heartbeat", json.dumps({
+                "status": st.get("status"),
+                "step": st.get("current_step"),
+                "budget_used": st.get("budget_used"),
+                "paused_reason": st.get("paused_reason")}))
 
     def _end(self, status: str, **kw) -> None:
         self.state["status"] = status

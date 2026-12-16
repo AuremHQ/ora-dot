@@ -36,6 +36,7 @@ from .. import (
     gmail,
     goal_runner,
     google_calendar,
+    guardrails,
     gui,
     hello,
     live_voice,
@@ -1311,6 +1312,27 @@ def goals_resume(body: GoalIdRequest, request: Request):
             runner.resume(body.goal_id, retry_external=body.retry_external)
     _start_goal_thread(request, go)
     return {"ok": True, "goal_id": body.goal_id}
+
+
+class GuardrailsRequest(BaseModel):
+    changes: dict
+
+
+@tools_router.get("/api/guardrails")
+def guardrails_get(request: Request):
+    """The caps, what is used today, and the approval mode."""
+    return guardrails.get_state(_settings(request))
+
+
+@tools_router.post("/api/guardrails")
+def guardrails_set(body: GuardrailsRequest, request: Request):
+    """The user's own switch for the caps and the mode (audited). No
+    tool can reach this."""
+    res = guardrails.set_limits(_settings(request), _db(request),
+                                body.changes)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=422)
+    return res
 
 
 @tools_router.get("/api/shell/live")
