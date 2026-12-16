@@ -91,7 +91,7 @@ def test_g2_apply_backup_migrate_merge_verify_idempotent(tmp_path):
         db_path, backup_dir, str(owner["id"]))
     assert out["ok"] and out["problems"] == []
     assert Path(out["backup"]).exists()
-    manifest = json.loads(Path(out["manifest"]).read_text())
+    manifest = json.loads(Path(out["manifest"]).read_text(encoding="utf-8"))
     assert manifest["sha256"] and manifest["owner_id"] == str(owner["id"])
     assert out["mu_notes_merge"]["merged"] == 1
     conn = sqlite3.connect(str(db_path))
@@ -203,8 +203,19 @@ def test_g5_passphrase_flow_and_schedule(tmp_path):
     with pytest.raises(multiuser_backup.BackupConfigError):
         multiuser_backup.set_passphrase(data_dir, "short")
     multiuser_backup.set_passphrase(data_dir, "lambi-passphrase-123")
-    mode = oct(os.stat(multiuser_backup.passphrase_path(data_dir)).st_mode)
-    assert mode.endswith("600")
+    if os.name == "nt":
+        # Windows: chmod no-op hai, ACL sirf current user par hona
+        # chahiye (icacls inheritance band karke).
+        import subprocess
+        out = subprocess.run(
+            ["icacls", str(multiuser_backup.passphrase_path(data_dir))],
+            capture_output=True, text=True, timeout=30).stdout
+        assert os.environ["USERNAME"] in out
+        assert "Everyone" not in out and "BUILTIN\\Users" not in out
+    else:
+        mode = oct(os.stat(
+            multiuser_backup.passphrase_path(data_dir)).st_mode)
+        assert mode.endswith("600")
     with pytest.raises(multiuser_backup.BackupConfigError):
         multiuser_backup.set_passphrase(data_dir, "dusri-passphrase-123")
     # member file backup me jati hai, secret file kabhi nahi
@@ -338,9 +349,9 @@ def test_g3_shell_public_data_still_gated(tmp_path):
 
 def test_g3_authgate_source_rules():
     root = Path(__file__).resolve().parents[1] / "frontend" / "src"
-    gate = (root / "components" / "AuthGate.tsx").read_text()
-    auth_ts = (root / "api" / "auth.ts").read_text()
-    app = (root / "App.tsx").read_text()
+    gate = (root / "components" / "AuthGate.tsx").read_text(encoding="utf-8")
+    auth_ts = (root / "api" / "auth.ts").read_text(encoding="utf-8")
+    app = (root / "App.tsx").read_text(encoding="utf-8")
     assert "takeTokenFromUrl" in gate
     assert "replaceState" in auth_ts          # token URL se strip
     assert "localStorage." not in gate and "localStorage." not in auth_ts

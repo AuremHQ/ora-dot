@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import subprocess
 import sys
 import threading
 from datetime import UTC, datetime
@@ -86,11 +87,40 @@ def set_passphrase(data_dir, passphrase: str, rotate: bool = False) -> Path:
     finally:
         os.close(fd)
     os.replace(tmp, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    _restrict_passphrase_file(path)
     return path
+
+
+def _restrict_passphrase_file(path: Path) -> None:
+    """Passphrase file sirf owner padh sake.
+
+    POSIX par chmod 0600. Windows par chmod no-op hai (file 666
+    reh jati thi — deployed build test me pakda, 2026-12-16),
+    isliye icacls se inheritance band + sirf current user ko
+    full control. ACL na lage to passphrase file rakhi nahi
+    jati — insecure file chup-chaap kabhi nahi.
+    """
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return
+    user = os.environ.get("USERNAME", "")
+    if not user:
+        path.unlink(missing_ok=True)
+        raise BackupConfigError(
+            "Windows username nahi mila — passphrase file ACL "
+            "restrict nahi ho sakti, file nahi rakhi")
+    r = subprocess.run(
+        ["icacls", str(path), "/inheritance:r",
+         "/grant:r", f"{user}:F"],
+        capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        path.unlink(missing_ok=True)
+        raise BackupConfigError(
+            "passphrase file ACL restrict fail — file nahi rakhi: "
+            + (r.stderr or r.stdout).strip()[:200])
 
 
 def user_files(data_dir) -> dict[str, Path]:
