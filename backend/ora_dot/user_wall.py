@@ -567,7 +567,21 @@ def restore_from_backup(db_path: str | Path, backup_path: str | Path) -> None:
         raise MigrationError("backup and database are the same file")
     if not backup.exists():
         raise MigrationError(f"backup missing: {backup}")
-    shutil.copyfile(backup, db)
+    # Windows par band hue sqlite connection ka file lock kuch
+    # pal der se chhootta hai (WinError 32, PC suite me baar-baar
+    # pakda 2026-12-16) — copy/unlink dono retry ke saath, warna
+    # asal G2 rollback aadhe me ruk sakta hai.
+    def _retry(fn):
+        last = None
+        for _ in range(25):
+            try:
+                return fn()
+            except PermissionError as exc:
+                last = exc
+                time.sleep(0.2)
+        raise last
+
+    _retry(lambda: shutil.copyfile(backup, db))
     # WAL sidecars purani (migrated) haalat ke hain — unhe chhod diya
     # to sqlite restore ki hui file par WAL replay karke migration
     # wapas le aata hai (leak-proof suite me pakda gaya). Dot band
@@ -575,6 +589,6 @@ def restore_from_backup(db_path: str | Path, backup_path: str | Path) -> None:
     for suffix in ("-wal", "-shm"):
         sidecar = db.with_name(db.name + suffix)
         try:
-            sidecar.unlink()
+            _retry(sidecar.unlink)
         except FileNotFoundError:
             pass
