@@ -41,6 +41,8 @@ import MemoryCard from "./components/MemoryCard";
 import NotesCard from "./components/NotesCard";
 import SecretsCard from "./components/SecretsCard";
 import TriggersCard from "./components/TriggersCard";
+import PluginsCard from "./components/PluginsCard";
+import MediaCard from "./components/MediaCard";
 import DocumentsCard from "./components/DocumentsCard";
 import InboxCard from "./components/InboxCard";
 import { applyCards } from "./cards";
@@ -2065,7 +2067,7 @@ export default function App() {
   // Inbox card in the chat. The server saves it as a message, so a
   // reload shows it again.
   async function openCard(
-    kind: "memory" | "documents" | "inbox" | "credential" | "notes" | "vault" | "triggers",
+    kind: "memory" | "documents" | "inbox" | "credential" | "notes" | "vault" | "triggers" | "plugins" | "media",
   ) {
     setSideOpen(false);
     try {
@@ -2260,6 +2262,19 @@ export default function App() {
       label: "Open Triggers card",
       group: "Cards",
       run: () => void openCard("triggers"),
+    },
+    // Chunk 5: Plugins (SkillSpector-gated) and Media.
+    {
+      id: "open-plugins-card",
+      label: "Open Plugins card",
+      group: "Cards",
+      run: () => void openCard("plugins"),
+    },
+    {
+      id: "open-media-card",
+      label: "Open Media card",
+      group: "Cards",
+      run: () => void openCard("media"),
     },
     ...GO_TO_COMMANDS.map((c) => ({
       id: c.id,
@@ -3159,7 +3174,7 @@ export default function App() {
                           second Start press there. */}
                       {(m.cards ?? [])
                         .filter((c) =>
-                          ["memory", "documents", "inbox", "notes", "vault", "triggers"].includes(
+                          ["memory", "documents", "inbox", "notes", "vault", "triggers", "plugins", "media"].includes(
                             c.kind,
                           ),
                         )
@@ -3196,6 +3211,20 @@ export default function App() {
                             />
                           ) : c.kind === "triggers" ? (
                             <TriggersCard key={c.id} />
+                          ) : c.kind === "plugins" ? (
+                            <PluginsCard key={c.id} />
+                          ) : c.kind === "media" ? (
+                            <MediaCard
+                              key={c.id}
+                              conversationId={conversationId}
+                              initialQuery={
+                                typeof c.state?.q === "string" ? c.state.q : ""
+                              }
+                              onStateChange={save}
+                              onUsed={(content) =>
+                                setChat((prev) => [...prev, { role: "user", content }])
+                              }
+                            />
                           ) : (
                             <InboxCard key={c.id} />
                           );

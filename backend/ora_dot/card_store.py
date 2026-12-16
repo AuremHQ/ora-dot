@@ -18,10 +18,10 @@ from . import audit, guard
 CARD_VERSION = 1
 KINDS = ("browser", "failure", "needs_setup", "vault",
          "memory", "documents", "inbox", "credential",
-         "notes", "triggers")
+         "notes", "triggers", "plugins", "media")
 # Cards a user opens on purpose (Ctrl+K). They hold VIEW state only.
 OPENABLE = ("memory", "documents", "inbox", "credential",
-            "notes", "vault", "triggers")
+            "notes", "vault", "triggers", "plugins", "media")
 STALE_AFTER_S = 600
 MAX_STATE_BYTES = 8000
 _LIVE = {"running", "queued", "pending", "awaiting_approval"}
@@ -127,7 +127,8 @@ _CLEAN = {"browser": _clean_browser, "failure": _clean_failure,
           "needs_setup": _clean_needs, "vault": _clean_vault,
           "memory": _clean_view, "documents": _clean_view,
           "inbox": _clean_view, "credential": _clean_credential,
-          "notes": _clean_view, "triggers": lambda state: {}}
+          "notes": _clean_view, "triggers": lambda state: {},
+          "plugins": lambda state: {}, "media": _clean_view}
 
 
 def _prepare(settings, kind, state) -> dict | None:
