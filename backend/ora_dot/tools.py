@@ -1464,9 +1464,15 @@ def _gmail_draft(db: Database, settings: Settings, args: dict) -> dict:
 
 
 def _gmail_send(db: Database, settings: Settings, args: dict) -> dict:
-    return gmail.get_service(settings, db).send(
+    res = gmail.get_service(settings, db).send(
         str(args.get("to", "")), str(args.get("subject", "")),
         str(args.get("body", "")))
+    if res.get("ok"):                 # Skill D: remember who we wrote to
+        from . import customer_mail
+        customer_mail.remember(
+            settings, db, args.get("to", ""), res.get("message_id", ""),
+            "sent", f"sent: {str(args.get('subject', ''))[:80]}")
+    return res
 
 
 # --- Phase 4: Google Calendar ------------------------------------------------

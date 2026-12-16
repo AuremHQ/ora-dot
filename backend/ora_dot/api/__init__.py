@@ -29,6 +29,8 @@ from .. import (
     citations,
     connectors,
     context,
+    customer_goal,
+    customer_mail,
     diagnostics,
     documents,
     dpapi,
@@ -1265,6 +1267,37 @@ def _launch_goal(request: Request, goal: dict):
 def goals_start(body: GoalStartRequest, request: Request):
     """Start a goal (goal.json). One at a time."""
     return _launch_goal(request, body.goal)
+
+
+class CustomerGoalRequest(BaseModel):
+    goal_id: str
+    max_mails: int = 5
+
+
+@tools_router.post("/api/goals/customers")
+def goals_customers(body: CustomerGoalRequest, request: Request):
+    """Read the unread inbox (read-only), then start a goal that drafts
+    replies and sends each one only on an approval card."""
+    tri = customer_mail.triage(_settings(request), _db(request),
+                               max_n=body.max_mails)
+    if not tri.get("ok"):
+        return JSONResponse({"ok": False, "error": tri.get("error")},
+                            status_code=422)
+    try:
+        goal = customer_goal.make_customer_goal(body.goal_id, tri["items"])
+    except customer_goal.CustomerGoalError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=422)
+    return _launch_goal(request, goal)
+
+
+@tools_router.get("/api/customers/triage")
+def customers_triage(request: Request, max_n: int = 10):
+    return customer_mail.triage(_settings(request), _db(request), max_n=max_n)
+
+
+@tools_router.get("/api/customers/memory")
+def customers_memory(request: Request, email: str = ""):
+    return {"ok": True, "items": customer_mail.recall(_db(request), email)}
 
 
 class WebsiteGoalRequest(BaseModel):
@@ -4198,6 +4231,12 @@ def list_connectors_endpoint(request: Request):
 @connectors_router.get("/api/connectors/gmail/status")
 def gmail_status_endpoint(request: Request):
     return gmail.status(_settings(request), _db(request))
+
+
+@connectors_router.post("/api/connectors/gmail/ping")
+def gmail_ping_endpoint(request: Request):
+    """D0 proof: one read-only call + an audit row."""
+    return gmail.ping(_settings(request), _db(request))
 
 
 @connectors_router.get("/api/connectors/gmail/connect")

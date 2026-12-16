@@ -473,6 +473,25 @@ class GmailService:
                 "to": to, "subject": subject or ""}
 
 
+def ping(settings: Settings, db: Database, transport=None) -> dict:
+    """D0 proof: ONE read-only call (the profile). Leaves an audit row so
+    there is a record that setup worked (or why not). No token is ever
+    returned or logged."""
+    from . import audit
+    res = GmailService(settings, db, transport=transport)._call(
+        "GET", "/users/me/profile")
+    if res.get("ok"):
+        d = res.get("data") or {}
+        audit.log_event(db, actor="user", kind="gmail-setup", action="ping",
+                        target=str(d.get("emailAddress", "")))
+        return {"ok": True, "account": d.get("emailAddress"),
+                "messages_total": d.get("messagesTotal")}
+    err = str(res.get("error") or "ping failed")[:200]
+    audit.log_event(db, actor="user", kind="gmail-setup", action="ping",
+                    detail=err, status="failed")
+    return {"ok": False, "error": err}
+
+
 def get_service(settings: Settings, db: Database,
                 transport=None) -> GmailService:
     return GmailService(settings, db, transport=transport)
