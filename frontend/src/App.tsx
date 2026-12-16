@@ -29,6 +29,7 @@ import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import BrowserChatCard from "./components/BrowserChatCard";
+import { applyCards } from "./cards";
 import ChatExportMenu from "./components/ChatExportMenu";
 import ChatHistoryPanel from "./components/ChatHistoryPanel";
 import CitedSourcesPane from "./components/CitedSourcesPane";
@@ -905,6 +906,10 @@ export default function App() {
                   needs_setup: s.result!.needs_setup ?? [],
                   browser_agent_run_id: s.result!.browser_agent_run_id ?? null,
                   browser_agent_task: s.result!.browser_agent_task ?? null,
+                  browser_card_id:
+                    s.result!.cards?.find(
+                      (c) => c.kind === "browser",
+                    )?.id ?? null,
                   received_at: new Date().toISOString(),
                   run_id: s.run_id,
                   // Lane A (10.1): measured timing, from the run itself.
@@ -1472,11 +1477,14 @@ export default function App() {
     try {
       const d = await api.conversations.get(cid);
       setChat(
-        d.messages.map((m) => ({
-          id: m.id,
-          role: m.role,
-          content: m.content,
-        })),
+        d.messages.map((m) =>
+          applyCards({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            cards: m.cards,
+          }),
+        ),
       );
       setConversationId(d.id);
       // Phase 1: a reopened chat sets its bot — the thread's bot is
@@ -2719,6 +2727,16 @@ export default function App() {
                           helloRequired={helloStatus?.hello_approvals ?? false}
                           onSaveSecret={handleSaveSecret}
                           onRunActiveChange={handleInlineBrowserRun}
+                          initialStale={m.browser_card_stale ?? false}
+                          onStateChange={
+                            conversationId && m.browser_card_id
+                              ? (patch) => {
+                                  void api.conversations
+                                    .cardState(conversationId, m.browser_card_id as number, patch)
+                                    .catch(() => undefined);
+                                }
+                              : undefined
+                          }
                         />
                       )}
                       {/* Plain reply (Dec 15): no ran/timing/steps

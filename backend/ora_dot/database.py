@@ -102,6 +102,22 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 
+-- Sidebar v3 chunk 0: chat cards that survive a reload. Version-
+-- neutral (CREATE IF NOT EXISTS); each row carries its own card
+-- version, so the schema number is not touched.
+CREATE TABLE IF NOT EXISTS message_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    v INTEGER NOT NULL DEFAULT 1,
+    state TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_message_cards_conv
+    ON message_cards(conversation_id, message_id);
+
 CREATE TABLE IF NOT EXISTS audit_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,

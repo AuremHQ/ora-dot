@@ -525,8 +525,14 @@ def get_history_with_ids(db: Database, conversation_id: str) -> list[dict]:
         "SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id",
         (conversation_id,),
     )
-    return [{"id": r["id"], "role": r["role"], "content": r["content"]}
-            for r in rows]
+    out = [{"id": r["id"], "role": r["role"], "content": r["content"]}
+           for r in rows]
+    from . import card_store
+    cards = card_store.list_cards(db, conversation_id)
+    for m in out:
+        if m["id"] in cards:
+            m["cards"] = cards[m["id"]]
+    return out
 
 
 def get_message(db: Database, conversation_id: str, message_id: int) -> dict | None:
@@ -549,6 +555,8 @@ def truncate_from(db: Database, conversation_id: str, message_id: int) -> int:
         "DELETE FROM messages WHERE conversation_id = ? AND id >= ?",
         (conversation_id, message_id),
     )
+    from . import card_store
+    card_store.purge_from(db, conversation_id, message_id)
     return cur.rowcount
 
 
@@ -1114,7 +1122,7 @@ async def _call_adapter_inner(adapter, messages: list[dict],
     return out
 
 
-async def run_chat_async(
+async def _run_chat_async_core(
     db: Database,
     settings: Settings,
     adapter: OllamaAdapter,
@@ -2310,6 +2318,20 @@ async def run_chat_async(
             "model_fallback": model_fallback,
             # Part E spec 8: no failure on a good turn.
             "failure": None}
+
+
+async def run_chat_async(*args, **kwargs) -> dict:
+    """One chat turn. The turn itself is ``_run_chat_async_core``; this
+    wrapper then stores the cards the turn produced (browser card,
+    failure card, setup buttons) so they come back on reload."""
+    result = await _run_chat_async_core(*args, **kwargs)
+    persist = kwargs.get("persist", True)
+    if persist and len(args) >= 2:
+        from . import card_store
+        made = card_store.persist_from_result(args[0], args[1], result)
+        if made and isinstance(result, dict):
+            result["cards"] = made
+    return result
 
 
 def run_chat(

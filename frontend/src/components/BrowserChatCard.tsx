@@ -5,6 +5,7 @@ import {
   type BrowserAgentRun,
   type ScreenshotInfo,
 } from "../api/client";
+import { browserCardPatch } from "../cards";
 import ApprovalCard from "./ApprovalCard";
 import FileCard from "./FileCard";
 
@@ -116,6 +117,8 @@ export default function BrowserChatCard({
   helloRequired = false,
   onSaveSecret,
   onRunActiveChange,
+  onStateChange,
+  initialStale = false,
 }: {
   /** Offer task from the chat reply (no run yet), or the task
    * behind `initialRunId` when the reply carried it. */
@@ -142,6 +145,12 @@ export default function BrowserChatCard({
    * dock does not show the same prompt a second time. Called with
    * active=false on unmount so the dock fallback returns. */
   onRunActiveChange?: (runId: number, active: boolean) => void;
+  /** Sidebar v3 chunk 0: report the card's latest state so a reload
+   * restores it. Called only when the state really changed. */
+  onStateChange?: (patch: Record<string, unknown>) => void;
+  /** The stored card was live but is older than the stale window:
+   * the server marked it "interrupted" until the run is read again. */
+  initialStale?: boolean;
 }) {
   const [run, setRun] = useState<BrowserAgentRun | null>(null);
   const [error, setError] = useState("");
@@ -171,6 +180,32 @@ export default function BrowserChatCard({
     onRunActiveChange(activeRunId, true);
     return () => onRunActiveChange(activeRunId, false);
   }, [activeRunId, onRunActiveChange]);
+
+  // Save the card's state whenever its visible state changes.
+  const lastSig = useRef("");
+  const stateCb = useRef(onStateChange);
+  stateCb.current = onStateChange;
+  useEffect(() => {
+    if (!run || !stateCb.current) return;
+    const step = run.steps?.length ? run.steps[run.steps.length - 1] : null;
+    const patch: Record<string, unknown> = {
+      run_id: run.id,
+      ...browserCardPatch({
+        status: run.status,
+        summary: run.summary,
+        turn: step?.turn,
+        tool: step?.tool,
+        what: step?.what,
+      }),
+    };
+    if (run.pending_approval_id) {
+      patch.approval = { id: run.pending_approval_id, state: "pending" };
+    }
+    const sig = JSON.stringify(patch);
+    if (sig === lastSig.current) return;
+    lastSig.current = sig;
+    stateCb.current(patch);
+  }, [run]);
 
   const load = useCallback(async (id: number, quiet = false) => {
     try {
@@ -463,12 +498,22 @@ export default function BrowserChatCard({
                 credentialAuthorized,
                 dontAskAgain,
               );
-              if (ok) await resume(true);
+              if (ok) {
+                stateCb.current?.({
+                  approval: { id: pending.id, state: "approved" },
+                });
+                await resume(true);
+              }
               return ok;
             }}
             onReject={async (reason) => {
               const ok = await onReject(pending.id, reason);
-              if (ok) await resume(true);
+              if (ok) {
+                stateCb.current?.({
+                  approval: { id: pending.id, state: "rejected" },
+                });
+                await resume(true);
+              }
               return ok;
             }}
             onUndo={async () => {
@@ -543,6 +588,12 @@ export default function BrowserChatCard({
       )}
       {run?.status === "stopped" && (
         <p>{resultText || "Stopped. Nothing was changed after the stop."}</p>
+      )}
+
+      {initialStale && !run && !error && (
+        <p className="note" data-testid="card-interrupted">
+          This run was interrupted. Checking its last state…
+        </p>
       )}
 
       {error && (

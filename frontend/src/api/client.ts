@@ -21,6 +21,18 @@ export interface RanSummary {
   tool_call_mode: string;
 }
 
+// Sidebar v3 chunk 0: a chat card as stored by the server. `state` is
+// the card's last saved state; `stale` is true when it was still
+// running long ago (the app went away) and comes back as "interrupted".
+export interface PersistedCard {
+  id: number;
+  kind: "browser" | "failure" | "needs_setup" | "vault";
+  v: number;
+  state: Record<string, unknown>;
+  stale: boolean;
+  updated_at: string;
+}
+
 export interface ChatMessage {
   // Database id of the message (present when loaded from the
   // server). Edit / regenerate target one exact message by id.
@@ -74,6 +86,11 @@ export interface ChatMessage {
   // counts failures of this prompt in a row; the second failure
   // changes the offer.
   failure?: RunFailure;
+  // Sidebar v3 chunk 0: the cards stored for this message (server),
+  // and the id/stale flag of the browser card restored from them.
+  cards?: PersistedCard[];
+  browser_card_id?: number | null;
+  browser_card_stale?: boolean;
   // Part E spec 18: the tool-call trace for this turn, shown as a
   // collapsed receipt under the reply.
   trace?: TraceEntry[];
@@ -236,6 +253,7 @@ export interface ChatRun {
     browser_agent_offer?: { task: string } | null;
     needs_setup?: NeedsSetup[];
     browser_agent_run_id?: number | null;
+    cards?: { id: number; kind: string }[];
     browser_agent_task?: string | null;
     claims_rewritten?: number;
     claims_reframed?: number;
@@ -1595,6 +1613,12 @@ export const api = {
   // Conversations (Dot v2 chat table-stakes): list, reopen, move to
   // a project, edit one of your messages + re-run, regenerate.
   conversations: {
+    // Sidebar v3 chunk 0: save a card's latest state (merge patch).
+    cardState: (conversationId: string, cardId: number, patch: Record<string, unknown>) =>
+      req<{ ok: boolean }>(
+        `/api/conversations/${encodeURIComponent(conversationId)}/cards/${cardId}/state`,
+        { method: "POST", body: JSON.stringify({ patch }) },
+      ),
     // List: project_id filters to one project (Projects bar);
     // state filters by Lane C history state (active default —
     // not archived, not trashed — pinned, archived, trash, all).
