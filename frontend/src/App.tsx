@@ -21,7 +21,10 @@ import {
   type TriggerEvent,
   type WindowsSchedulerStatus,
 } from "./api/client";
-import ApprovalCard, { displayApprovalWhat } from "./components/ApprovalCard";
+import ApprovalCard, {
+  approveOutcome,
+  displayApprovalWhat,
+} from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BotRoster, { type BotDraft } from "./components/BotRoster";
 import BotSelector, { botInitial } from "./components/BotSelector";
@@ -1177,7 +1180,15 @@ export default function App() {
         helloToken,
       );
       if (!res.ok || !res.approval) {
-        setError(res.error || "Could not approve.");
+        const o = approveOutcome(res);
+        // A second click on a decided card: nothing ran again — say so
+        // and refresh so the card shows its real final state.
+        if (o.kind === "info") {
+          loadApprovals();
+          setError(o.text);
+        } else {
+          setError(res.error || "Could not approve.");
+        }
         return false;
       }
       const next = res.approval;
@@ -1206,9 +1217,15 @@ export default function App() {
       // "Successfully done" — the "confirm once more" note above
       // already says what happens next.
       if (next.status === "executed") {
-        showSuccess(
-          `✓ Successfully done — ${displayApprovalWhat(next)}`,
-        );
+        // AR-5: "Successfully done" only when it really ran ok; a run
+        // that failed is shown as an error with its reason.
+        if (next.result_ok === false) {
+          setError(approveOutcome(res).text);
+        } else {
+          showSuccess(
+            `✓ Successfully done — ${displayApprovalWhat(next)}`,
+          );
+        }
       }
       // House rule 2 (cards in chat): approving a browser-agent step
       // from the chat card must continue the run — the user already
@@ -1225,6 +1242,16 @@ export default function App() {
             // real state; a failed resume here is not an error to show.
           }
         }
+      }
+      // AR-1: the server saved the result in the chat and started the
+      // agent's next turn by itself — show the note and follow that run.
+      // Nothing to type. (If another run is live, it is left alone; the
+      // reply still lands in the saved chat.)
+      if (res.resume_run && res.resume_note && !running) {
+        setChat((c) => [...c, { role: "tool", content: res.resume_note as string }]);
+        setLiveText("");
+        setLiveTrace([]);
+        setRunning(res.resume_run);
       }
       loadAudit();
       return true;
@@ -2407,6 +2434,10 @@ export default function App() {
               onReject={handleReject}
               onUndo={handleUndo}
               helloRequired={helloStatus?.hello_approvals ?? false}
+              onSeeInChat={(cid) => {
+                setSection("chat");
+                void openConversation(cid);
+              }}
             />
           </div>
         );
@@ -2882,6 +2913,16 @@ export default function App() {
                       prevUser = j;
                       break;
                     }
+                  }
+                  if (m.role === "tool") {
+                    // AR-1: an approved card's result, saved in the chat.
+                    // A small note — never the user's words, never a Dot
+                    // reply. The server label is not shown.
+                    return (
+                      <p key={i} className="note" role="status">
+                        {m.content.replace(/^\[Tool result[^\]]*\]\s*/, "")}
+                      </p>
+                    );
                   }
                   return m.role === "user" ? (
                     <div key={i} className="msg-wrap">

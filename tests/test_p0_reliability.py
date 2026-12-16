@@ -115,6 +115,9 @@ def test_general_assistant_tools_include_gated_user_tools():
         # Spec change (Teji, 2026-12-16): Dot may ask for a token / PAT
         # / API key through a chat card. The tool holds no secret.
         "request_credential",
+        # Spec change (Teji, 2026-12-16, AR-4): read tool that tells the
+        # model what happened to an approval card.
+        "approval_status",
         "search_documents", "search_notes",
         # Phase 10 (spec change): cross-chat memory option (b) — the
         # model may SEARCH past chats by calling this tool; nothing

@@ -21,6 +21,7 @@ export default function ApprovalsPane({
   onReject,
   onUndo,
   helloRequired = false,
+  onSeeInChat,
 }: {
   approvals: Approval[];
   loading: boolean;
@@ -41,6 +42,8 @@ export default function ApprovalsPane({
   onUndo: (id: number) => void;
   // Lane F: when Windows Hello is on for approvals, the card says so.
   helloRequired?: boolean;
+  // AR-5: open the chat a decided card came from.
+  onSeeInChat?: (conversationId: string) => void;
 }) {
   const [grants, setGrants] = useState<StandingGrant[]>([]);
   const [grantsError, setGrantsError] = useState("");
@@ -181,6 +184,7 @@ export default function ApprovalsPane({
                 onReject={(reason) => onReject(a.id, reason)}
                 onUndo={() => onUndo(a.id)}
                 helloRequired={helloRequired}
+                onSeeInChat={onSeeInChat}
               />
             ))
           )}

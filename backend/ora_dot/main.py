@@ -20,6 +20,7 @@ from . import (
     browser,
     error_shape,
     google_calendar,
+    guard,
     models,
     pairing,
     scheduler,
@@ -108,6 +109,11 @@ def create_app() -> FastAPI:
         # process guard in scheduler.start_scheduler_loop means a
         # second lifespan entry shares the one running loop instead
         # of starting a duplicate.
+        # AR-3: clean old rows that already hold a session cookie or a
+        # key=value secret. Reported in the audit log (counts only);
+        # never fatal to startup.
+        with contextlib.suppress(sqlite3.Error, OSError):
+            guard.redact_stored(app.state.db, app.state.settings)
         task = None
         poll_task = None
         calendar_task = None
