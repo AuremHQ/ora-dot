@@ -92,8 +92,10 @@ from . import (
     gates,
     github,
     gmail,
+    goal_runner,
     google_calendar,
     guard,
+    guardrails,
     gui,
     mcp_servers,
     media,
@@ -1933,6 +1935,13 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                                      cwd=(args or {}).get("cwd")))
         if scope_refusal is None and name.startswith("browser_"):
             scope_refusal = _browser_wall_refusal(settings, name, args or {})
+        if scope_refusal is None:
+            # Phase B: the money / health wall — spend and contact caps,
+            # allowed domains, payment pages. Every door, replays too.
+            scope_refusal = guardrails.check_tool(
+                settings, name, args or {},
+                goal_id=goal_runner.active_goal_id(),
+                goal_scope=goal_runner.live_scope())
         if scope_refusal is not None:
             result = scope_refusal
         elif (gate is not None
@@ -1996,6 +2005,7 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                             "ok": False, "error": "bad tool result"}
                         result["standing_grant"] = True
                     elif (name in task_grants.GRANTABLE
+                          and guardrails.task_grants_enabled(settings)
                           and task_grants.allows(
                               settings, gate.run_id, name, args or {})):
                         # One approval per task: the user ticked
@@ -2019,7 +2029,10 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                         result = dict(result) if isinstance(result, dict) \
                             else {"ok": False, "error": "bad tool result"}
                         result["free_read"] = True
-                    elif gates.auto_run_allowed(db, name, args or {}):
+                    elif (gates.auto_run_allowed(db, name, args or {})
+                          or guardrails.auto_with_cap_allows(
+                              settings, name, args or {},
+                              goal_id=goal_runner.active_goal_id())):
                         # Autonomy mode (spec 24): the user's standing
                         # approval for this tool — it runs now, and is
                         # recorded as an executed approval for review
