@@ -31,9 +31,13 @@ def cheap_filter(registry, text: str) -> list:
     for entry in registry.list(enabled_only=True):
         score = _score(entry, text)
         if score > 0:
-            scored.append({"name": entry["name"], "score": score})
-    scored.sort(key=lambda c: (-c["score"], c["name"]))
-    return scored
+            # P7 priority: barabar score par purani proven skill pehle
+            # (use zyada, fail kam), nayi skill tabhi jab fit behtar ho.
+            proven = entry.get("use_count", 0) - entry.get("fail_count", 0)
+            scored.append({"name": entry["name"], "score": score,
+                           "_proven": proven})
+    scored.sort(key=lambda c: (-c["score"], -c["_proven"], c["name"]))
+    return [{"name": c["name"], "score": c["score"]} for c in scored]
 
 
 def route(registry, text: str, top_n: int = TOP_N) -> list:
@@ -43,7 +47,7 @@ def route(registry, text: str, top_n: int = TOP_N) -> list:
     out = []
     for cand in candidates:
         entry = registry.get(cand["name"])
-        if entry is None or not entry["enabled"]:
+        if entry is None or not entry["enabled"] or entry.get("archived"):
             continue
         out.append({
             "name": entry["name"],
