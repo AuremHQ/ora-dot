@@ -89,6 +89,7 @@ from . import (
     auth_pause,
     browser,
     chat_history,
+    credential_skip,
     documents,
     gates,
     github,
@@ -2073,6 +2074,12 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                   f"unknown tool: {name}. "
                   + (f"Use the {_hint} tool instead. " if _hint else "")
                   + "Exact tool names: " + ", ".join(sorted(_HANDLERS))}
+        target = ""
+    elif (skip_refusal := credential_skip.refusal_for(
+            db, name, args, gate)) is not None:
+        # CV-6: the user cancelled this service's card twice in this
+        # chat — no call, no new card, no approval row.
+        result = skip_refusal
         target = ""
     elif allowlist_refusal is not None:
         result = allowlist_refusal

@@ -3082,6 +3082,36 @@ export default function App() {
                           kind={r.kind}
                           reason={r.reason}
                           saved={r.saved}
+                          cancelled={r.cancelled}
+                          skipped={r.skipped}
+                          onCancel={
+                            conversationId
+                              ? async () => {
+                                  const res = await api.credentials.cancel(
+                                    conversationId,
+                                    r.service,
+                                    r.card_id,
+                                  );
+                                  if (!res.ok) return null;
+                                  const note = res.message;
+                                  if (note) {
+                                    setChat((c) => [
+                                      ...c,
+                                      {
+                                        id: note.id ?? undefined,
+                                        role: "assistant",
+                                        content: note.content,
+                                        received_at: new Date().toISOString(),
+                                      },
+                                    ]);
+                                  }
+                                  return {
+                                    cancels: res.cancels ?? 1,
+                                    skipped: res.skipped === true,
+                                  };
+                                }
+                              : undefined
+                          }
                           onSaved={() => {
                             if (conversationId && r.card_id) {
                               void api.conversations

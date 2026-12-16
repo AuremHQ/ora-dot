@@ -113,6 +113,11 @@ def _clean_credential(state: dict) -> dict:
         out["reason"] = _s(state["reason"].strip(), 200)
     if isinstance(state.get("saved"), bool):
         out["saved"] = state["saved"]
+    c = state.get("cancelled")
+    if isinstance(c, int) and not isinstance(c, bool) and 0 < c <= 9:
+        out["cancelled"] = c
+    if isinstance(state.get("skipped"), bool):
+        out["skipped"] = state["skipped"]
     return out
 
 
