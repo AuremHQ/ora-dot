@@ -682,3 +682,45 @@ def test_config_num_ctx_env(monkeypatch):
     assert Settings.from_env().num_gpu == 999
     monkeypatch.setenv("ORA_DOT_CONTEXT_RESERVE_TOKENS", "2048")
     assert Settings.from_env().context_reserve_tokens == 2048
+
+
+def test_regression_sse_final_tokens_not_lost_when_run_ends_mid_loop(tmp_path):
+    """Root cause: stream_run read partial_reply and THEN status. A run
+    that finished between the two reads sent `done` without the last
+    slice (CI flake: 'Hello.' != 'Hello world.'). Made deterministic:
+    the run completes inside the partial_reply read itself."""
+    from ora_dot.runs import Run
+
+    class _FinishesDuringRead(Run):
+        _reads = 0
+
+        @property
+        def partial_reply(self):  # type: ignore[override]
+            self._reads += 1
+            text = self.__dict__.get("_partial", "")
+            if self._reads == 1:
+                # first read sees the early text; the run then ends and
+                # its final text lands before status is looked at
+                self.__dict__["_partial"] = "Hello world."
+                self.status = "done"
+            return text
+
+        @partial_reply.setter
+        def partial_reply(self, v):
+            self.__dict__["_partial"] = v
+
+    client = _client(tmp_path, StreamAdapter())
+    run = _FinishesDuringRead("hi", None, None, "owner")
+    run.__dict__["_partial"] = "Hello."
+    client.app.state.runs._runs[run.id] = run
+    tokens: list[str] = []
+    with client.stream("GET", f"/api/chat/runs/{run.id}/stream") as resp:
+        for line in resp.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            ev = json.loads(line[5:].strip())
+            if ev["type"] == "token":
+                tokens.append(ev["text"]) if not ev.get("reset") else tokens.__setitem__(slice(None), [ev["text"]])
+            elif ev["type"] == "done":
+                break
+    assert "".join(tokens) == "Hello world."

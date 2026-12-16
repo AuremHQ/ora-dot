@@ -558,6 +558,11 @@ async def stream_run(run_id: str, request: Request):
         last_ping = time.monotonic()
         yield ": connected\n\n"
         while True:
+            # Read the status BEFORE the text: if the run ends after
+            # this line, the text read below is already the final one,
+            # so the last slice is flushed before `done`. Reading the
+            # text first lost it when the run finished in between.
+            finished = run.status in ("done", "cancelled", "error")
             current = run.partial_reply or ""
             if len(current) > len(sent) and current.startswith(sent):
                 delta = current[len(sent):]
@@ -577,7 +582,7 @@ async def stream_run(run_id: str, request: Request):
             if trace_json != sent_trace:
                 sent_trace = trace_json
                 yield f"data: {json.dumps({'type': 'tool', 'trace': trace_now})}\n\n"
-            if run.status in ("done", "cancelled", "error"):
+            if finished:
                 yield f"data: {json.dumps({'type': 'done', 'run': run.public()})}\n\n"
                 return
             if time.monotonic() - last_ping > 15:
