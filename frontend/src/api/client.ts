@@ -38,7 +38,7 @@ export interface CredentialRequest {
 
 export interface PersistedCard {
   id: number;
-  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox" | "credential" | "notes" | "triggers";
+  kind: "browser" | "failure" | "needs_setup" | "vault" | "memory" | "documents" | "inbox" | "credential" | "notes" | "triggers" | "plugins" | "media";
   v: number;
   state: Record<string, unknown>;
   stale: boolean;
@@ -1419,6 +1419,13 @@ export interface ExtensionStatus {
 // Dot v2 — Media Studio (Phase 2): one local creative job. Every
 // result is {ok, path?, ...} or {ok: false, error} — a failure is
 // data, shown as-is, never a fake success.
+export interface MediaFile {
+  name: string;
+  kind: "image" | "video" | "audio";
+  size: number;
+  modified: string;
+}
+
 export interface MediaResult {
   ok: boolean;
   path?: string;
@@ -1914,7 +1921,7 @@ export const api = {
   cards: {
     /** Ctrl+K: put a Memory / Documents / Drop Inbox card in the chat. */
     open: (
-      kind: "memory" | "documents" | "inbox" | "credential" | "notes" | "vault" | "triggers",
+      kind: "memory" | "documents" | "inbox" | "credential" | "notes" | "vault" | "triggers" | "plugins" | "media",
       conversationId: string | null,
     ) =>
       req<{
@@ -2343,6 +2350,12 @@ export const api = {
   // banner needs no FFmpeg, the rest do (the backend says so when
   // FFmpeg is missing — the pane shows that error as-is).
   media: {
+    files: () => req<{ ok: boolean; files: MediaFile[] }>("/api/media/files"),
+    useInChat: (conversationId: string, name: string) =>
+      req<{ ok: boolean; content?: string; error?: string }>("/api/media/use-in-chat", {
+        method: "POST",
+        body: JSON.stringify({ conversation_id: conversationId, name }),
+      }),
     banner: (title: string, preset: string, subtitle: string) =>
       req<MediaResult>("/api/media/banner", {
         method: "POST",

@@ -3359,6 +3359,50 @@ class AudioTrimRequest(BaseModel):
     fade_out_seconds: float = 0
 
 
+class UseInChatRequest(BaseModel):
+    conversation_id: str
+    name: str
+
+
+@media_router.get("/api/media/files")
+def media_files(request: Request):
+    denied = _local_only(request, "Media Studio")
+    if denied is not None:
+        return denied
+    return {"ok": True, "files": media.list_files(_settings(request))}
+
+
+@media_router.post("/api/media/use-in-chat")
+def media_use_in_chat(body: UseInChatRequest, request: Request):
+    """Put one Media Studio output into a chat as a user message, so
+    Dot can work with it. By plain file name only."""
+    denied = _local_only(request, "Media Studio")
+    if denied is not None:
+        return denied
+    db = _db(request)
+    settings = _settings(request)
+    path = media.pick_file(settings, body.name)
+    if path is None:
+        result = {"ok": False, "error": "that media file was not found"}
+    elif db.query_one("SELECT id FROM conversations WHERE id = ?",
+                      (body.conversation_id,)) is None:
+        result = {"ok": False, "error": "conversation not found"}
+    else:
+        now = audit.now_iso()
+        text = (f"Use this {media._kind_of(path)} file: {path.name}\n"
+                f"Path: {path}")
+        cur = db.execute(
+            "INSERT INTO messages (conversation_id, role, content, "
+            "created_at) VALUES (?, 'user', ?, ?)",
+            (body.conversation_id, text, now))
+        db.execute("UPDATE conversations SET updated_at = ? WHERE id = ?",
+                   (now, body.conversation_id))
+        result = {"ok": True, "message_id": cur.lastrowid, "content": text,
+                  "name": path.name}
+    _media_audit(db, "use_in_chat", str(body.name)[:200], result)
+    return result
+
+
 @media_router.post("/api/media/banner")
 def media_banner(body: BannerRequest, request: Request):
     denied = _local_only(request, "Media Studio")

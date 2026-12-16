@@ -21,6 +21,7 @@ list, never through a shell.
 
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .config import Settings
@@ -275,3 +276,54 @@ def trim_audio(settings: Settings, path: str, start_seconds: float,
         return {"ok": False, "error": f"ffmpeg audio trim failed: {err[-500:]}"}
     return {"ok": True, "path": str(out),
             "start_seconds": start, "duration_seconds": duration}
+
+
+def _kind_of(path: Path) -> str | None:
+    ext = path.suffix.lower()
+    if ext in IMAGE_EXTS or ext == ".svg":
+        return "image"
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    return None
+
+
+def pick_file(settings: Settings, name: str) -> Path | None:
+    """A media output by plain file name, or None. The name must be one
+    path part (no separators, no NUL, not '.'/'..'); the file must be a
+    real file that still lives inside media_dir after links are
+    resolved, of a media type."""
+    if (not isinstance(name, str) or not name.strip() or "\x00" in name
+            or "/" in name or "\\" in name or name.strip(".") == ""
+            or name != name.strip()):
+        return None
+    root = media_dir(settings)
+    try:
+        cand = root / name
+        real = cand.resolve(strict=True)
+        if (cand.is_symlink() or not real.is_file()
+                or real.parent != root.resolve()):
+            return None
+    except (OSError, ValueError):
+        return None
+    return real if _kind_of(real) else None
+
+
+def list_files(settings: Settings, limit: int = 200) -> list[dict]:
+    """Media outputs, newest first. Names only, never full paths."""
+    root = media_dir(settings)
+    if not root.is_dir():
+        return []
+    out: list[dict] = []
+    for p in root.iterdir():
+        real = pick_file(settings, p.name)
+        kind = _kind_of(real) if real is not None else None
+        if real is None or kind is None:
+            continue
+        st = real.stat()
+        out.append({"name": p.name, "kind": kind, "size": st.st_size,
+                    "modified": datetime.fromtimestamp(
+                        st.st_mtime, UTC).isoformat()})
+    out.sort(key=lambda f: str(f["modified"]), reverse=True)
+    return out[:limit]

@@ -17,6 +17,8 @@ _LINES = {
     "notes": ("Notes", "Your notes. Search, read one, or add a new note."),
     "vault": ("Secrets", "The names of what is saved in your vault. Values are never shown here. Add a token from the card below."),
     "triggers": ("Triggers", "Your scheduled tasks and triggers. Pause one, or turn it back on."),
+    "plugins": ("Plugins", "Your plugins. Turn one on or off. A new plugin is scanned by SkillSpector first, and a blocked one is never installed."),
+    "media": ("Media", "Files Media Studio made on this PC. Use one in this chat when you are ready."),
     "inbox": ("Drop Inbox", "Files that arrived in your Drop Inbox. Draft from one when you are ready."),
 }
 
