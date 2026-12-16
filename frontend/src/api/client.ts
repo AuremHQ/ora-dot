@@ -1135,6 +1135,19 @@ export interface CredentialTest {
   flagged?: boolean;
 }
 
+// CV-3: one saved credential in the manage list. Never a secret.
+export interface CredentialRow {
+  id: number;
+  service: string;
+  name: string;
+  kind: "pat" | "token" | "api_key" | "";
+  status: "active" | "labeled" | "expired";
+  test_message: string;
+  checked_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+}
+
 export interface ApprovalFile {
   path: string;
   size_bytes: number;
@@ -2511,10 +2524,20 @@ export const api = {
           body: JSON.stringify(patch),
         },
       ),
+    credentials: () =>
+      req<{ credentials: CredentialRow[] }>("/api/vault/credentials"),
+    // Test now: the server decrypts in memory, tests against the
+    // service, and returns the fixed result sentence only.
+    test: (id: number) =>
+      req<{ ok: boolean; test?: CredentialTest; error?: string }>(
+        `/api/vault/${id}/test`,
+        { method: "POST" },
+      ),
     cardCredential: (
       platform: string,
       account_id: string,
       credential: string,
+      kind?: string,
     ) =>
       req<{
         ok: boolean;
@@ -2525,7 +2548,7 @@ export const api = {
         "/api/vault/card-credential",
         {
           method: "POST",
-          body: JSON.stringify({ platform, account_id, credential }),
+          body: JSON.stringify({ platform, account_id, credential, kind: kind ?? "" }),
         },
       ),
     remove: (id: number, confirm: boolean, confirm_again: boolean) =>

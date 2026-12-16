@@ -355,6 +355,16 @@ CREATE TABLE IF NOT EXISTS credential_status (
     PRIMARY KEY (site, account_id)
 );
 
+-- CV-3: what the vault list shows beside a credential: its kind (pat /
+-- token / api_key) and when a tool last used it. No secret.
+CREATE TABLE IF NOT EXISTS credential_meta (
+    site TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    last_used_at TEXT,
+    PRIMARY KEY (site, account_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);
 CREATE INDEX IF NOT EXISTS idx_memory_status ON memory_items(status, id);

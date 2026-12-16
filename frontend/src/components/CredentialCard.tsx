@@ -63,7 +63,7 @@ export default function CredentialCard({
     setBusy(true);
     setError("");
     try {
-      const r = await api.vault.cardCredential(platform, label.trim() || "token", secret);
+      const r = await api.vault.cardCredential(platform, label.trim() || "token", secret, kind);
       if (!r.ok) {
         setError("Could not save. Check the service name and try again.");
         return;

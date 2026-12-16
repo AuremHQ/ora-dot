@@ -2199,6 +2199,12 @@ export default function App() {
       run: () => void openCard("credential"),
     },
     {
+      id: "manage-tokens",
+      label: "Manage tokens",
+      group: "Cards",
+      run: () => handleSelect("vault", null),
+    },
+    {
       id: "open-inbox-card",
       label: "Open Drop Inbox card",
       group: "Cards",

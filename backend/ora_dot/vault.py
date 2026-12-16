@@ -249,6 +249,21 @@ def create_login(db: Database, data_dir: Path, site: str,
     return {"ok": True, "login": public_login(_get_row(db, cur.lastrowid))}
 
 
+def login_secret(db: Database, data_dir: Path,
+                 login_id: int) -> tuple[str, str, str] | None:
+    """(site, username, secret) for one login, or None. The secret is
+    returned IN MEMORY ONLY, to the one caller that tests it against
+    its service (credential_check) — never into a response or a log."""
+    row = _get_row(db, login_id)
+    if row is None:
+        return None
+    try:
+        secret = _decrypt(data_dir, row["password_enc"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    return row["site"], row["username"], secret
+
+
 def list_logins(db: Database) -> list[dict]:
     """All saved logins, newest first — masked, always."""
     rows = db.query("SELECT * FROM vault_logins ORDER BY id DESC")

@@ -88,3 +88,75 @@ def record(db: Database, site: str, account_id: str, result: dict) -> None:
         "checked_at = excluded.checked_at",
         (site, account_id, result["status"], result["message"],
          now_iso()))
+
+
+# --- CV-3: what the vault list shows -------------------------------------
+
+KINDS = ("pat", "token", "api_key")
+
+
+def record_meta(db: Database, site: str, account_id: str,
+                kind: str) -> None:
+    """Remember a credential's kind. An unknown kind is stored as ''
+    (never free text from the request)."""
+    kind = kind if kind in KINDS else ""
+    db.execute(
+        "INSERT INTO credential_meta (site, account_id, kind) "
+        "VALUES (?, ?, ?) ON CONFLICT(site, account_id) DO UPDATE SET "
+        "kind = excluded.kind", (site, account_id, kind))
+
+
+def touch_used(db: Database, site: str) -> None:
+    """A tool just used the newest credential of this site."""
+    row = db.query_one(
+        "SELECT username FROM vault_logins WHERE site = ? "
+        "ORDER BY id DESC LIMIT 1", (site,))
+    if row is None:
+        return
+    db.execute(
+        "INSERT INTO credential_meta (site, account_id, last_used_at) "
+        "VALUES (?, ?, ?) ON CONFLICT(site, account_id) DO UPDATE SET "
+        "last_used_at = excluded.last_used_at",
+        (site, row["username"], now_iso()))
+
+
+def forget(db: Database, site: str, account_id: str) -> None:
+    db.execute("DELETE FROM credential_status WHERE site = ? "
+               "AND account_id = ?", (site, account_id))
+    db.execute("DELETE FROM credential_meta WHERE site = ? "
+               "AND account_id = ?", (site, account_id))
+
+
+def status_word(test_status: str | None) -> str:
+    """active (works / not tested / network) · labeled (permission
+    missing) · expired."""
+    if test_status == "expired":
+        return "expired"
+    if test_status == "insufficient":
+        return "labeled"
+    return "active"
+
+
+def list_view(db: Database) -> list[dict]:
+    """One row per saved login for the manage list. No secret, no
+    ciphertext, not even a masked form."""
+    out = []
+    for r in db.query(
+            "SELECT l.id, l.site, l.username, l.created_at, "
+            "s.status AS test_status, s.message AS test_message, "
+            "s.checked_at, m.kind, m.last_used_at "
+            "FROM vault_logins l "
+            "LEFT JOIN credential_status s ON s.site = l.site "
+            "AND s.account_id = l.username "
+            "LEFT JOIN credential_meta m ON m.site = l.site "
+            "AND m.account_id = l.username ORDER BY l.id DESC"):
+        out.append({
+            "id": r["id"], "service": r["site"], "name": r["username"],
+            "kind": r["kind"] or "",
+            "status": status_word(r["test_status"]),
+            "test_message": r["test_message"] or "",
+            "checked_at": r["checked_at"],
+            "last_used_at": r["last_used_at"],
+            "created_at": r["created_at"],
+        })
+    return out

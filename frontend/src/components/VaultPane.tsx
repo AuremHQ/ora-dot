@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  type CredentialRow,
   type HelloStatus,
   type VaultAccount,
   type VaultNote,
   type VaultTotp,
 } from "../api/client";
 import EmptyState from "./EmptyState";
+
+const KIND_LABEL: Record<string, string> = {
+  pat: "Personal access token (PAT)",
+  token: "Token",
+  api_key: "API key",
+  "": "Login",
+};
 
 /** Secrets (T11) — the sidebar Secrets section, the front-end over
  * the vault on this PC. Saved logins, stored encrypted on this PC
@@ -32,6 +40,15 @@ import EmptyState from "./EmptyState";
  * passes — locked, it shows nothing at all. */
 export default function VaultPane() {
   const [accounts, setAccounts] = useState<VaultAccount[]>([]);
+  // CV-3: status / kind / last used beside each account, plus the
+  // per-row Test now and Rotate state. No secret is ever held here
+  // except the new value typed into the Rotate box, cleared on save.
+  const [creds, setCreds] = useState<CredentialRow[]>([]);
+  const [testMsg, setTestMsg] = useState<Record<number, string>>({});
+  const [rotatingId, setRotatingId] = useState<number | null>(null);
+  const [rotateSecret, setRotateSecret] = useState("");
+  const [rotateError, setRotateError] = useState("");
+  const [rotateBusy, setRotateBusy] = useState(false);
   const [site, setSite] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -89,6 +106,10 @@ export default function VaultPane() {
   }, []);
 
   const refresh = useCallback(() => {
+    api.vault
+      .credentials()
+      .then((d) => setCreds(d.credentials ?? []))
+      .catch(() => setCreds([]));
     api.vault
       .list()
       .then((d) => {
@@ -229,6 +250,58 @@ export default function VaultPane() {
       setError(String(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function testNow(id: number) {
+    try {
+      const r = await api.vault.test(id);
+      setTestMsg((m) => ({
+        ...m,
+        [id]:
+          r.ok && r.test && typeof r.test.message === "string"
+            ? r.test.message
+            : "Could not test this token just now.",
+      }));
+      refresh();
+    } catch {
+      setTestMsg((m) => ({ ...m, [id]: "Could not test this token just now." }));
+    }
+  }
+
+  async function rotate(a: VaultAccount, kind: string) {
+    if (rotateBusy) return;
+    if (!rotateSecret.trim()) {
+      setRotateError("Type or paste the new token or key first.");
+      return;
+    }
+    setRotateBusy(true);
+    setRotateError("");
+    try {
+      const r = await api.vault.cardCredential(
+        a.site,
+        a.account_id,
+        rotateSecret,
+        kind,
+      );
+      if (!r.ok) {
+        setRotateError("Could not save the new token. Check it and try again.");
+        return;
+      }
+      setRotateSecret("");
+      setRotatingId(null);
+      setTestMsg((m) => ({
+        ...m,
+        [a.id]:
+          r.test && typeof r.test.message === "string"
+            ? r.test.message
+            : "New token saved.",
+      }));
+      refresh();
+    } catch {
+      setRotateError("Could not save the new token. Check it and try again.");
+    } finally {
+      setRotateBusy(false);
     }
   }
 
@@ -458,6 +531,25 @@ export default function VaultPane() {
               <b>{a.platform}</b>
               <small>{a.account_id}</small>
               <small className="masked">{a.password_masked}</small>
+              {(() => {
+                const c = creds.find((x) => x.id === a.id);
+                if (!c) return null;
+                return (
+                  <>
+                    <small>{KIND_LABEL[c.kind] ?? "Login"}</small>
+                    <small>Status: {c.status}</small>
+                    <small>
+                      {c.last_used_at
+                        ? `Last used: ${new Date(c.last_used_at).toLocaleString()}`
+                        : "Never used"}
+                    </small>
+                    {c.test_message && c.status !== "active" && (
+                      <small>{c.test_message}</small>
+                    )}
+                  </>
+                );
+              })()}
+              {testMsg[a.id] && <small role="status">{testMsg[a.id]}</small>}
             </div>
           </div>
           {editingId === a.id ? (
@@ -521,9 +613,54 @@ export default function VaultPane() {
               >
                 Edit
               </button>
+              <button onClick={() => void testNow(a.id)}>Test now</button>
+              <button
+                onClick={() => {
+                  setRotatingId(a.id);
+                  setRotateSecret("");
+                  setRotateError("");
+                }}
+              >
+                Rotate
+              </button>
               <button className="danger" onClick={() => setConfirmingId(a.id)}>
                 Delete
               </button>
+            </div>
+          )}
+          {rotatingId === a.id && (
+            <div className="form">
+              <label>
+                New token or key
+                <input
+                  type="password"
+                  value={rotateSecret}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => setRotateSecret(e.target.value)}
+                />
+              </label>
+              {rotateError && <p className="error" role="alert">{rotateError}</p>}
+              <div className="row">
+                <button
+                  onClick={() =>
+                    void rotate(a, creds.find((x) => x.id === a.id)?.kind ?? "")
+                  }
+                  disabled={rotateBusy}
+                >
+                  Save new
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    setRotatingId(null);
+                    setRotateSecret("");
+                    setRotateError("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           )}
         </div>
