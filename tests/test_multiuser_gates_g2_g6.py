@@ -400,3 +400,25 @@ def test_g5_backup_status_endpoint_owner_only(tmp_path):
     multiuser_backup.set_passphrase(tmp_path, "lambi-passphrase-123")
     r = post(client, "/api/admin45/backup-run")
     assert r.status_code == 200 and r.json()["ran"] is True
+
+
+def test_g3_auth_shell_routes_serve_index_not_404(tmp_path):
+    """Regression (2026-12-16 deployed build): /login 404 deta tha
+    kyunki StaticFiles SPA path par index nahi deta. Real helper +
+    real static mount, stub route nahi."""
+    from fastapi.staticfiles import StaticFiles
+    from ora_dot.auth_shell import register_auth_shell_routes
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>auth-shell-marker</html>")
+    app = FastAPI()
+    register_auth_shell_routes(app, dist, '<html>placeholder</html>')
+    app.mount("/", StaticFiles(directory=str(dist), html=True),
+              name="frontend")
+    client = TestClient(app)
+    for path in ("/login", "/invite", "/reset"):
+        r = client.get(path)
+        assert r.status_code == 200, (path, r.status_code)
+        assert "auth-shell-marker" in r.text
+        assert "no-cache" in r.headers.get("cache-control", "")

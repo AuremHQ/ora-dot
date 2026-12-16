@@ -29,6 +29,7 @@ from . import (
 )
 from . import multiuser
 from .access import DeviceAuthMiddleware
+from .auth_shell import register_auth_shell_routes
 from .api import (
     approvals_router,
     audit_router,
@@ -93,6 +94,8 @@ PLACEHOLDER = """<!doctype html><html><head><meta charset="utf-8"><title>ORA dot
 run <code>npm run build</code> in <code>frontend/</code>, then reload.</p>
 <p>API: <a href="/api/health">/api/health</a> · <a href="/api/audit">/api/audit</a></p>
 </body></html>"""
+
+
 
 
 def create_app() -> FastAPI:
@@ -255,6 +258,8 @@ def create_app() -> FastAPI:
         trusted_proxies=getattr(settings, "trusted_proxies", ""),
         backup_dir=(getattr(settings, "mu_backup_dir", "")
                     or settings.data_dir / "backups-multiuser"))
+
+    register_auth_shell_routes(app, FRONTEND_DIST, PLACEHOLDER)
 
     if FRONTEND_DIST.is_dir():
         # P0: index.html is served with Cache-Control: no-cache, so a
