@@ -39,6 +39,10 @@ export interface ChatMessage {
   id?: number;
   role: string;
   content: string;
+  // Sidebar v3 chunk 1: the bot that wrote / answered this message
+  // in the one shared thread (saved, so it survives a reload).
+  bot_id?: string;
+  bot_name?: string;
   skill?: string;
   // The chat run id that produced this assistant message (client-side
   // only, set by App when the run finishes). In-thread approval cards
@@ -127,6 +131,9 @@ export interface ConversationDetail {
   message_count?: number;
   context?: ContextUsage;
   messages: ChatMessage[];
+  // Sidebar v3 chunk 1: an old per-bot thread — readable, takes no
+  // new messages.
+  read_only?: boolean;
 }
 
 // Part E spec 8/20: one structured failure, from the server. The
@@ -252,6 +259,8 @@ export interface ChatRun {
     pending_approvals?: Approval[];
     browser_agent_offer?: { task: string } | null;
     needs_setup?: NeedsSetup[];
+    bot_id?: string;
+    bot_name?: string;
     browser_agent_run_id?: number | null;
     cards?: { id: number; kind: string }[];
     browser_agent_task?: string | null;
@@ -1477,14 +1486,16 @@ export const api = {
   // through chatRun() once the run is done. botId is the roster bot
   // the turn runs as (Phase 1); an existing conversation's bot wins
   // over it, and an unknown id is a 400.
-  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null) =>
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null) =>
     req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
         conversation_id,
         skill: skill || undefined,
-        bot_id: botId || undefined,
+        bot_id: speaker ? undefined : botId || undefined,
+        // One thread, many bots: who answers THIS message.
+        speaker: speaker || undefined,
         temporary,
       }),
     }),
@@ -1624,8 +1635,9 @@ export const api = {
     // not archived, not trashed — pinned, archived, trash, all).
     // bot_id filters to one bot's threads (Phase 1 roster).
     // Any, all, or none of the filters may be given.
-    list: (project_id?: number | null, state?: string, bot_id?: string | null) => {
+    list: (project_id?: number | null, state?: string, bot_id?: string | null, oldBots = false) => {
       const params = new URLSearchParams();
+      if (oldBots) params.set("old_bots", "1");
       if (project_id) params.set("project_id", String(project_id));
       if (state) params.set("state", state);
       if (bot_id) params.set("bot_id", bot_id);

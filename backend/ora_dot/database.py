@@ -348,6 +348,16 @@ CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(id DESC);
 CREATE INDEX IF NOT EXISTS idx_memory_status ON memory_items(status, id);
 CREATE INDEX IF NOT EXISTS idx_documents_title ON documents(title);
 CREATE INDEX IF NOT EXISTS idx_notes_title ON notes(title);
+-- Sidebar v3 chunk 1: which bot wrote / answered a message in the one
+-- shared thread. Version-neutral (no migration); rows go with the
+-- message (ON DELETE CASCADE, foreign_keys is ON).
+CREATE TABLE IF NOT EXISTS message_bots (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_message_bots_conv ON message_bots(conversation_id);
+
 """
 
 _lock = threading.Lock()
@@ -920,6 +930,7 @@ CREATE TABLE IF NOT EXISTS bots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bots_created ON bots(created_at, id);
+
 """)
         existing = {r[1] for r in conn.execute(
             "PRAGMA table_info(conversations)")}

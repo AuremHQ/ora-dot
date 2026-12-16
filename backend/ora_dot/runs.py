@@ -111,6 +111,10 @@ class Run:
         # when None — the one assistant Dot has always been). The
         # agent loop resolves the bot dict from this id at run start.
         self.bot_id = bot_id
+        # Sidebar v3 chunk 1: the speaking bot this turn's messages
+        # are tagged with, and the message-id floor taken before it.
+        self.tag_bot_id: str | None = None
+        self.tag_floor = 0
         # persist=False is a temporary (incognito) chat: the turn runs
         # but nothing is stored (no conversation, no messages, no
         # audit events for the turn).

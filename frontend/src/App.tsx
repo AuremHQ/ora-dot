@@ -24,6 +24,10 @@ import {
 import ApprovalCard, { displayApprovalWhat } from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import BotRoster, { type BotDraft } from "./components/BotRoster";
+import BotSelector, { botInitial } from "./components/BotSelector";
+import OldChats from "./components/OldChats";
+import { GO_TO_COMMANDS } from "./commandRegistry";
+import { parseLegacyLocation } from "./sectionAlias";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
 import ModelSelect from "./components/ModelSelect";
@@ -163,6 +167,12 @@ export default function App() {
       return "main";
     }
   });
+  // Sidebar v3 chunk 1: an old per-bot thread is read-only, and the
+  // chat input's bot selector can ask the roster editor to open.
+  const [readOnly, setReadOnly] = useState(false);
+  const [botEditRequest, setBotEditRequest] = useState<
+    { id: string; n: number } | null
+  >(null);
   // Lane C — past chats / search / import panel (open from the
   // composer actions). Branching a chat runs through handleBranch
   // below; only messages loaded from the server carry an id.
@@ -412,6 +422,7 @@ export default function App() {
     // Explicit user action only — nothing ever clears a chat on its own.
     setChat([]);
     setConversationId(null);
+    setReadOnly(false);
   }
 
   const loadAudit = useCallback(() => {
@@ -442,26 +453,16 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  async function switchBot(id: string) {
-    if (id === activeBotId || running || sending) return;
+  // Sidebar v3 chunk 1: picking a bot only says WHO answers the next
+  // message. The chat window and the thread never change.
+  function switchBot(id: string) {
+    if (id === activeBotId) return;
     setActiveBotId(id);
     try {
       window.localStorage.setItem("ora-dot-bot-id", id);
     } catch {
       // Storage unavailable — the bot still switches this session.
     }
-    setSection("chat");
-    try {
-      const r = await api.conversations.list(null, "active", id);
-      const first = r.conversations[0];
-      if (first) {
-        await loadConversation(first.id);
-        return;
-      }
-    } catch (e) {
-      setError(String(e));
-    }
-    newChat();
   }
 
   async function createBot(
@@ -471,7 +472,7 @@ export default function App() {
       const r = await api.bots.create(draft);
       if (!r.ok || !r.bot) return { ok: false, error: r.error };
       await loadBots();
-      await switchBot(r.bot.id);
+      switchBot(r.bot.id);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: String(e) };
@@ -739,6 +740,23 @@ export default function App() {
     window.history.replaceState({}, "", window.location.pathname);
   }, []);
 
+  // Sidebar v3 chunk 1 (Patch 5): old anchors / URLs (#vault,
+  // ?section=memory, /studio) open their pane — never a 404. An
+  // unknown one lands in the chat. The anchor is stripped after.
+  useEffect(() => {
+    const r = parseLegacyLocation(
+      window.location.search,
+      window.location.hash,
+      window.location.pathname,
+    );
+    if (!r) return;
+    setSection(r.openAs);
+    if (r.inspectorTab) setActivityOpen(true);
+    if (window.location.hash) {
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    }
+  }, []);
+
   // First-run guided onboarding (lane B): once setup is done, show
   // the tour unless it was already finished or skipped. The flag is
   // localStorage only — the tour never appears again after that.
@@ -910,6 +928,8 @@ export default function App() {
                     s.result!.cards?.find(
                       (c) => c.kind === "browser",
                     )?.id ?? null,
+                  bot_id: s.result!.bot_id,
+                  bot_name: s.result!.bot_name,
                   received_at: new Date().toISOString(),
                   run_id: s.run_id,
                   // Lane A (10.1): measured timing, from the run itself.
@@ -1483,14 +1503,16 @@ export default function App() {
             role: m.role,
             content: m.content,
             cards: m.cards,
+            bot_id: m.bot_id,
+            bot_name: m.bot_name,
           }),
         ),
       );
       setConversationId(d.id);
-      // Phase 1: a reopened chat sets its bot — the thread's bot is
-      // authoritative, so switching back to a Coder chat shows
-      // Coder active in the roster.
-      setActiveBotId(d.bot_id || "main");
+      // Sidebar v3 chunk 1: one thread, many bots — a reopened chat
+      // does NOT change the selected bot; an old per-bot thread opens
+      // read-only.
+      setReadOnly(!!d.read_only);
       // Lane A (3.2): reopening a chat with a stored summary shows
       // the "picking up where you left off" note once.
       if (d.summary) setResumeSummary(d.summary);
@@ -1610,6 +1632,7 @@ export default function App() {
         temporary ? null : conversationId,
         skillId || null,
         temporary,
+        null,
         activeBotId,
       );
       // A temporary chat has no stored conversation — its throwaway
@@ -1651,7 +1674,7 @@ export default function App() {
 
   async function send(prefill?: string) {
     const text = (prefill ?? input).trim();
-    if ((!text && attachments.length === 0) || sending || running || ollamaDown || liveVoiceActive) return;  // lane I: voice turn owns the run slot
+    if ((!text && attachments.length === 0) || sending || running || ollamaDown || liveVoiceActive || readOnly) return;  // lane I: voice turn owns the run slot
     // "Add to Documents" files are saved first, at send. A file
     // whose save fails falls back to riding with the turn instead
     // of blocking it — the error above says what happened.
@@ -2052,11 +2075,14 @@ export default function App() {
       group: "Chat",
       run: startVoice,
     },
-    ...SECTIONS.filter((s) => s.id !== "chat").map((s) => ({
-      id: `go-${s.id}`,
-      label: `Go to ${s.label}`,
+    // Sidebar v3 chunk 1: an explicit registry (commandRegistry.ts),
+    // not built from the nav — a section can leave the nav and its
+    // command stays.
+    ...GO_TO_COMMANDS.map((c) => ({
+      id: c.id,
+      label: c.label,
       group: "Go to",
-      run: () => handleSelect(s.id),
+      run: () => handleSelect(c.section),
     })),
     {
       id: "toggle-theme",
@@ -2225,7 +2251,8 @@ export default function App() {
             models={installedModels}
             defaultModel={health?.model ?? "qwen3:8b"}
             skills={skills}
-            onSelect={(id) => void switchBot(id)}
+            onSelect={(id) => switchBot(id)}
+            editRequest={botEditRequest}
             onCreate={createBot}
             onUpdate={updateBot}
             onRemove={removeBot}
@@ -2518,6 +2545,18 @@ export default function App() {
                     turns, shown once when a chat with a summary is
                     reopened. Dismissible; Dot already has the
                     summary in context either way. */}
+                {/* Sidebar v3 chunk 1: the home of the old per-bot chats,
+                    right above the conversation. */}
+                <OldChats onOpen={(id) => void loadConversation(id)} />
+                {readOnly && (
+                  <p className="note" role="status" data-testid="read-only-note">
+                    This is an old bot chat — you can read it, but new
+                    messages go in the main chat.{" "}
+                    <button type="button" className="btn btn-sm" onClick={newChat}>
+                      Back to the main chat
+                    </button>
+                  </p>
+                )}
                 {resumeSummary && !resumeDismissed && chat.length > 0 && (
                   <div className="resume-note">
                     <span>
@@ -2599,6 +2638,12 @@ export default function App() {
                         </div>
                       ) : (
                         <>
+                          {m.bot_name && (
+                            <p className="bot-tag" data-testid="bot-tag">
+                              <span aria-hidden="true">{botInitial(m.bot_name)}</span>{" "}
+                              {m.bot_name}
+                            </p>
+                          )}
                           <div className="msg-user">{m.content}</div>
                           <div className="msg-actions">
                             <button
@@ -2681,6 +2726,12 @@ export default function App() {
                     </div>
                   ) : (
                     <Fragment key={i}>
+                    {m.bot_name && (
+                      <p className="bot-tag" data-testid="bot-tag">
+                        <span aria-hidden="true">{botInitial(m.bot_name)}</span>{" "}
+                        {m.bot_name}
+                      </p>
+                    )}
                     <div
                       className={`answer${
                         sourcesFromActions(m.actions).length === 0 &&
@@ -3238,6 +3289,22 @@ export default function App() {
                       e.target.value = "";
                     }}
                   />
+                  {bots.length > 0 && (
+                    <BotSelector
+                      bots={bots}
+                      activeBotId={activeBotId}
+                      disabled={!!running || sending}
+                      onSelect={switchBot}
+                      onEdit={(id) => {
+                        if (sidebarCollapsed) toggleSidebar();
+                        setBotEditRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
+                      }}
+                      onNew={() => {
+                        if (sidebarCollapsed) toggleSidebar();
+                        setBotEditRequest((r) => ({ id: "new", n: (r?.n ?? 0) + 1 }));
+                      }}
+                    />
+                  )}
                   <textarea
                     ref={(el) => {
                       composerRef.current = el;
@@ -3264,11 +3331,13 @@ export default function App() {
                     placeholder={
                       ollamaDown
                         ? "Ollama reachable nahi — chat band hai"
-                        : "Ask Dot anything…"
+                        : readOnly
+                          ? "Old chat — read-only"
+                          : "Ask Dot anything…"
                     }
                     rows={1}
                     aria-label="Ask Dot"
-                    disabled={ollamaDown || liveVoiceActive}
+                    disabled={ollamaDown || liveVoiceActive || readOnly}
                   />
                   <span
                     className="jarvis-slot"
