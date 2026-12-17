@@ -1510,6 +1510,21 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 .markdown th { background: var(--surface); font-weight: 700; }
 .markdown hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+.markdown code { overflow-wrap: anywhere; }
+.markdown details {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 0 0 10px;
+}
+.markdown summary {
+  cursor: pointer;
+  font-weight: 700;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.markdown details > *:last-child { margin-bottom: 0; }
 .markdown .katex-display { margin: 10px 0; overflow-x: auto; overflow-y: hidden; }
 .codeblock { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .codeblock .copy-code {
