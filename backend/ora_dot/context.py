@@ -30,6 +30,7 @@ dead model all degrade to "send what fits, note the rest".
 """
 
 import asyncio
+import re
 
 from .audit import now_iso
 from .database import Database
@@ -43,14 +44,107 @@ CHARS_PER_TOKEN = 4
 # of summary. Keeps the background call cheap and the stored summary
 # short enough to prepend on every turn.
 SUMMARISE_INPUT_MAX_CHARS = 8000
-SUMMARY_MAX_CHARS = 1200
+SUMMARY_MAX_CHARS = 2000
 
 SUMMARISE_PROMPT = (
-    "Summarise this earlier part of a chat in at most 5 short lines. "
+    "Summarise this earlier part of a chat in at most 8 short lines. "
     "Keep only facts the user stated, decisions made, and open tasks — "
-    "no greeting, no preamble, no advice. If there is nothing worth "
+    "copy every number, date, amount, file path, PR/issue number and "
+    "URL exactly as written, never round or reword them. No greeting, "
+    "no preamble, no advice. If there is nothing worth "
     "remembering, reply with exactly: nothing to remember."
 )
+
+# G3: exact details are extracted by code, not left to the model.
+# A small local model paraphrasing a long chat will drop or mangle
+# PR numbers, amounts, dates, paths and URLs; those are the details
+# the next turn actually needs. They are appended verbatim under an
+# "Exact details:" line and survive every later compaction.
+_EXACT_PATTERNS = (
+    r"https?://[^\s)\]]+",                       # URLs
+    r"#[0-9]{1,6}\b",                            # PR / issue numbers
+    r"(?:[\w.-]+/)+[\w.-]+\.[A-Za-z]{1,5}\b",  # file paths
+    r"[$₹€£][0-9][0-9,]*(?:\.[0-9]{1,2})?",     # amounts
+    r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b",          # ISO dates
+    r"\b[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\b",   # times
+    r"\b[0-9]+(?:\.[0-9]+)?\s*(?:%|GB|MB|KB|ms|s|sec|min|hrs?)\b",
+)
+_EXACT_RE = re.compile("|".join(_EXACT_PATTERNS))
+_SECRET_RE = re.compile(
+    r"(ghp_|github_pat_|sk-|AKIA|-----BEGIN|password|token\s*[:=])",
+    re.IGNORECASE)
+EXACT_DETAILS_MAX_CHARS = 600
+_EXACT_HEADER = "Exact details:"
+
+
+def extract_exact_details(texts: list[str]) -> list[str]:
+    """Verbatim identifiers from dropped turns, deduped, newest last.
+    Secret-looking strings never enter a summary."""
+    found: list[str] = []
+    for text in texts:
+        for match in _EXACT_RE.findall(text or ""):
+            item = match.rstrip(".,;")
+            if _SECRET_RE.search(item) or len(item) > 200:
+                continue
+            if item in found:
+                found.remove(item)
+            found.append(item)
+    out: list[str] = []
+    total = 0
+    for item in reversed(found):  # newest details win the budget
+        if total + len(item) + 2 > EXACT_DETAILS_MAX_CHARS:
+            continue
+        out.append(item)
+        total += len(item) + 2
+    out.reverse()
+    return out
+
+
+def _exact_block(details: list[str]) -> str:
+    return _EXACT_HEADER + " " + "; ".join(details) if details else ""
+
+
+def _split_exact(summary: str) -> tuple[str, list[str]]:
+    """(body, exact details) of a stored summary."""
+    body_lines, details = [], []
+    for line in (summary or "").splitlines():
+        if line.startswith(_EXACT_HEADER):
+            details.extend(
+                d.strip() for d in line[len(_EXACT_HEADER):].split(";")
+                if d.strip())
+        elif line.strip():
+            body_lines.append(line.strip())
+    return "\n".join(body_lines), details
+
+
+def merge_summaries(existing: str, new: str,
+                    dropped: list[dict]) -> str:
+    """One stored summary from the old one + the new pass + the exact
+    details code found in the dropped turns. Nothing already stored
+    is dropped to make room for the new pass: the exact block is
+    reserved first, then the newest body lines that fit."""
+    old_body, old_exact = _split_exact(existing)
+    new_body, new_exact = _split_exact(new)
+    texts = [str(m.get("content") or "") for m in dropped]
+    details = extract_exact_details(
+        ["; ".join(old_exact + new_exact)] + texts)
+    block = _exact_block(details)
+    body_budget = SUMMARY_MAX_CHARS - (len(block) + 1 if block else 0)
+    lines: list[str] = []
+    for line in (old_body + "\n" + new_body).splitlines():
+        line = line.strip()
+        if line and line not in lines:
+            lines.append(line)
+    kept: list[str] = []
+    used = 0
+    for line in reversed(lines):  # newest lines win, order restored
+        if kept and used + len(line) + 1 > body_budget:
+            continue
+        kept.append(line)
+        used += len(line) + 1
+    kept.reverse()
+    parts = kept + ([block] if block else [])
+    return "\n".join(parts)[:SUMMARY_MAX_CHARS]
 
 
 def estimate_tokens(text: str) -> int:
@@ -205,24 +299,59 @@ def get_summary(db: Database, conversation_id: str) -> str:
 
 
 def save_summary(db: Database, conversation_id: str, summary: str) -> None:
-    text = (summary or "").strip()[:SUMMARY_MAX_CHARS]
+    text = (summary or "").strip()
+    if len(text) > SUMMARY_MAX_CHARS:
+        # Cut whole body lines from the front; the Exact details
+        # block (last line) is never sliced mid-identifier.
+        body, details = _split_exact(text)
+        text = merge_summaries("", body, []) if not details else \
+            merge_summaries(_exact_block(details), body, [])
     db.execute(
         "UPDATE conversations SET summary = ?, updated_at = ? WHERE id = ?",
         (text, now_iso(), conversation_id),
     )
 
 
-async def summarise_dropped(adapter, dropped: list[dict]) -> str | None:
-    """Summarise dropped turns with the local model. Returns None on
-    any failure — the caller falls back to the plain omission note.
-    Never raises, never blocks a chat turn (it runs in the
-    background, after the reply is saved)."""
-    if not dropped:
+def _dropped_text(dropped: list[dict]) -> str:
+    """Dropped turns for the summariser: the NEWEST dropped turns
+    first claim the input budget (the old code kept the oldest 8000
+    chars and never showed the model the most recent dropped turn),
+    restored to chronological order. A long message keeps its head
+    and tail, where identifiers usually sit."""
+    lines = []
+    for m in dropped:
+        content = str(m.get("content") or "")
+        if len(content) > 1000:
+            content = content[:600] + " ... " + content[-400:]
+        lines.append(f"{m.get('role', '')}: {content}")
+    kept, used = [], 0
+    for line in reversed(lines):
+        if kept and used + len(line) + 1 > SUMMARISE_INPUT_MAX_CHARS:
+            continue
+        kept.append(line)
+        used += len(line) + 1
+    kept.reverse()
+    return "\n".join(kept)
+
+
+async def summarise_dropped(adapter, dropped: list[dict],
+                            existing_summary: str = "") -> str | None:
+    """Summarise dropped turns with the local model, merged with the
+    summary already stored. Compaction runs many times in a long
+    chat; the old code overwrote the stored summary with each new
+    pass without reading it, so every pass forgot the one before.
+    Exact details are appended by code (extract_exact_details), so
+    they survive even when the model paraphrases them away, and a
+    dead model still returns the old summary + exact details rather
+    than losing both. Returns None only when there is truly nothing
+    to store. Never raises, never blocks a chat turn."""
+    if not dropped and not existing_summary.strip():
         return None
-    text = "\n".join(
-        f"{m.get('role', '')}: {str(m.get('content') or '')[:1000]}"
-        for m in dropped
-    )[:SUMMARISE_INPUT_MAX_CHARS]
+    text = _dropped_text(dropped)
+    if existing_summary.strip():
+        text = ("Summary stored from earlier compaction (keep its "
+                "facts):\n" + existing_summary.strip()
+                + "\n\nNewer dropped turns:\n" + text)
     if not text.strip():
         return None
     try:
@@ -238,11 +367,12 @@ async def summarise_dropped(adapter, dropped: list[dict]) -> str | None:
                     {"role": "user", "content": text},
                 ])
         out = str((msg or {}).get("content") or "").strip()
-        if not out or out.lower() == "nothing to remember.":
-            return None
-        return out[:SUMMARY_MAX_CHARS]
+        if out.lower() == "nothing to remember.":
+            out = ""
     except Exception:  # noqa: BLE001 — summarising must never fail a turn
-        return None
+        out = ""
+    merged = merge_summaries(existing_summary, out, dropped)
+    return merged or None
 
 
 async def refresh_summary_if_needed(db: Database, settings,
@@ -254,7 +384,9 @@ async def refresh_summary_if_needed(db: Database, settings,
     if not dropped:
         return
     try:
-        summary = await summarise_dropped(adapter, dropped)
+        existing = get_summary(db, conversation_id)
+        summary = await summarise_dropped(adapter, dropped,
+                                          existing_summary=existing)
         if summary:
             save_summary(db, conversation_id, summary)
     except Exception:  # noqa: BLE001 — background work must never raise
