@@ -52,6 +52,7 @@ import hashlib
 import hmac
 import math
 import os
+import sqlite3
 import struct
 import time
 from pathlib import Path
@@ -447,11 +448,26 @@ def save_card_credential(db: Database, data_dir: Path, platform: str,
         return _err(
             "vault key file is corrupt or locked — token not saved. "
             "Restore vault.key from a backup, then try again.")
+    except sqlite3.Error:
+        # DB locked / disk full / table missing: bhi saaf jawab,
+        # 500 nahi — card asli wajah dikha sake.
+        return _err(
+            "database is locked or unavailable — token not saved. "
+            "Wait a few seconds and try again.")
+    except OSError:
+        return _err(
+            "vault file could not be written on this PC — token not "
+            "saved. Check the data folder is writable, then try again.")
     if not created.get("ok"):
         return created
     new_id = (created.get("login") or {}).get("id")
     if new_id is not None:
-        _delete_matching_logins(db, site, account_id, except_id=new_id)
+        try:
+            _delete_matching_logins(db, site, account_id, except_id=new_id)
+        except (sqlite3.Error, OSError):
+            # Naya token save ho chuka hai; purani row saaf karna
+            # best-effort hai — iski nakami par "nahi hua" jhooth hoga.
+            pass
     return {"ok": True,
             "account": account_view(_get_row(db, new_id))}
 
