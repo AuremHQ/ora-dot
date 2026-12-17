@@ -1,11 +1,11 @@
-"""Persistence Phase 1: write-through artifacts + search honesty.
+"""Persistence Phases 1-3: write-through, recovery, inventory+audit.
 
 Root cause this fixes: a list/plan/decision made in chat was only
 saved when the user explicitly asked, so it vanished with the chat
 summary; and a failed store scan was reported as "zero results" —
 blindness dressed as absence. Both destroyed trust.
 
-Rules (Phase 1 only; recovery/inventory/metric are later phases):
+Rules (metric is Phase 4, later):
 - Every assistant output is classified at birth: ``ephemeral``,
   ``artifact`` (exactly six types), or ``ambiguous``.
 - Artifact -> written to the notes store AND one index note
@@ -20,10 +20,12 @@ Rules (Phase 1 only; recovery/inventory/metric are later phases):
 """
 
 import hashlib
+import json
 import re
+from pathlib import Path
 
 from . import chat_history, documents, notes
-from .audit import now_iso
+from .audit import log_event, now_iso
 from .database import Database
 
 ARTIFACT_TYPES = {
@@ -229,8 +231,10 @@ def recover(db: Database, query: str, stores: dict | None = None) -> dict:
     5. Not found -> exactly one targeted question (app + date).
     A failed scan is NEVER confirmed absence.
     """
+    if stores is None:
+        stores = _all_stores(db)
     result = search_all(db, query, stores=stores)
-    base = {"query": query, "stores": list(STORE_INVENTORY),
+    base = {"query": query, "stores": list(stores),
             "matches": result["matches"], "scanned": result["scanned"],
             "failed": result["failed"], "reliable": result["reliable"],
             "audit_write_events": [], "question": None}
@@ -252,10 +256,26 @@ def recover(db: Database, query: str, stores: dict | None = None) -> dict:
         return {**base, "status": "NOT_FOUND_COMPLETE",
                 "confidence": "CONFIRMED_ABSENT"}
     if events:
-        # Audit says it was written, store is empty: data-loss shape
-        # (Phase 3 raises the incident) — never "never persisted".
-        return {**base, "status": "NOT_FOUND_COMPLETE",
-                "confidence": "INCONCLUSIVE"}
+        # Phase 3 audit cross-check: audit says it WAS written but
+        # every store is empty = DATA_LOSS_INCIDENT. Alert +
+        # escalation audit row, never "not found"/"never persisted".
+        incident = {
+            "alert": ("DATA_LOSS_INCIDENT: audit me write-event hai par "
+                      "store khali hai — cheez kho gayi hai, "
+                      "'nahi mili' nahi hai"),
+            "query": query,
+            "audit_write_events": events,
+            "scanned": result["scanned"],
+        }
+        try:
+            log_event(db, actor="owner", kind="persistence",
+                      action="data_loss_incident", target=query[:200],
+                      detail=f"audit write-events {len(events)} store empty",
+                      status="error")
+        except Exception:  # noqa: BLE001 — alert still returns loud
+            incident["escalation_error"] = "audit escalation write failed"
+        return {**base, "status": "DATA_LOSS_INCIDENT",
+                "confidence": "DATA_LOSS_INCIDENT", "incident": incident}
     return {**base, "status": "NOT_FOUND_COMPLETE",
             "confidence": "LIKELY_NEVER_PERSISTED"}
 
@@ -278,3 +298,113 @@ def honest_store_failure(store: str, exc: Exception) -> dict:
                                     "error": f"{type(exc).__name__}: {exc}"[:300]}],
         "error": f"{store} scan fail hua, result unreliable hai",
     }
+
+
+# ---- Phase 3: store inventory + audit cross-check -------------------
+# Root cause of the original bug: a store nobody knew about was never
+# searched, and its absence looked like "zero results". Every store
+# registers here; inventory is the single list recovery searches.
+
+_REGISTERED_STORES: dict = {}
+
+
+def register_store(name: str, path: str = "", scan=None) -> dict:
+    """Register a store so inventory + recovery include it at once.
+    An unregistered store is the original bug; registration is the fix."""
+    _REGISTERED_STORES[name] = {"name": name, "path": path, "scan": scan}
+    return {"name": name, "path": path, "registered": True}
+
+
+def unregister_store(name: str) -> None:
+    _REGISTERED_STORES.pop(name, None)
+
+
+def _all_stores(db: Database) -> dict:
+    stores = _default_stores(db)
+    for name, entry in _REGISTERED_STORES.items():
+        if entry.get("scan") is not None:
+            stores[name] = entry["scan"]
+    return stores
+
+
+def _probe_table(db: Database, table: str) -> tuple[str, str | None]:
+    try:
+        db.query(f"SELECT COUNT(*) AS n FROM {table}")
+        return "healthy", None
+    except Exception as exc:  # noqa: BLE001 — health is data, reported
+        return "fail", f"{type(exc).__name__}: {exc}"[:300]
+
+
+def store_inventory(db: Database) -> list[dict]:
+    """Every known store: name, path, health, last index update.
+    Default stores probe their table; a registered store whose path
+    is missing reports partial, never silently healthy."""
+    db_path = str(getattr(db, "path", ""))
+    try:
+        rows = db.query(
+            "SELECT MAX(updated_at) AS ts FROM notes"
+            " WHERE tags LIKE '%artifact-index%'")
+        last_index = rows[0]["ts"] if rows else None
+    except Exception:  # noqa: BLE001
+        last_index = None
+    inventory = []
+    for name, table in (("notes", "notes"), ("documents", "documents"),
+                        ("chats", "conversations")):
+        health, error = _probe_table(db, table)
+        inventory.append({
+            "name": name, "path": f"{db_path}#{table}",
+            "health": health, "error": error,
+            "last_index_update": last_index if name == "notes" else None,
+        })
+    for name, entry in _REGISTERED_STORES.items():
+        path = entry.get("path", "")
+        health = "healthy" if path and Path(path).exists() else "partial"
+        inventory.append({
+            "name": name, "path": path, "health": health, "error": None,
+            "last_index_update": None,
+        })
+    return inventory
+
+
+def write_inventory_file(db: Database, path) -> dict:
+    """Write the inventory JSON file and read it back before claiming
+    success — same proof rule as every other save."""
+    path = Path(path)
+    payload = {"generated_at": now_iso(), "stores": store_inventory(db)}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        back = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 — failure is loud
+        return {"ok": False, "path": str(path),
+                "error": f"{type(exc).__name__}: {exc}"[:300]}
+    names = {s["name"] for s in back.get("stores", [])}
+    if not {"notes", "documents", "chats"} <= names:
+        return {"ok": False, "path": str(path),
+                "error": "inventory read-back missing default stores"}
+    return {"ok": True, "path": str(path), "stores": back["stores"]}
+
+
+def integrity_check(db: Database) -> dict:
+    """Periodic integrity: stores reachable? index fresh? writes
+    reflected in the index? Any gap is reported, never hidden."""
+    stores = store_inventory(db)
+    try:
+        artifacts = db.query(
+            "SELECT COUNT(*) AS n FROM notes"
+            " WHERE tags LIKE '%artifact:%'")[0]["n"]
+        indexed = db.query(
+            "SELECT COUNT(*) AS n FROM notes"
+            " WHERE tags LIKE '%artifact-index%'")[0]["n"]
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "stores": stores, "index_fresh": False,
+                "writes_reflected": False,
+                "error": f"{type(exc).__name__}: {exc}"[:300]}
+    writes_reflected = indexed >= artifacts
+    index_fresh = writes_reflected
+    defaults_ok = all(s["health"] == "healthy" for s in stores
+                      if s["name"] in ("notes", "documents", "chats"))
+    return {"ok": bool(defaults_ok and index_fresh and writes_reflected),
+            "stores": stores, "index_fresh": index_fresh,
+            "writes_reflected": writes_reflected,
+            "artifact_notes": artifacts, "index_notes": indexed}

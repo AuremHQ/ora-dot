@@ -76,9 +76,10 @@ def test_audit_write_event_but_store_empty_not_never_persisted(tmp_path):
         target="conv-7", detail="list note 42 index 43 phone link list",
         status="ok")
     result = persistence.recover(db, "phone link list")
-    assert result["status"] == "NOT_FOUND_COMPLETE"
+    # Phase 3 supersedes: audit write + empty store = incident
+    assert result["status"] == "DATA_LOSS_INCIDENT"
     assert result["confidence"] != "LIKELY_NEVER_PERSISTED"
-    assert result["confidence"] == "INCONCLUSIVE"
+    assert result["confidence"] == "DATA_LOSS_INCIDENT"
     assert result["audit_write_events"], "audit write-event must be reported"
     assert result["question"]
 
