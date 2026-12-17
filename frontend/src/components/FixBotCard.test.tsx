@@ -78,3 +78,14 @@ describe("FixBotCard", () => {
     expect(container.firstChild).toBeNull();
   });
 });
+
+describe("FixBotCard flicker/overlap fix", () => {
+  it("forge popup ke neeche rehta hai (top overlap nahi)", async () => {
+    mockFetch([ev()]);
+    render(<FixBotCard />);
+    const card = await screen.findByLabelText("Fix bot status");
+    expect(
+      parseInt((card as HTMLElement).style.top, 10),
+    ).toBeGreaterThanOrEqual(140);
+  });
+});

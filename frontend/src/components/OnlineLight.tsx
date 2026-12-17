@@ -47,6 +47,39 @@ const DOT_COLOUR: Record<LightState, string> = {
 export default function OnlineLight() {
   const [state, setState] = useState<LightState>("yellow");
   const fails = useRef(0);
+  // Flicker fix (Teji video 2026-12-17): latency 1500ms threshold ke
+  // aas-paas ghumti thi to light har 5s poll par Online/Slow flip
+  // hoti thi aur poori screen fluctuate lagti thi. Slow-yellow aur
+  // wapas green dono ke liye 2 lagatar same sample chahiye; akela
+  // slow/fast sample flip nahi karega. Fail/red turant rehta hai
+  // (2 fail pehle se hi debounce hai).
+  const stateRef = useRef<LightState>("yellow");
+  const confirmed = useRef(false);
+  const pending = useRef<{ state: LightState; count: number } | null>(
+    null,
+  );
+
+  const apply = (next: LightState, debounced: boolean) => {
+    if (next === stateRef.current) {
+      pending.current = null;
+      confirmed.current = true;
+      return;
+    }
+    if (debounced && confirmed.current && stateRef.current !== "red") {
+      const count =
+        pending.current?.state === next
+          ? pending.current.count + 1
+          : 1;
+      if (count < 2) {
+        pending.current = { state: next, count };
+        return;
+      }
+    }
+    pending.current = null;
+    confirmed.current = true;
+    stateRef.current = next;
+    setState(next);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -71,15 +104,16 @@ export default function OnlineLight() {
         const latency = Date.now() - started;
         fails.current = 0;
         if (!alive) return;
-        setState(
+        apply(
           data.ollama_available && latency <= SLOW_MS
             ? "green"
             : "yellow",
+          true,
         );
       } catch {
         fails.current += 1;
         if (!alive) return;
-        setState(fails.current >= 2 ? "red" : "yellow");
+        apply(fails.current >= 2 ? "red" : "yellow", false);
       } finally {
         window.clearTimeout(timer);
       }
@@ -105,11 +139,20 @@ export default function OnlineLight() {
         position: "fixed",
         right: 12,
         // Composer ke upar, corner me.
-        bottom: 110,
+        // Generating dock (Stop) + composer ke upar — pehle 110
+        // par Stop button se takrata tha (video proof).
+        bottom: 196,
         // Popups (forge 9999, menus 60) se neeche.
         zIndex: 30,
         display: "flex",
         alignItems: "center",
+        justifyContent: "center",
+        // Fixed width: Online/Slow hai/Offline label badalne par
+        // pill ki width jump nahi karegi.
+        width: 96,
+        boxSizing: "border-box",
+        pointerEvents: "none",
+        contain: "layout paint",
         gap: 6,
         padding: "4px 10px",
         margin: 0,
