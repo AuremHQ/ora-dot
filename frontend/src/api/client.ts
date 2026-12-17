@@ -1567,16 +1567,59 @@ function csrfHeaders(): Record<string, string> {
   return match ? { "x-csrf-token": decodeURIComponent(match[1]) } : {};
 }
 
+// Dot server tak baat hi nahi pahunchi (server band / restart ho
+// raha hai / PC so gaya). Raw "TypeError: Failed to fetch" user ko
+// kabhi na dikhe — ye saaf wajah wala error jaye (Teji screenshot
+// 2026-12-16: Settings me naya token add karte hi wahi raw line).
+export class DotServerDownError extends Error {
+  constructor() {
+    super(
+      "Dot server tak baat nahi pahunchi — Dot band hai ya restart " +
+        "ho raha hai. Kuch second ruk kar dobara try karo; jo likha " +
+        "tha wo box me hi hai, gaya nahi.",
+    );
+    this.name = "DotServerDownError";
+  }
+}
+
+/** Kisi bhi pakde gaye error ko user ke samajhne wali ek line me
+ * badlo. Server-down aur HTTP wajah saaf dikhe, raw TypeError kabhi
+ * nahi. */
+export function friendlyError(e: unknown): string {
+  if (e instanceof DotServerDownError) return e.message;
+  if (e instanceof Error && e.message.startsWith("HTTP ")) return e.message;
+  if (e instanceof TypeError) return new DotServerDownError().message;
+  return "Kuch gadbad ho gayi — dobara try karo.";
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
-  const r = await fetch(path, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(method !== "GET" && method !== "HEAD" ? csrfHeaders() : {}),
-      ...((init?.headers as Record<string, string>) ?? {}),
-    },
-  });
+  // Sirf idempotent GET/HEAD retry hon — server restart window
+  // (deploy/watchdog) me list/refresh khud theek ho jaye. POST/PUT/
+  // DELETE retry NAHI: vault create plain INSERT hai, andha retry
+  // duplicate row bana sakta hai; user ko saaf wajah milegi aur wo
+  // khud dobara dabayega.
+  const retryable = method === "GET" || method === "HEAD";
+  const attempts = retryable ? 3 : 1;
+  let r: Response | undefined;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      r = await fetch(path, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          ...(method !== "GET" && method !== "HEAD" ? csrfHeaders() : {}),
+          ...((init?.headers as Record<string, string>) ?? {}),
+        },
+      });
+      break;
+    } catch (e) {
+      if (e instanceof Error && e.name === "AbortError") throw e;
+      if (attempt >= attempts) throw new DotServerDownError();
+      await new Promise((resolve) => setTimeout(resolve, 800 * attempt));
+    }
+  }
+  if (!r) throw new DotServerDownError();
   if (!r.ok) {
     // The server's plain error sentence, when it sent one — a bare
     // "HTTP 403" tells the user nothing; "Windows Hello check
