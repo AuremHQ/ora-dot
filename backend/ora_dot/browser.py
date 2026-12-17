@@ -56,7 +56,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from . import audit
 from .config import Settings
@@ -69,15 +69,26 @@ _WORKER_START_TIMEOUT = 90
 # unspecified, and reserved are not routable on the public internet,
 # so no legitimate public name resolves into them.
 _BLOCKED_NETWORKS = (
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("100.64.0.0/10"),  # CGNAT
-    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("0.0.0.0/8"),        # unspecified / software
+    ipaddress.ip_network("127.0.0.0/8"),      # loopback
+    ipaddress.ip_network("10.0.0.0/8"),       # RFC 1918
+    ipaddress.ip_network("172.16.0.0/12"),    # RFC 1918
+    ipaddress.ip_network("192.168.0.0/16"),   # RFC 1918
+    ipaddress.ip_network("169.254.0.0/16"),   # link-local / metadata
+    ipaddress.ip_network("100.64.0.0/10"),    # CGNAT
+    ipaddress.ip_network("::1/128"),          # IPv6 loopback
+    ipaddress.ip_network("fc00::/7"),         # IPv6 unique-local
+    ipaddress.ip_network("fe80::/10"),        # IPv6 link-local
 )
 
 
 def _is_blocked_address(ip: ipaddress._BaseAddress) -> bool:
+    # An IPv4-mapped / 6to4 IPv6 address reaches the embedded IPv4
+    # address, so judge it by that address, not by the wrapper.
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is not None:
+            return _is_blocked_address(embedded)
     if (ip.is_loopback or ip.is_link_local or ip.is_multicast
             or ip.is_unspecified or ip.is_reserved):
         return True
@@ -89,6 +100,198 @@ def _is_blocked_address(ip: ipaddress._BaseAddress) -> bool:
 
 class BrowserError(Exception):
     """The browser worker failed, refused, or could not be reached."""
+
+
+# --- SSRF URL canonicalization (Fix Pack v2 Fix1) ---------------------
+# One canonical form decides AND navigates: percent-decode (repeatedly,
+# so double-encoding cannot hide a dot segment), backslash -> slash,
+# scheme/host lowercased, numeric IPv4 spellings (2130706433,
+# 0x7f000001, 0177.0.0.1, 127.1) folded to dotted-quad, dot segments
+# resolved. The demo exception compares against this form exactly, so
+# ``/demo/invoices/../../api/health`` canonicalizes to ``/api/health``
+# and never matches. Path case is NOT folded: /DEMO/INVOICES is a
+# different path and does not match the demo exception either.
+
+_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):(.*)$", re.DOTALL)
+_NUMERIC_PART_RE = re.compile(r"^(0[xX][0-9A-Fa-f]+|[0-9]+)$")
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$")
+
+
+def _percent_decode_repeatedly(text: str) -> str:
+    for _ in range(5):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def _parse_numeric_ipv4(host: str):
+    """inet_aton-style IPv4 spellings -> IPv4Address, else None when
+    the host is a name. A numeric-looking but invalid host raises:
+    browsers would still try to read it as an address."""
+    parts = host.split(".")
+    if not all(_NUMERIC_PART_RE.match(part) for part in parts):
+        return None
+    if len(parts) > 4:
+        raise BrowserError(f"invalid numeric host '{host}'")
+    values = []
+    for part in parts:
+        try:
+            if part.lower().startswith("0x"):
+                values.append(int(part, 16))
+            elif len(part) > 1 and part.startswith("0"):
+                values.append(int(part, 8))
+            else:
+                values.append(int(part, 10))
+        except ValueError:
+            raise BrowserError(f"invalid numeric host '{host}'") from None
+    if any(v > 255 for v in values[:-1]):
+        raise BrowserError(f"invalid numeric host '{host}'")
+    last_max = 256 ** (5 - len(values))
+    if values[-1] >= last_max:
+        raise BrowserError(f"invalid numeric host '{host}'")
+    addr = values[-1]
+    for i, v in enumerate(values[:-1]):
+        addr += v << (8 * (3 - i))
+    return ipaddress.IPv4Address(addr)
+
+
+def _canonical_host(raw_host: str):
+    """(host-for-URL, ip-or-None, hostname-or-None)."""
+    if not raw_host:
+        raise BrowserError("URL has no host")
+    if "%" in raw_host and ":" in raw_host:
+        raise BrowserError("IPv6 zone ids are not allowed in URLs")
+    host = _percent_decode_repeatedly(raw_host).lower().rstrip(".")
+    if not host or host.startswith(".") or ".." in host:
+        raise BrowserError(f"invalid host '{raw_host}'")
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in host):
+        raise BrowserError(f"invalid host '{raw_host}'")
+    if ":" in host:  # IPv6 literal (brackets already stripped)
+        try:
+            ip = ipaddress.IPv6Address(host)
+        except ValueError:
+            raise BrowserError(f"invalid IPv6 host '{raw_host}'") from None
+        return f"[{ip.compressed}]", ip, None
+    numeric = _parse_numeric_ipv4(host)
+    if numeric is not None:
+        return str(numeric), numeric, None
+    # A name: IDNA-fold non-ASCII labels, reject anything else odd.
+    labels = []
+    for label in host.split("."):
+        if not label:
+            raise BrowserError(f"invalid host '{raw_host}'")
+        if not label.isascii():
+            try:
+                label = label.encode("idna").decode("ascii")
+            except (UnicodeError, ValueError):
+                raise BrowserError(
+                    f"invalid host '{raw_host}'") from None
+        if not _HOST_LABEL_RE.match(label):
+            raise BrowserError(f"invalid host '{raw_host}'")
+        labels.append(label)
+    hostname = ".".join(labels)
+    return hostname, None, hostname
+
+
+def _remove_dot_segments(path: str) -> str:
+    trailing = path.endswith(("/", "/.", "/.."))
+    out: list[str] = []
+    for segment in path.split("/"):
+        if segment == ".":
+            continue
+        if segment == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(segment)
+    resolved = "/".join(out)
+    if not resolved.startswith("/"):
+        resolved = "/" + resolved
+    if trailing and not resolved.endswith("/"):
+        resolved += "/"
+    return resolved or "/"
+
+
+def _canonicalize_url_parts(url: str):
+    """(canonical_url, ip-or-None, hostname-or-None).
+
+    Raises BrowserError for anything that is not a well-formed
+    http(s) URL. Embedded credentials are refused outright: they
+    only serve to disguise which host is really being opened."""
+    raw = str(url or "").replace("\t", "").replace("\r", "") \
+        .replace("\n", "").strip(" \x00\x1f")
+    if not raw:
+        raise BrowserError("URL is empty")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise BrowserError("URL contains control characters")
+    # Backslash is a slash to browsers in scheme/authority/path, but
+    # a literal in query/fragment: fold it only before ? or #.
+    cut = len(raw)
+    for mark in ("?", "#"):
+        idx = raw.find(mark)
+        if idx != -1:
+            cut = min(cut, idx)
+    head, tail = raw[:cut].replace("\\", "/"), raw[cut:]
+    m = _SCHEME_RE.match(head)
+    if not m:
+        raise BrowserError(
+            "only http(s) URLs can be opened, got scheme ''")
+    scheme, rest = m.group(1).lower(), m.group(2)
+    if scheme not in ("http", "https"):
+        raise BrowserError(
+            f"only http(s) URLs can be opened, got scheme '{scheme}'")
+    if not rest.startswith("//"):
+        raise BrowserError("URL has no host")
+    authority, _, path = rest[2:].partition("/")
+    path = "/" + path
+    if "@" in authority:
+        raise BrowserError(
+            "URLs with embedded credentials are not allowed")
+    port = None
+    if authority.startswith("["):
+        end = authority.find("]")
+        if end == -1:
+            raise BrowserError("invalid IPv6 host in URL")
+        raw_host, port_part = authority[1:end], authority[end + 1:]
+        if port_part:
+            if not port_part.startswith(":"):
+                raise BrowserError("invalid authority in URL")
+            port_part = port_part[1:]
+        else:
+            port_part = ""
+    elif ":" in authority:
+        raw_host, _, port_part = authority.rpartition(":")
+        if ":" in raw_host:
+            raise BrowserError("invalid authority in URL")
+    else:
+        raw_host, port_part = authority, ""
+    if port_part:
+        if not port_part.isdigit():
+            raise BrowserError(f"invalid port '{port_part}'")
+        port = int(port_part)
+        if not 1 <= port <= 65535:
+            raise BrowserError(f"invalid port '{port_part}'")
+    host_for_url, ip, hostname = _canonical_host(raw_host)
+    if (scheme, port) in (("http", 80), ("https", 443)):
+        port = None
+    decoded_path = _percent_decode_repeatedly(path).replace("\\", "/")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded_path):
+        raise BrowserError("URL path contains control characters")
+    canonical_path = quote(
+        _remove_dot_segments(decoded_path),
+        safe="/:@!$&'()*+,;=~-._")
+    canonical = f"{scheme}://{host_for_url}"
+    if port is not None:
+        canonical += f":{port}"
+    canonical += canonical_path + tail
+    return canonical, ip, hostname
+
+
+def _canonicalize_url(url: str) -> str:
+    """The one normalized form of a URL (see _canonicalize_url_parts)."""
+    return _canonicalize_url_parts(url)[0]
 
 
 # --- Phase 5: per-bot sandbox -------------------------------------------
@@ -166,29 +369,40 @@ def _annotate(result: dict, bot_id: str) -> dict:
     return result
 
 
-def _validate_public_url(url: str) -> None:
-    """Only public http(s) URLs. Raises BrowserError otherwise."""
-    parsed = urlparse(str(url or ""))
-    if parsed.scheme not in ("http", "https"):
-        raise BrowserError(
-            f"only http(s) URLs can be opened, got scheme '{parsed.scheme}'")
-    host = parsed.hostname
-    if not host:
-        raise BrowserError("URL has no host")
+def _validate_public_url(url: str) -> str:
+    """Only public http(s) URLs. Raises BrowserError otherwise and
+    returns the canonical URL, which is the form that must navigate
+    (so the browser cannot reinterpret a spelling we approved).
+
+    IP literals are judged directly. Names are resolved and EVERY
+    resolved address is rechecked: one non-public answer blocks the
+    URL, however public the name looks."""
+    canonical, ip, hostname = _canonicalize_url_parts(url)
+    if ip is not None:
+        if _is_blocked_address(ip):
+            raise BrowserError(
+                f"'{ip}' is a non-public address and is not allowed "
+                "in the browser")
+        return canonical
+    host = hostname or ""
     if host == "localhost" or host.endswith(".localhost"):
         raise BrowserError("localhost URLs are not allowed in the browser")
     try:
         infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
+    except (socket.gaierror, UnicodeError):
         raise BrowserError(f"cannot resolve host '{host}'") from None
+    if not infos:
+        raise BrowserError(f"cannot resolve host '{host}'")
     for info in infos:
         try:
-            ip = ipaddress.ip_address(info[4][0])
+            resolved = ipaddress.ip_address(info[4][0])
         except ValueError:
-            continue
-        if _is_blocked_address(ip):
             raise BrowserError(
-                f"'{host}' resolves to a non-public address ({ip})")
+                f"'{host}' resolved to an unreadable address") from None
+        if _is_blocked_address(resolved):
+            raise BrowserError(
+                f"'{host}' resolves to a non-public address ({resolved})")
+    return canonical
 
 
 def _proxy_config() -> dict | None:
@@ -512,6 +726,7 @@ class BrowserWorker:
         # and take over for login/2FA (Dec 15 GitHub issue). A
         # headless worker flips to headed first (restart), unless
         # the machine is configured headless-only.
+        url = _validate_public_url(url)
         if getattr(self.settings, "browser_headed", True) and not (
                 self.running and self.headed):
             self.start(headed=True)
@@ -551,6 +766,7 @@ class BrowserWorker:
                           "press_enter": press_enter is True})
 
     def download(self, url: str, downloads_dir: Path) -> dict:
+        url = _validate_public_url(url)
         return self.send({"cmd": "download", "url": url,
                           "downloads_dir": str(downloads_dir)})
 
@@ -880,7 +1096,7 @@ def open_page(db: Database, settings: Settings, url: str,
     timer = audit.Timer()
     try:
         if not _is_browser_use(settings):
-            _validate_public_url(url)
+            url = _validate_public_url(url)
         drv = get_driver(settings, bot)
         result = _with_visible(drv.open(url), drv)
     except BrowserError as e:
@@ -1036,7 +1252,7 @@ def download_file(db: Database, settings: Settings, url: str,
     timer = audit.Timer()
     try:
         if not _is_browser_use(settings):
-            _validate_public_url(url)
+            url = _validate_public_url(url)
         downloads.mkdir(parents=True, exist_ok=True)
         result = get_driver(settings, bot).download(url, downloads)
         if result.get("ok"):
