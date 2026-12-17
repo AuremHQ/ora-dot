@@ -474,3 +474,65 @@ def test_substitution_command_asks_for_a_card_and_does_not_run(tmp_path):
                  gate=gate)
     assert r["ok"] is False and r.get("approval_id")
     assert not marker.exists()
+
+
+# ---- approval #110: PowerShell syntax must not land in cmd.exe ----------
+# Screenshot 2026-12-17: model wrote a PowerShell if/Test-Path command
+# without choosing shell=powershell, `auto` sent it to cmd.exe, and it
+# died with '"C:\Users\tejis\aurem\.git") was unexpected at this time'.
+
+_PS_110 = ('if (Test-Path "C:\\Users\\tejis\\aurem\\.git") '
+           '{ echo "GIT-EXISTS" } else { echo "GIT-MISSING" }; '
+           'echo "---"; if (Test-Path "C:\\Users\\tejis\\aurem\\.git") '
+           '{ Get-Item "C:\\Users\\tejis\\aurem\\.git" | '
+           'Select-Object Mode,Length } else { echo "no .git dir" }')
+
+
+def test_auto_shell_routes_powershell_syntax_to_powershell():
+    argv = shell_run.build_argv(_PS_110, "auto")
+    assert isinstance(argv, list), argv
+    assert argv[0].lower().startswith(("powershell", "pwsh"))
+    assert argv[-1] == _PS_110
+
+
+@pytest.mark.parametrize("cmd", [
+    "Get-ChildItem C:\\Users\\tejis",
+    "Get-Process | Select-Object Name,Id",
+    "$env:PATH",
+    "Get-Content notes.txt | Where-Object { $_ -match 'x' }",
+    "if ($x -eq 1) { Write-Host yes }",
+])
+def test_auto_shell_detects_common_powershell(cmd):
+    argv = shell_run.build_argv(cmd, "auto")
+    assert isinstance(argv, list) and argv[-1] == cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo hi",
+    "dir C:\\Users\\tejis",
+    "echo %PATH%",
+    "if exist C:\\Users\\tejis\\aurem\\.git echo GIT-EXISTS",
+    "git status",
+    "ls -la",
+    "echo Hello-World",
+])
+def test_auto_shell_leaves_plain_cmd_and_bash_alone(cmd):
+    assert shell_run.build_argv(cmd, "auto") == cmd
+
+
+def test_guard_text_agrees_with_auto_powershell_routing():
+    text = shell_run.guard_text({"command": _PS_110})
+    assert text.startswith('powershell -Command "')
+    # the wall still judges the real inner command, not a free read
+    assert guard.classify(text) != "read"
+    danger = shell_run.guard_text(
+        {"command": "Remove-Item x -Recurse -Force"})
+    assert guard.classify(danger) == "dangerous"
+    assert shell_run.guard_text({"command": "echo hi"}) == "echo hi"
+
+
+def test_explicit_cmd_with_powershell_syntax_also_reroutes():
+    argv = shell_run.build_argv(_PS_110, "cmd")
+    assert isinstance(argv, list) and argv[-1] == _PS_110
+    text = shell_run.guard_text({"command": _PS_110, "shell": "cmd"})
+    assert text.startswith('powershell -Command "')
