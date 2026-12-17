@@ -82,6 +82,7 @@ import StructuredAnswer, {
   messageExportText,
   sourcesFromActions,
 } from "./components/StructuredAnswer";
+import Markdown from "./components/Markdown";
 import ForgeProgressPopup from "./components/ForgeProgressPopup";
 import FixBotCard from "./components/FixBotCard";
 import OnlineLight from "./components/OnlineLight";
@@ -3684,19 +3685,37 @@ function AppMain() {
                           text that is still arriving. Part E G46: the
                           stream is a live region, so screen readers
                           hear the reply as it arrives. */}
-                      {(liveText || running.partial_reply) && (
-                        <p
-                          style={{ marginTop: 8, whiteSpace: "pre-wrap" }}
-                          aria-live="polite"
-                          aria-atomic="false"
-                          aria-label="Dot is replying"
-                        >
-                          {liveText || running.partial_reply}
-                          <span className="live-cursor" aria-hidden="true">
-                            ▍
-                          </span>
-                        </p>
-                      )}
+                      {/* Teji 2026-12-17 18:44: reply start hote hi
+                          robo apni jagah place ho, phir likhna
+                          start. Live text wahi Markdown render jo
+                          final message ka hai — streaming aur final
+                          ka visualization ek jaisa, badalta nahi. */}
+                      <div
+                        style={{ marginTop: 8 }}
+                        aria-live="polite"
+                        aria-atomic="false"
+                        aria-label="Dot is replying"
+                      >
+                        <img
+                          className="header-logo"
+                          src="/icon-192.png"
+                          alt=""
+                          data-testid="reply-robo"
+                        />
+                        {(liveText || running.partial_reply) && (
+                          <>
+                            <Markdown
+                              text={liveText || running.partial_reply}
+                            />
+                            <span
+                              className="live-cursor"
+                              aria-hidden="true"
+                            >
+                              ▍
+                            </span>
+                          </>
+                        )}
+                      </div>
                       {/* Part E spec 18: the live tool-call trace —
                           one quiet line per call as it happens. The
                           polled run.tool_trace backs up the SSE. */}
