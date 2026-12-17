@@ -17,7 +17,7 @@ consent + token row). Outlook is registered here as ``planned``
 so the pane says so honestly instead of pretending it exists.
 """
 
-from . import gmail, google_calendar
+from . import gmail, google_calendar, social_accounts
 from .config import Settings
 from .database import Database
 
@@ -29,10 +29,33 @@ _KNOWN = {
 }
 
 
+def _instagram_status(settings: Settings) -> dict:
+    accounts = [a for a in social_accounts.list_accounts(settings.data_dir)
+                if a["platform"] == "instagram"]
+    return {
+        "configured": True,
+        "connected": bool(accounts),
+        "account": accounts[0]["account_id"] if accounts else None,
+        "setup_steps": ([] if accounts else
+                        [("Add the Instagram account in Settings "
+                          "(account + credential go to the vault).")]),
+    }
+
+
 def list_connectors(settings: Settings, db: Database) -> list[dict]:
     out = []
     for name, (module, label, capabilities) in _KNOWN.items():
-        st = module.status(settings, db)
+        try:
+            st = module.status(settings, db)
+        except Exception as e:  # noqa: BLE001 — one broken
+            # connector must not kill the whole pane; say so honestly.
+            out.append({
+                "name": name, "label": label,
+                "capabilities": capabilities, "configured": False,
+                "connected": False, "account": None, "status": "error",
+                "setup_steps": [f"Status check failed: {e}"],
+            })
+            continue
         out.append({
             "name": name,
             "label": label,
@@ -45,14 +68,24 @@ def list_connectors(settings: Settings, db: Database) -> list[dict]:
                        else "not_connected"),
             "setup_steps": st.get("setup_steps") or [],
         })
+    ig = _instagram_status(settings)
     out.append({
-        "name": "outlook-imap",
-        "label": "Outlook / IMAP",
-        "capabilities": ["read", "search", "draft", "send"],
-        "configured": False,
-        "connected": False,
-        "account": None,
-        "status": "planned",
-        "setup_steps": ["Planned follow-up (item 8.3) — not built yet."],
+        "name": "instagram", "label": "Instagram",
+        "capabilities": ["post"],
+        "configured": ig["configured"], "connected": ig["connected"],
+        "account": ig["account"],
+        "status": "connected" if ig["connected"] else "not_connected",
+        "setup_steps": ig["setup_steps"],
     })
+    for name, label, caps, note in (
+            ("facebook", "Facebook", ["post"],
+             "Planned — no Facebook connector built yet."),
+            ("outlook-imap", "Outlook / IMAP",
+             ["read", "search", "draft", "send"],
+             "Planned follow-up (item 8.3) — not built yet.")):
+        out.append({
+            "name": name, "label": label, "capabilities": caps,
+            "configured": False, "connected": False, "account": None,
+            "status": "planned", "setup_steps": [note],
+        })
     return out
