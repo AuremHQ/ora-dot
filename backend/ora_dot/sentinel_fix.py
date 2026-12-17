@@ -469,6 +469,10 @@ class SentinelFixer:
             for record in records:
                 if record.get("disposition") != "job":
                     continue
+                # v5 S4 defence: non-CODE khaana proposal-only hai,
+                # purani state me job pada ho to bhi claim kabhi nahi.
+                if (record.get("triage_tag") or "CODE") != "CODE":
+                    continue
                 status = record.get("status") or "waiting"
                 attempts = int(record.get("attempts", 0))
                 if status == "claimed":
