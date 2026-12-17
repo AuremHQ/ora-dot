@@ -47,6 +47,13 @@ _LIVE_CHAT_RUN: dict[int, str] = {}
 # WHY: Dot hit a wall it cannot get through, and the user has to take
 # over in the browser. It is never reported as 'done'.
 TERMINAL_STATUSES = ("stopped", "done", "failed", "needs_user")
+# G11: a hung model turn must not leave the run 'running' forever.
+# One turn gets this long (a slow local model can take minutes);
+# past it the run fails honestly and is retryable.
+TURN_TIMEOUT_SECONDS = 600
+# G11: a running run with no step activity for this long is shown
+# as slow/stuck instead of a plain spinner.
+STUCK_AFTER_SECONDS = 300
 _URL_HOST_RE = re.compile(r"https?://([^/:\s]+)")
 
 
@@ -114,6 +121,32 @@ def derive_start_url(task: str) -> str | None:
     return None
 
 
+def _parse_iso(value) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _activity(row, steps: list) -> tuple[int, str, bool]:
+    """(elapsed_seconds, last_activity_at, stuck) for a run row.
+    Last activity is the newest step timestamp, else creation.
+    Stuck = still running, no activity for STUCK_AFTER_SECONDS."""
+    now = datetime.now(UTC)
+    created = _parse_iso(row["created_at"]) or now
+    finished = _parse_iso(row["finished_at"]) if row["finished_at"] else None
+    elapsed = max(0, round(((finished or now) - created).total_seconds()))
+    last = created
+    for step in steps:
+        at = _parse_iso((step or {}).get("at"))
+        if at and at > last:
+            last = at
+    stuck = (row["status"] == "running"
+             and (now - last).total_seconds() > STUCK_AFTER_SECONDS)
+    return elapsed, last.isoformat(), stuck
+
+
 def _progress_message(status: str, steps: list, start_url, detail: str) -> str:
     if status == "failed":
         return detail or "The run failed."
@@ -149,6 +182,21 @@ def _public(row) -> dict:
             break
     status = row["status"]
     detail = row["detail"] or ""
+    elapsed, last_activity_at, stuck = _activity(row, steps)
+    # G5 handoff verification: 'done' is only verified when a real
+    # browser step succeeded; the model's word alone is labelled.
+    verified = any(s.get("ok") for s in steps)
+    outstanding = list(summary.get("outstanding", []))
+    if status == "done" and not verified and not any(
+            "unverified" in str(o).lower() for o in outstanding):
+        outstanding.append(
+            "No successful browser step was recorded — "
+            "this result is unverified.")
+    message = _progress_message(status, steps, start_url, detail)
+    if stuck:
+        message = (f"Slow hai — {elapsed // 60} min se koi naya step "
+                   "nahi aaya, run stuck lag raha hai. Stop karke "
+                   "Retry kar sakte ho.")
     return {
         "id": row["id"],
         "task": row["task"],
@@ -161,7 +209,11 @@ def _public(row) -> dict:
         "confirmation": summary.get("confirmation", ""),
         "model_said": summary.get("model_said", {}),
         "downloads": summary.get("downloads", []),
-        "outstanding": summary.get("outstanding", []),
+        "outstanding": outstanding,
+        "verified": verified,
+        "elapsed_seconds": elapsed,
+        "last_activity_at": last_activity_at,
+        "stuck": stuck,
         "approvals_granted": summary.get("approvals_granted", 0),
         "approvals_denied": summary.get("approvals_denied", 0),
         "seconds": summary.get("seconds", 0),
@@ -175,7 +227,9 @@ def _public(row) -> dict:
             "turn": len(steps),
             "steps": len(steps),
             "status": status,
-            "message": _progress_message(status, steps, start_url, detail),
+            "message": message,
+            "stuck": stuck,
+            "elapsed_seconds": elapsed,
         },
         "error": detail if status in ("failed", "needs_user") else "",
         "retryable": status in ("failed", "stopped", "needs_user"),
@@ -327,6 +381,7 @@ def _sanitise_action(action: dict, turn: int) -> dict:
             .rstrip("/").rsplit("/", 1)[-1][:200]
     return {
         "turn": turn,
+        "at": _now_iso(),
         "tool": action.get("tool", ""),
         "what": _step_what(action, result),
         "args": args,
@@ -385,6 +440,7 @@ def build_summary(db: Database, run_id: int, structured: dict | None,
     except ValueError:
         seconds = 0
     summary = {
+        "verified": any(s.get("ok") for s in steps),
         "steps": len(steps),
         "seconds": seconds,
         "approvals_granted": granted,
@@ -515,11 +571,24 @@ async def drive_run(db: Database, settings: Settings, adapter,
                 bot_id=(run_bot or {}).get("id"))
             if chat_run is not None:
                 _LIVE_CHAT_RUN[run_id] = chat_run.id
-            result = await run_chat_async(
-                db, settings, adapter, message,
-                conversation_id=cid, skill_name="browser-agent",
-                actor="browser-agent", run=chat_run, gate=gate,
-                bot=run_bot)
+            try:
+                result = await asyncio.wait_for(
+                    run_chat_async(
+                        db, settings, adapter, message,
+                        conversation_id=cid, skill_name="browser-agent",
+                        actor="browser-agent", run=chat_run, gate=gate,
+                        bot=run_bot),
+                    timeout=TURN_TIMEOUT_SECONDS)
+            except TimeoutError:
+                detail = (f"Model turn timed out after "
+                          f"{TURN_TIMEOUT_SECONDS}s — the run was "
+                          "stuck, nothing more was tried. "
+                          "Tap Retry to try again.")
+                summary = build_summary(db, run_id, None, detail,
+                                        started_at)
+                summary["outstanding"] = [detail]
+                _finish(db, run_id, "failed", detail, summary)
+                return get_run(db, run_id)
             cid = result["conversation_id"]
             if row["conversation_id"] is None:
                 _set_run(db, run_id, conversation_id=cid)
