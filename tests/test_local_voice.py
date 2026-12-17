@@ -104,11 +104,11 @@ def test_stt_language_rejects_bad_asr():
 
 def test_tts_voice_map_and_punjabi_gap():
     assert local_voice.resolve_tts_voice("en") == "en_US-lessac-medium"
-    assert local_voice.resolve_tts_voice("hi") == "hi_IN-pratham-medium"
+    assert local_voice.resolve_tts_voice("hi") == "hi_IN-rohan-medium"
     # Hinglish is spoken with the Hindi voice (same mapping the
     # browser path already uses).
     assert local_voice.resolve_tts_voice("hinglish") == \
-        "hi_IN-pratham-medium"
+        "hi_IN-rohan-medium"
     # Punjabi has NO Piper voice and is not a reply language either:
     # asking for pa-IN read-aloud is refused with the valid list,
     # never silently spoken in English.

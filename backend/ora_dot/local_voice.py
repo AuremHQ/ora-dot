@@ -123,7 +123,10 @@ __all__ = [
     "available_voices",
     "detect_engines",
     "get_registry",
+    "LiveSttAdapter",
+    "LiveTtsAdapter",
     "measure_echo_false_turns",
+    "wire_live_engines",
     "pcm16_to_wav",
     "resolve_bot_voice",
     "resolve_stt_language",
@@ -157,12 +160,14 @@ ASR_TO_WHISPER = {
 }
 
 # Reply language -> Piper voice id (rhasspy/piper-voices on HF).
-# hi_IN-pratham-medium is CC BY-NC-SA 4.0. There is NO Piper Punjabi
+# G7 Jarvis: Teji selected male Piper Rohan (hi_IN-rohan-medium,
+# calm-serious variant) 2026-12-16 as the Hindi/Hinglish default.
+# There is NO Piper Punjabi
 # voice, so pa-IN is absent here on purpose — speak() must say so.
 REPLY_TO_PIPER_VOICE = {
     "en": "en_US-lessac-medium",
-    "hi": "hi_IN-pratham-medium",
-    "hinglish": "hi_IN-pratham-medium",
+    "hi": "hi_IN-rohan-medium",
+    "hinglish": "hi_IN-rohan-medium",
 }
 
 # Spike self-conversation baseline (spike_selfconv_161440.json, Nov 23):
@@ -723,6 +728,75 @@ def get_registry(data_dir: str | Path) -> EngineRegistry:
     if key not in _REGISTRIES:
         _REGISTRIES[key] = EngineRegistry(data_dir)
     return _REGISTRIES[key]
+
+
+# --- G7 Jarvis: live-voice registry wiring --------------------------------
+# live_voice has its own engine pair (register_engines) that nothing
+# in production ever called, so the live socket always refused even
+# with Piper+whisper installed. These adapters bridge the local
+# engines to the live protocols; wire_live_engines() registers them
+# ONLY when both engines are really installed — otherwise the live
+# path stays honestly unavailable. Local only, no cloud fallback.
+
+
+class LiveSttAdapter:
+    """local SttEngine -> live_voice SpeechToText protocol."""
+
+    def __init__(self, engine) -> None:
+        self._engine = engine
+        self.engine_name = engine.describe.get("engine", "local-stt")
+
+    def transcribe(self, audio: bytes, sample_rate: int,
+                   language: str) -> str:
+        result = self._engine.transcribe(
+            audio, ASR_TO_WHISPER.get(language))
+        return result.get("text", "")
+
+
+class LiveTtsAdapter:
+    """local TtsEngine -> live_voice TextToSpeech protocol.
+
+    Piper returns whole WAV; live wants PCM16 chunks. The browser
+    voice name in settings is ignored — the reply-language Piper
+    voice (Rohan for hi/hinglish) is what speaks."""
+
+    def __init__(self, engine) -> None:
+        self._engine = engine
+        self.engine_name = engine.describe.get("engine", "local-tts")
+
+    def synthesize(self, text: str, voice: str, language: str):
+        voice_id = resolve_tts_voice(
+            language if language in REPLY_LANGUAGES else "en")
+        wav = self._engine.synthesize(text, voice_id)
+        pcm = wav_to_pcm16(wav)
+        step = SAMPLE_RATE  # ~0.5 s of PCM16 per chunk
+        for i in range(0, len(pcm), step):
+            yield pcm[i:i + step]
+
+
+def wire_live_engines(data_dir, registry=None, register=None) -> bool:
+    """Register local engines into live_voice when truly installed.
+
+    Returns True only when both STT and TTS are real installed
+    engines (and, for Piper, at least one voice is downloaded).
+    Never raises into startup."""
+    try:
+        reg = registry or get_registry(data_dir)
+        if isinstance(reg.stt, UnavailableEngine) or isinstance(
+                reg.tts, UnavailableEngine):
+            return False
+        if not reg.stt.describe.get("installed") or not (
+                reg.tts.describe.get("installed")):
+            return False
+        if isinstance(reg.tts, PiperEngine) and not available_voices(
+                data_dir):
+            return False
+        if register is None:
+            from .live_voice import register_engines as register
+        register(LiveSttAdapter(reg.stt), LiveTtsAdapter(reg.tts))
+        return True
+    except Exception:
+        return False
 
 
 # --- echo-cancel: playback-state mic gate (2.13) ---------------------------
