@@ -285,3 +285,26 @@ def test_digest_reflects_draft_ready_not_waiting(tmp_path):
     assert d["waiting"] == []
     assert len(d["draft_ready"]) == 1
     assert d["draft_ready"][0]["status"] == "draft_ready"
+
+
+def test_run_once_test_edit_applies_before_red(tmp_path):
+    # G2 live proof 2026-12-17: RED ran before ANY patch edit, so
+    # on a CI-green repo the existing test always passed, RED
+    # never reproduced and no draft could ever be made. The
+    # regression-test edit must land before RED; code edits after.
+    data, repo = _setup(tmp_path)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_calc.py").write_text(
+        "import calc\n\n\ndef test_add():\n"
+        "    assert calc.add(2, 3) == -1\n")
+    patch = {"edits": [
+        {"path": "tests/test_calc.py",
+         "old": "assert calc.add(2, 3) == -1",
+         "new": "assert calc.add(2, 3) == 5"},
+        {"path": "calc.py", "old": "return a - b",
+         "new": "return a + b"}]}
+    cmd = [sys.executable, "-m", "pytest", "-q", "tests/test_calc.py"]
+    r = SentinelFixer(data, repo).run_once(
+        patch=patch, test_command=cmd, worker_id="w1")
+    assert r["status"] == "draft_ready", r
+    assert r["red"]["exit_code"] != 0 and r["green"]["exit_code"] == 0
