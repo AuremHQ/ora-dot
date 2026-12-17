@@ -246,3 +246,24 @@ def test_job_secret_redacted_before_model_and_untrusted_fenced(tmp_path):
     prompt = json.dumps(model.calls)
     assert secret not in prompt
     assert "UNTRUSTED" in prompt
+
+
+def test_prompt_lists_existing_test_paths_no_inventing(tmp_path):
+    # G2 live proof 2026-12-17: PC manual tick, model guessed
+    # tests/test_config.py twice (does not exist) -> producer
+    # refused both attempts, job escalated, draft 0. The prompt
+    # never told the model which test files exist.
+    _data, repo = _setup(tmp_path)
+    (repo / "tests" / "test_other.py").write_text(
+        "def test_other():\n    assert True\n")
+    model = FakeModel([GOOD])
+    job = {"job_id": "job-x", "fingerprint": "0123456789abcdef",
+           "title": BUG["title"], "category": "normal",
+           "event": dict(BUG)}
+    ModelProducer(model).propose(job, repo)
+    prompt = "\n".join(m["content"] for m in model.calls[0])
+    assert "Existing test files" in prompt
+    assert "tests/test_calc.py" in prompt
+    assert "tests/test_other.py" in prompt
+    assert "exactly one of the existing test files" in prompt
+    assert "do not invent" in prompt
