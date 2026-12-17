@@ -4572,33 +4572,44 @@ def save_vault_card_credential(body: VaultCardCredential,
     if not result.get("ok"):
         return result
     account = result["account"]
-    for svc in {body.platform.strip().lower(), account["site"]}:
-        credential_skip.clear(db, svc)
+    # Token save ho chuka hai. Iske baad ke step (test/record/audit)
+    # best-effort hain: inme se koi fail ho to bhi jawab ok jaye —
+    # 500 bhejkar card se "nahi hua" bulwana jhooth hoga (Teji,
+    # 2026-12-16 dusri baar).
+    test = {"status": "untested",
+            "message": "Saved — test nahi ho paya, token vault me hai.",
+            "flagged": False}
+    try:
+        for svc in {body.platform.strip().lower(), account["site"]}:
+            credential_skip.clear(db, svc)
 
-    # CV-1: test it. A token that fails is still saved — the result
-    # carries a flag, never a silent drop.
-    test = credential_check.check(
-        account["site"], body.credential, _settings(request))
-    credential_check.record(db, account["site"], account["account_id"],
-                            test)
-    credential_check.record_meta(db, account["site"],
-                                 account["account_id"], body.kind)
+        # CV-1: test it. A token that fails is still saved — the
+        # result carries a flag, never a silent drop.
+        test = credential_check.check(
+            account["site"], body.credential, _settings(request))
+        credential_check.record(db, account["site"],
+                                account["account_id"], test)
+        credential_check.record_meta(db, account["site"],
+                                     account["account_id"], body.kind)
+
+        # CV-2: a fresh token un-pauses that service.
+        paused_svc = auth_pause.service_for_site(account["site"])
+        if paused_svc:
+            auth_pause.clear(paused_svc)
+        audit.log_event(db, actor="user", kind="vault",
+                        action="card-save",
+                        target=f"{account['site']} {account['account_id']}",
+                        detail="", status="ok")
+        # The test outcome is its own event (status word only, no
+        # secret), so the card-save event keeps its empty detail.
+        audit.log_event(db, actor="user", kind="credential",
+                        action="test-on-save",
+                        target=f"{account['site']} {account['account_id']}",
+                        detail=f"test={test['status']}",
+                        status="ok" if test["status"] == "works" else "warn")
+    except Exception:  # noqa: BLE001 — save ho gaya, jawab ok hi jayega
+        pass
     result["test"] = test
-
-    # CV-2: a fresh token un-pauses that service.
-    paused_svc = auth_pause.service_for_site(account["site"])
-    if paused_svc:
-        auth_pause.clear(paused_svc)
-    audit.log_event(db, actor="user", kind="vault", action="card-save",
-                    target=f"{account['site']} {account['account_id']}",
-                    detail="", status="ok")
-    # The test outcome is its own event (status word only, no secret),
-    # so the card-save event keeps its empty detail.
-    audit.log_event(db, actor="user", kind="credential",
-                    action="test-on-save",
-                    target=f"{account['site']} {account['account_id']}",
-                    detail=f"test={test['status']}",
-                    status="ok" if test["status"] == "works" else "warn")
     return result
 
 

@@ -171,8 +171,23 @@ export default function CredentialCard({
       if (e instanceof Error && e.message.startsWith("HTTP 423")) {
         setLocked(true);
         setError("");
+      } else if (e instanceof Error && e.message.startsWith("HTTP ")) {
+        // Asli wajah dikhao (403/500/502 + server ki plain line) —
+        // generic message se Teji ko pata hi nahi chalta kya hua.
+        // Secret kabhi nahi: wajah me token ho to generic rakho.
+        const detail = e.message.includes(secret) ? "" : e.message;
+        setError(
+          detail
+            ? `Could not save — Dot server ne mana kiya (${detail}). Token box me hi hai.`
+            : "Could not save — Dot server ne mana kiya. Token box me hi hai, dobara try karo.",
+        );
       } else {
-        setError("Could not save. Try again.");
+        // Fetch hi nahi pahuncha: Dot band hai ya PC so raha hai.
+        setError(
+          "Could not save — Dot server tak baat nahi pahunchi. " +
+            "PC par Dot chalu hai ya nahi check karo, phir Save dabao. " +
+            "Token box me hi hai.",
+        );
       }
       return false;
     } finally {
