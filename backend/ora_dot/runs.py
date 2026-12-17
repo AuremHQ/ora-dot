@@ -42,6 +42,24 @@ STAGE_LABELS = {
 # reply. The partial output is never saved as a normal completed answer.
 CANCELLED_MARKER = "Cancelled — this answer was stopped before it finished."
 
+# G9 speed lane (2026-12-17 queue stall): a trivial ping ("hi", "?")
+# queued behind a 7-minute task is worthless by the time it runs, and
+# every repeat used to queue another run. Trivial queued runs expire
+# after this long; real work never expires. Chat model/settings are
+# untouched — this only stops dead pings from blocking the queue.
+STALE_TRIVIAL_TTL_MS = 180_000
+_TRIVIAL_WORDS = {"hi", "hlo", "hello", "hey", "ok", "?", "hii", "yo"}
+
+
+def is_trivial_message(message: str) -> bool:
+    """True for a bare ping with no task in it."""
+    text = (message or "").strip().lower().strip("!. ")
+    return text in _TRIVIAL_WORDS
+
+
+def _normalize_message(message: str) -> str:
+    return " ".join((message or "").strip().lower().split())
+
 
 def summarize_actions(actions: list[dict] | None) -> dict:
     """What actually ran in one turn (v2 item 15.7 — tool-calling
@@ -168,6 +186,10 @@ class Run:
         self.tool_trace: list[dict] = []
         self.task: asyncio.Task | None = None
         self._lock = threading.Lock()
+        # G9: set by the registry so public() can report the real
+        # queue position; deduped marks a repeat of a pending message.
+        self._registry: RunRegistry | None = None
+        self.deduped = False
 
     def note_first_chunk(self) -> None:
         """Stamp TTFT on the first streamed chunk of ANY kind —
@@ -305,14 +327,25 @@ class Run:
 
     # -- API shape ----------------------------------------------------------
     def public(self) -> dict:
+        # G9: real queue position — active runs created before this
+        # one. Computed live, never a stored guess.
+        ahead = (self._registry.queue_ahead(self)
+                 if self._registry is not None else 0)
         with self._lock:
+            label = STAGE_LABELS.get(self.stage, self.stage)
+            if self.stage == "queued" and ahead:
+                label = f"Queued — {ahead} kaam aage hain"
             return {
                 "run_id": self.id,
                 "conversation_id": self.conversation_id,
                 "bot_id": self.bot_id,
                 "status": self.status,
                 "stage": self.stage,
-                "stage_label": STAGE_LABELS.get(self.stage, self.stage),
+                "stage_label": label,
+                "queue_ahead": ahead,
+                "queue_position": (ahead + 1 if self.status in
+                                   ("queued", "running") else None),
+                "deduped": self.deduped,
                 "created_at": self.created_at,
                 "stage_at": dict(self.stage_at),
                 "result": self.result,
@@ -350,11 +383,62 @@ class RunRegistry:
         self._lock = threading.Lock()
         self._slot: asyncio.Lock | None = None
 
+    def queue_ahead(self, run: Run) -> int:
+        """Active runs created before ``run`` — its real wait count."""
+        with self._lock:
+            ahead = 0
+            for other in self._runs.values():
+                if other is run:
+                    break
+                if other.status in ("queued", "running") and not (
+                        other.task is not None and other.task.done()):
+                    ahead += 1
+            return ahead
+
+    def expire_stale(self) -> list[str]:
+        """Cancel trivial pings queued past the TTL. Real work and
+        anything already generating are never touched."""
+        now = _now_ms()
+        expired = []
+        with self._lock:
+            candidates = list(self._runs.values())
+        for run in candidates:
+            if (run.stage == "queued"
+                    and run.status in ("queued", "running")
+                    and is_trivial_message(run.message)
+                    and now - run.started_monotonic_ms
+                    > STALE_TRIVIAL_TTL_MS
+                    and self.queue_ahead(run) > 0):
+                run.stop_reason = "stale_expired"
+                if run.task is not None and not run.task.done():
+                    run.request_stop()
+                    run.task.cancel()
+                else:
+                    run.mark_cancelled()
+                expired.append(run.id)
+        return expired
+
     def create(self, message: str, conversation_id: str | None,
                skill: str | None, actor: str, persist: bool = True,
                bot_id: str | None = None) -> Run:
+        self.expire_stale()
+        # G9 dedupe: the same pending message in the same
+        # conversation is the same run, not a new queue entry.
+        # start() refuses to execute it twice.
+        with self._lock:
+            for other in self._runs.values():
+                if (other.status in ("queued", "running")
+                        and other.conversation_id == conversation_id
+                        and other.actor == actor
+                        and _normalize_message(other.message)
+                        == _normalize_message(message)
+                        and not (other.task is not None
+                                 and other.task.done())):
+                    other.deduped = True
+                    return other
         run = Run(message, conversation_id, skill, actor, persist=persist,
                   bot_id=bot_id)
+        run._registry = self
         with self._lock:
             self._runs[run.id] = run
             # Keep the registry bounded: drop old terminal runs first.
@@ -388,9 +472,22 @@ class RunRegistry:
         """Create the worker task and attach it, so a stop that lands in
         the same instant still finds the task to cancel."""
         with self._lock:
+            if run.task is not None and not run.task.done():
+                # G9 dedupe: this run is already executing — a repeat
+                # POST must never start the same turn twice.
+                coro.close()
+                return run.task
             task = asyncio.create_task(coro)
             run.task = task
-            return task
+        if is_trivial_message(run.message):
+            # G9: expire this ping if it is still queued at the TTL,
+            # even when no new message arrives to trigger the sweep.
+            async def _expire_later():
+                await asyncio.sleep(STALE_TRIVIAL_TTL_MS / 1000.0)
+                self.expire_stale()
+
+            asyncio.create_task(_expire_later())
+        return task
 
     def active_runs(self) -> list[Run]:
         """Runs that are queued or running right now."""
