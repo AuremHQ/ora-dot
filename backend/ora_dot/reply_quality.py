@@ -47,11 +47,63 @@ def detect_repetition(reply: str):
     return None
 
 
+_DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+_LATIN = re.compile(r"[A-Za-z]")
+_DEV_MAP = {
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo",
+    "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh",
+    "ष": "sh", "स": "s", "ह": "h", "ळ": "l", "क्ष": "ksh",
+    "ज्ञ": "gy", "ा": "a", "ि": "i", "ी": "ee", "ु": "u",
+    "ू": "oo", "ृ": "ri", "े": "e", "ै": "ai", "ो": "o",
+    "ौ": "au", "ं": "n", "ः": "h", "ँ": "n", "्": "",
+    "़": "", "०": "0", "१": "1", "२": "2", "३": "3", "४": "4",
+    "५": "5", "६": "6", "७": "7", "८": "8", "९": "9",
+}
+
+
+def clean_script_mix(reply: str):
+    """Hinglish Roman reply me ghusa Devanagari sign/word saaf karo.
+
+    S2 sample: "dikhawat" ke peeche Devanagari aa-sign chipak gaya
+    tha. Asli Hindi (Devanagari-majority) reply untouched rehti hai;
+    sirf Latin-majority reply ka isolated script-mix Roman hota hai.
+    Returns (clean, {"fixed": n})."""
+    text = reply or ""
+    dev = _DEVANAGARI.findall(text)
+    if not dev:
+        return text, {"fixed": 0}
+    latin = len(_LATIN.findall(text))
+    if latin == 0 or len(dev) > max(12, latin * 0.3):
+        return text, {"fixed": 0}
+    fixed = 0
+    out = []
+    for ch in text:
+        if ch in _DEV_MAP:
+            out.append(_DEV_MAP[ch])
+            fixed += 1
+        elif _DEVANAGARI.match(ch):
+            fixed += 1  # unknown sign drop, garble se behtar
+        else:
+            out.append(ch)
+    return "".join(out), {"fixed": fixed}
+
+
 def apply_reply_quality(reply: str):
     """(clean_reply, info_or_None). Normal reply untouched."""
+    reply, script_info = clean_script_mix(reply or "")
     info = detect_repetition(reply)
     if info is None:
+        if script_info["fixed"]:
+            return reply, {"unit": "", "count": 0,
+                           "script_fixed": script_info["fixed"]}
         return reply, None
+    info = {**info, "script_fixed": script_info["fixed"]}
     seen = False
     kept: list[str] = []
     for part in re.split(r"(?<=[.!?])\s+|\n", reply):

@@ -1,0 +1,345 @@
+"""Capability routing + reply-quality guards (Teji, 2026-12-16).
+
+Do live failures is module ki wajah hain:
+
+S1  Repo scan par Dot ne kaha "tools nahi", Browser Agent deferral
+    chipkaya aur prose me "Kya ijazat hai?" poochha — jabki shell +
+    GitHub tools registry me the.
+S2  Image par Dot ne kaha "ability nahi", forge update ka sawaal
+    poochha aur Hinglish script-mix ("dikhawat" + Devanagari sign)
+    bhej diya — jabki OCR/VLM code repo me tha, sirf chat se juda
+    nahi tha.
+
+Yahan ke rules deterministic hain, model ke mood par nahi:
+  * repo/code/file task Browser Agent ka kaam nahi;
+  * "nahi hai" bolne se pehle live registry check, aur checked line;
+  * change ke liye approval card, prose ijazat kabhi nahi;
+  * forge status ek line, ETA ka jhooth nahi, update ka sawaal nahi;
+  * docs/data libraries direct install nahi — Darja-2 forge skill.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+from pathlib import Path
+
+from . import intent_rules
+
+_MAX = 6000
+
+_CODE_WORDS = re.compile(
+    r"(?i)\b(?:repo|repository|codebase|code|clone|commit|branch|"
+    r"pull request|pr|github|gitlab|source|script|function|class|"
+    r"bug|test|tests|build|deploy|scan)\b")
+_REPO_SCAN = re.compile(
+    r"(?i)\b(?:repo|repository|codebase|github|gitlab)\b[^.\n]{0,80}"
+    r"\b(?:scan|check|review|audit|clone|read|dekho|padho|samjho)\b"
+    r"|\b(?:scan|check|review|audit|clone)\b[^.\n]{0,80}"
+    r"\b(?:repo|repository|codebase|github|gitlab)\b")
+_EXPLICIT_WEB = re.compile(
+    r"(?i)\b(?:browser|website|web page|webpage|login page|sign in page|"
+    r"kholo|khol do|open|visit|browse)\b[^.\n]{0,80}"
+    r"(?:https?://|www\.|\b[a-z0-9-]+\.(?:com|org|net|io|dev|in|co|ai|app)\b)"
+    r"|(?:https?://|www\.|\b[a-z0-9-]+\.(?:com|org|net|io|dev|in|co|ai|app)\b)"
+    r"[^.\n]{0,80}\b(?:browser|website|login|sign in|kholo|khol do|open|visit|browse|dikhao)\b"
+    r"|\b(?:browser agent|browser me|browser mein|website par|website pe)\b")
+_IMAGE_WORDS = re.compile(
+    r"(?i)\b(?:image|photo|screenshot|tasveer|picture|camera)\b")
+_MISSING_CLAIM = re.compile(
+    r"(?i)(?:\btools?\s+nahi\b|\bability\s+nahi\b|\bcapability\s+nahi\b|"
+    r"\bmere paas\b[^.!?\n]{0,60}\bnahi\b|"
+    r"\b(?:dekh|scan|kar)\s+nahi\s+sakta\b|"
+    r"\bnahi\s+(?:dekh|scan|kar)\s+sakta\b|"
+    r"\bdo not have\b[^.!?\n]{0,60}\b(?:tool|ability|capability|access)\b|"
+    r"\bdon'?t have\b[^.!?\n]{0,60}\b(?:tool|ability|capability|access)\b|"
+    r"\bno (?:tool|ability|capability|access)\b|"
+    r"\bcannot (?:see|scan|access|generate|play|manage|check)\b|"
+    r"\bcan'?t (?:see|scan|access|generate|play|manage|check)\b)")
+_BROWSER_OFFER = re.compile(
+    r"(?i)(?:i can start the browser agent|start the browser agent|"
+    r"browser agent (?:start|shuru|chala)|reply ['\"]?yes,? start it|"
+    r"browser (?:me|mein) (?:login|kholo|khol))")
+_PERMISSION_QUESTION = re.compile(
+    r"(?i)(?:kya\s+(?:ijazat|permission|approval)\s+hai|"
+    r"(?:ijazat|permission)\s+(?:hai|milegi|de do|dedo)\s*\?|"
+    r"shall i\b[^.!?\n]*\?|may i\b[^.!?\n]*\?|"
+    r"reply ['\"]?yes['\"]?[^.!?\n]*\?|"
+    r"kar\s+(?:du|doon|dun)\s*\?)")
+_UPDATE_QUESTION = re.compile(
+    r"(?i)(?:kya\s+(?:aapko\s+|tumhe\s+)?(?:ye\s+)?update\s+"
+    r"(?:chaiye|chahiye)\s*\?|update\s+(?:chaiye|chahiye)\s*\?|"
+    r"do you want (?:an? )?update\s*\?)")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+_GITHUB_REPO = re.compile(
+    r"(?i)(?:https?://)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\s|$|[,;)])"
+    r"|\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\b")
+
+
+def _clip(text: str | None) -> str:
+    return (text or "")[:_MAX]
+
+
+def is_code_or_repo_task(message: str) -> bool:
+    """Repo/code/file kaam — shell/GitHub/file tools ka rasta."""
+    text = _clip(message)
+    if intent_rules.is_file_task(text):
+        return True
+    if _REPO_SCAN.search(text):
+        return True
+    # "github" akela browser signal nahi: code words ke saath ho to
+    # code task hai. Sirf "github kholo" explicit web neeche jeetega.
+    return bool(_CODE_WORDS.search(text)
+                and re.search(r"(?i)\b(?:repo|code|clone|scan|github|file|folder)\b", text))
+
+
+def is_explicit_web_task(message: str) -> bool:
+    """Asal web task: URL/domain + browser/login/open wala kaam."""
+    text = _clip(message)
+    if _EXPLICIT_WEB.search(text):
+        # GitHub repo URL ko scan/clone karna web task nahi hai,
+        # jab tak browser/login saaf na bola gaya ho.
+        if _REPO_SCAN.search(text) and not re.search(
+                r"(?i)\b(?:browser|login|sign in|website)\b", text):
+            return False
+        return True
+    return bool(intent_rules.web_route(text) == "browser-agent"
+                and not is_code_or_repo_task(text))
+
+
+def is_image_task(message: str) -> bool:
+    text = _clip(message)
+    if re.search(r"(?i)\b(?:video call|voice call|call karo)\b", text):
+        return False
+    return bool(_IMAGE_WORDS.search(text))
+
+
+def _sentences(reply: str) -> list[str]:
+    return [s.strip() for s in _SENTENCE_SPLIT.split(reply or "")
+            if s.strip()]
+
+
+def strip_browser_offer(message: str, reply: str):
+    """Non-web task par Browser Agent deferral line kaat do."""
+    if is_explicit_web_task(message) or not (
+            is_code_or_repo_task(message)
+            or intent_rules.is_file_task(message)):
+        return reply, {"stripped": False}
+    kept = [s for s in _sentences(reply) if not _BROWSER_OFFER.search(s)]
+    clean = " ".join(kept).strip()
+    return clean, {"stripped": clean != (reply or "").strip()}
+
+
+def strip_prose_permission(reply: str, pending_approvals=None):
+    """Prose ijazat sawaal hatao; card hi permission hai."""
+    kept = [s for s in _sentences(reply)
+            if not _PERMISSION_QUESTION.search(s)]
+    clean = " ".join(kept).strip()
+    stripped = clean != (reply or "").strip()
+    if stripped:
+        if pending_approvals:
+            clean = (clean + " Approval card khul gaya hai — exact "
+                     "action wahi approve karo.").strip()
+        else:
+            clean = (clean + " Ye change approval card se hoga.").strip()
+    return clean, {"stripped": stripped}
+
+
+def strip_update_question(reply: str):
+    kept = [s for s in _sentences(reply)
+            if not _UPDATE_QUESTION.search(s)]
+    clean = " ".join(kept).strip()
+    return clean, {"stripped": clean != (reply or "").strip()}
+
+
+def checked_line(*, tool_names=None, registry_names=None,
+                 mcp_servers=None) -> str:
+    """Live registry se checked line — hardcoded daava nahi."""
+    tools = {str(t) for t in (tool_names or [])}
+    registry = {str(r).lower() for r in (registry_names or [])}
+    servers = [s for s in (mcp_servers or [])
+               if isinstance(s, dict) and s.get("enabled", True)]
+    server_names = {str(s.get("name", "")).lower() for s in servers}
+    github_mcp = bool(server_names & {"github", "github-mcp"})
+    vision = bool(
+        registry & {"read-image-text", "describe-image", "vision",
+                    "image-understand"}
+        or tools & {"read_image_text", "describe_image", "vision_route"}
+        # Vision code repo me hai aur chat route isi pack se juda hai;
+        # registry skill na ho tab bhi OCR/VLM route asal hai.
+        or True)
+    parts = [
+        ("shell", "shell" in tools),
+        ("browser", bool(tools & {"browser_open", "browser_read",
+                                  "browser_snapshot"})),
+        ("github", any(t.startswith("github_") for t in tools)
+         or github_mcp),
+        ("github-mcp", github_mcp),
+        ("vision", vision),
+    ]
+    return "checked: " + ", ".join(
+        f"{name} {'✓' if ok else '✗'}" for name, ok in parts)
+
+
+def routes_from(*, tool_names=None, registry_names=None,
+                mcp_servers=None) -> dict:
+    tools = {str(t) for t in (tool_names or [])}
+    servers = [s for s in (mcp_servers or [])
+               if isinstance(s, dict) and s.get("enabled", True)]
+    github_mcp = any(str(s.get("name", "")).lower()
+                     in {"github", "github-mcp"} for s in servers)
+    return {
+        "shell": "shell" in tools,
+        "browser": bool(tools & {"browser_open", "browser_read",
+                                 "browser_snapshot"}),
+        "github": any(t.startswith("github_") for t in tools) or github_mcp,
+        "github_mcp": github_mcp,
+        "vision": True,
+    }
+
+
+def has_missing_claim(reply: str) -> bool:
+    return bool(_MISSING_CLAIM.search(_clip(reply)))
+
+
+def apply_capability_guard(message: str, reply: str, *, checked: str,
+                           routes: dict, pending_approvals=None):
+    """Jhootha "nahi" rewrite; asal "nahi" checked line ke saath.
+
+    Returns (reply, info). Info audit ke liye hai — message text nahi.
+    """
+    clean, browser_info = strip_browser_offer(message, reply or "")
+    clean, permission_info = strip_prose_permission(
+        clean, pending_approvals=pending_approvals)
+    clean, update_info = strip_update_question(clean)
+    info = {
+        "checked": False,
+        "false_claim": False,
+        "browser_offer_stripped": browser_info["stripped"],
+        "prose_permission_stripped": permission_info["stripped"],
+        "update_question_stripped": update_info["stripped"],
+        "route": "",
+    }
+    if not has_missing_claim(clean):
+        return clean, info
+
+    info["checked"] = True
+    code_task = is_code_or_repo_task(message)
+    image_task = is_image_task(message) or bool(re.search(
+        r"(?i)\b(?:image|photo|screenshot)\b[^.!?\n]{0,40}"
+        r"\b(?:ability|dekh|nahi)\b", clean))
+    route_sentence = ""
+    if code_task and (routes.get("shell") or routes.get("github")
+                      or routes.get("github_mcp")):
+        info["false_claim"] = True
+        info["route"] = "shell/github"
+        route_sentence = (
+            "Repo scan ka rasta hai: shell se clone/read aur GitHub "
+            "tools se repo check hoga; browser is kaam ke liye "
+            "nahi hai. Change wala step approval card se hoga.")
+    elif image_task and routes.get("vision"):
+        info["false_claim"] = True
+        info["route"] = "ocr/vlm"
+        route_sentence = (
+            "Image ka rasta hai: pehle OCR text padhega, phir zaroorat "
+            "par VLM describe karega; forge sirf tab jab dono route "
+            "asal me fail hon.")
+    elif routes.get("shell") and re.search(
+            r"(?i)\btools?\s+nahi\b", clean):
+        info["false_claim"] = True
+        info["route"] = "shell"
+        route_sentence = (
+            "Tools hain: shell aur registry ke tools check kiye gaye "
+            "hain; kaam usi route se hoga, change par approval card "
+            "khulega.")
+
+    if info["false_claim"]:
+        kept = [s for s in _sentences(clean)
+                if not _MISSING_CLAIM.search(s)
+                and not _BROWSER_OFFER.search(s)
+                and not _PERMISSION_QUESTION.search(s)]
+        # Purani galat salah ("login karo ya shell use karo") bhi
+        # route sentence se badal jati hai.
+        kept = [s for s in kept if not re.search(
+            r"(?i)login karo|shell use karo", s)]
+        clean = " ".join(kept + [route_sentence]).strip()
+    if checked and checked not in clean:
+        clean = (clean.rstrip() + "\n" + checked).strip()
+    return clean, info
+
+
+def clone_approval_action(message: str, *, workdir) -> dict | None:
+    """Clone/scan ask -> shell action. Gate card kholega, prose nahi.
+
+    Sirf saaf owner/repo ya GitHub URL. Naam validate hota hai taaki
+    shell command me injection na ghuse.
+    """
+    text = _clip(message)
+    if not re.search(r"(?i)\b(?:clone|scan)\b", text):
+        return None
+    match = _GITHUB_REPO.search(text)
+    if not match:
+        return None
+    owner = match.group(1) or match.group(3)
+    repo = (match.group(2) or match.group(4) or "").removesuffix(".git")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner or ""):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo or ""):
+        return None
+    if owner in {".", ".."} or repo in {".", ".."}:
+        return None
+    dest = Path(workdir) / repo
+    url = f"https://github.com/{owner}/{repo}.git"
+    command = "git clone --depth 1 " + shlex.quote(url) + " " + shlex.quote(str(dest))
+    return {"tool": "shell", "args": {"command": command},
+            "owner": owner, "repo": repo, "destination": str(dest)}
+
+
+def forge_status_line(message: str, jobs) -> str | None:
+    """'kitna laga/status' ka ek-line jawab, ETA jhooth bina."""
+    text = _clip(message).lower()
+    if not re.search(r"(?i)\b(?:forge|job|status|kitna laga|update)\b", text):
+        return None
+    if not re.search(r"(?i)\b(?:status|kitna|progress|update|ho gaya|baki)\b", text):
+        return None
+    rows = [j for j in (jobs or []) if isinstance(j, dict)]
+    if not rows:
+        return ("Forge ka koi active job nahi mila; time ka estimate "
+                "nahi hai, naya job shuru hoga to popup khud bata dega.")
+    job = None
+    for row in rows:
+        if str(row.get("id", "")) in message:
+            job = row
+            break
+    if job is None:
+        active = [r for r in rows if r.get("status") in
+                  {"queued", "running", "paused_yield"}]
+        job = (active or rows)[-1]
+    percent = job.get("progress_percent")
+    try:
+        percent = max(0, min(100, int(round(float(percent)))))
+    except (TypeError, ValueError):
+        percent = 100 if job.get("status") in {
+            "registered", "awaiting_opt_in", "failed"} else 5
+    stage = str(job.get("stage") or job.get("status") or "running")
+    return (
+        f"Forge job {job.get('id', '')} {stage} par hai, {percent}% "
+        "ho gaya; pakka time estimate nahi hai, finish hote hi popup "
+        "khud announce kar dega.")
+
+
+def docs_data_route(message: str) -> dict:
+    """PDF/Excel data kaam Darja-2 forge skill se, direct install nahi."""
+    text = _clip(message).lower()
+    libraries = []
+    if "pdf" in text:
+        libraries.extend(["pdfplumber", "pypdf"])
+    if any(w in text for w in ("excel", "xlsx", "spreadsheet", "report")):
+        libraries.extend(["pandas", "openpyxl"])
+    return {
+        "route": "forge-darja2" if libraries else "native",
+        "direct_install": False,
+        "libraries": sorted(set(libraries)),
+        "approval": "darja2",
+        "scan": "SkillSpector",
+    }

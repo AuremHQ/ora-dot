@@ -111,8 +111,13 @@ def wants_browser_offer(message: str, prev_assistant: str,
     text = (message or "").lower()
     # A file / folder request is for the file tools, never a browser
     # offer. Loose signals ("show me", "card") need a web target.
+    # Repo/code scan bhi Browser Agent ka kaam nahi (Teji S1):
+    # shell + GitHub tools ka rasta hai. Sirf saaf browser/login/
+    # website ask par offer banta hai.
     from . import intent_rules  # local: this module also loads standalone
     if intent_rules.is_file_task(message or ""):
+        return False
+    if intent_rules.is_code_or_repo_task(message or ""):
         return False
     web = intent_rules.has_web_target(message or "")
     if any(s in text for s in task_signals

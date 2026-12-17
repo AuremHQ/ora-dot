@@ -32,6 +32,7 @@ from . import (
     audit,
     auth_pause,
     bots,
+    capability_routing,
     citations,
     claim_guard,
     context,
@@ -190,11 +191,12 @@ CAMERA_RULE = (
     "(nothing streams to the server). 'Photo lo' captures a "
     "photo into the chat as an attachment. "
     "Never say you have no camera access or ability. "
-    "Camera (live feed) "
-    "and vision (understanding a photo) are different: for "
-    "whether you can understand an attached photo, answer from "
-    "the skill list, and never claim you saw a photo you did "
-    "not actually process."
+    "Camera (live feed) and vision (understanding a photo) are "
+    "different, and both routes exist: an attached or captured "
+    "photo goes OCR first, VLM second, forge last. Never say "
+    "image dekhne ki ability nahi hai. Answer from the OCR/VLM "
+    "result in this turn, and never claim you saw a photo that "
+    "the vision route did not actually process."
 )
 
 
@@ -1255,6 +1257,7 @@ async def _run_chat_async_core(
     resume_actions: list[dict] | None = None,
     member_ctx: dict | None = None,
     member_items: list[dict] | None = None,
+    image_attachments: list[dict] | None = None,
 ) -> dict:
     """Async chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -1414,6 +1417,26 @@ async def _run_chat_async_core(
         and handoff_run_id is None
         and claim_guard.wants_browser_offer(
             message, prev_assistant, skills.BROWSER_TASK_SIGNALS))
+    # Capability self-check (Fix 2): live tool/registry/MCP state is
+    # turn ke liye ek baar check hota hai. Member ko owner ke MCP/
+    # shell routes kabhi checked line me nahi dikhte.
+    _cap_tool_names = [_tool_name(s) for s in skill_tools]
+    _cap_mcp_servers = []
+    if not _member:
+        with contextlib.suppress(Exception):
+            from . import mcp_servers as _mcp_servers
+            _cap_mcp_servers = _mcp_servers.list_servers(settings)
+    _cap_checked = capability_routing.checked_line(
+        tool_names=_cap_tool_names,
+        registry_names=list(registry.keys()),
+        mcp_servers=_cap_mcp_servers)
+    _cap_routes = capability_routing.routes_from(
+        tool_names=_cap_tool_names,
+        registry_names=list(registry.keys()),
+        mcp_servers=_cap_mcp_servers)
+    if _member:
+        _cap_routes.update({"shell": False, "github": False,
+                            "github_mcp": False})
     # P0: document/RAG mode is ON only when a document skill is
     # active, the user explicitly scoped documents in their words,
     # or (decided after the loop, below) a document search returned
@@ -1494,6 +1517,18 @@ async def _run_chat_async_core(
             "cannot open it. If you do not know which site, ask which "
             "site, then call browser_open."
         )
+    system_prompt += (
+        "\n\nCapability check for this turn (live registry): "
+        + _cap_checked
+        + ". Repo/code work goes to shell/GitHub tools, never the "
+        "Browser Agent. Never ask prose permission; a change opens "
+        "an approval card.")
+    _docs_route = capability_routing.docs_data_route(message)
+    if _docs_route["route"] == "forge-darja2" and not _member:
+        system_prompt += (
+            "\n\nPDF/Excel data work routes through a Darja-2 forge "
+            "skill (SkillSpector-scanned, approval-gated). Do not "
+            "direct-install pdfplumber/pandas/openpyxl/pypdf.")
     # Phase 3 context — what the app knows, from the local stores.
     # Only APPROVED memory is ever shown to the model; proposed items
     # are invisible until the user approves them.
@@ -1632,6 +1667,93 @@ async def _run_chat_async_core(
         # this bot's, never the main bot's by accident.
         gate.bot_id = bot_id
     pending_approvals: list[dict] = []
+    deterministic_reply = None
+    vision_result = None
+    # Vision chain (Fix 3): image bytes OCR -> VLM route se guzarte
+    # hain, model se pehle. Saved message me sirf user text hai;
+    # base64 history/context me nahi jata, sirf OCR/VLM result.
+    if image_attachments:
+        from .vision import chat as _vision_chat
+        _vision_scope = (
+            f"member:{member_ctx.get('user_id')}" if _member else "owner")
+        vision_result = await asyncio.to_thread(
+            _vision_chat.process_image_attachments,
+            settings, image_attachments, question=message,
+            scope=_vision_scope)
+        actions.append({
+            "tool": "vision_route",
+            "args": {"count": len(image_attachments),
+                     "scope": "member" if _member else "owner"},
+            "result": {"ok": bool(vision_result.get("ok")),
+                       "results": vision_result.get("results", []),
+                       "forge_needed": vision_result.get("forge_needed"),
+                       "error": vision_result.get("error", "")},
+        })
+        if vision_result.get("context"):
+            messages.insert(1, {
+                "role": "system",
+                "content": "Vision route result for the attached "
+                           "image(s). Answer from this result only; "
+                           "do not say image ability nahi hai.\n"
+                           + vision_result["context"]})
+        if persist:
+            audit.log_event(
+                db, actor=actor, kind="vision", action="route",
+                target=cid,
+                detail=json.dumps({
+                    "routes": [r.get("route") for r in
+                               vision_result.get("results", [])],
+                    "statuses": [r.get("status") for r in
+                                 vision_result.get("results", [])],
+                    "forge_needed": vision_result.get("forge_needed"),
+                }),
+                status="ok" if vision_result.get("ok") else "failed",
+                duration_ms=timer.ms())
+    # Forge status (Fix 5): ek line, ETA jhooth nahi, update sawaal
+    # nahi. Popup finish khud announce karta hai.
+    if (not _member and actor not in ("schedule", "browser-agent")
+            and re.search(r"(?i)\b(?:forge|skill ban|job)\b", message)
+            and re.search(r"(?i)\b(?:status|kitna|progress|update|baki)\b",
+                          message)):
+        _forge_jobs = []
+        with contextlib.suppress(Exception):
+            from . import forge_bridge as _forge_bridge
+            _forge_jobs = _forge_bridge.get_loop(
+                settings, adapter).status().get("jobs", [])
+        deterministic_reply = capability_routing.forge_status_line(
+            message, _forge_jobs)
+    # Clone approval (Fix 4): clone/scan ask prose ijazat nahi
+    # maangta — shell gate exact command ka approval card kholta hai.
+    if (deterministic_reply is None and not _member
+            and actor not in ("schedule", "browser-agent")
+            and "shell" in _cap_tool_names):
+        _clone = capability_routing.clone_approval_action(
+            message, workdir=settings.workdir)
+        if _clone is not None:
+            _clone_result = await asyncio.to_thread(
+                tools.run_tool, db, settings, _clone["tool"],
+                _clone["args"], actor=actor, gate=gate,
+                skill=skill.name, audit_events=persist)
+            actions.append({"tool": _clone["tool"],
+                            "args": _clone["args"],
+                            "result": _clone_result})
+            if isinstance(_clone_result, dict) and _clone_result.get("approval"):
+                pending_approvals.append(_clone_result["approval"])
+                deterministic_reply = (
+                    f"Repo {_clone['owner']}/{_clone['repo']} clone "
+                    "karne ka approval card khul gaya hai — exact "
+                    "command card par hai. Approve karte hi clone "
+                    "chalega, phir scan usi folder se hoga.")
+            elif isinstance(_clone_result, dict) and _clone_result.get("ok"):
+                messages.insert(1, {
+                    "role": "system",
+                    "content": f"Repo clone ho gaya hai: "
+                               f"{_clone['destination']}. Ab scan "
+                               "wahi folder se karo."})
+            elif isinstance(_clone_result, dict):
+                deterministic_reply = (
+                    "Clone shuru nahi ho paya: "
+                    + str(_clone_result.get("error") or "unknown error"))
     if chat_model is None:
         # Neither the configured model nor the fallback is installed:
         # a plain failure card naming both — never a crash, never a
@@ -1856,8 +1978,9 @@ async def _run_chat_async_core(
 
     # Phase 11: a message that points at nothing ("wo kholo") gets one
     # short question — no model call, no guess.
-    forced_reply = None
-    if (handoff_run_id is None and actor != "schedule"):
+    forced_reply = deterministic_reply
+    if (forced_reply is None and handoff_run_id is None
+            and actor != "schedule"):
         forced_reply = intent_rules.ambiguous_question(
             message, prev_assistant or "")
 
@@ -2474,7 +2597,23 @@ async def _run_chat_async_core(
         audit.log_event(
             db, actor=actor, kind="reply_quality",
             action="repetition_loop_cut", target=cid,
-            detail=f"sentence repeated {_loop_info['count']}x, cut to 1",
+            detail=(f"sentence repeated {_loop_info['count']}x, cut to 1; "
+                    f"script_mix_fixed={_loop_info.get('script_fixed', 0)}"),
+            status="ok", duration_ms=timer.ms())
+    # Capability guard (Fix 1/2/4/5): browser deferral, jhootha
+    # "nahi", prose ijazat aur update sawaal final boundary par
+    # deterministic saaf hote hain. Checked line audit me jati hai.
+    reply, _cap_info = capability_routing.apply_capability_guard(
+        message, reply, checked=_cap_checked, routes=_cap_routes,
+        pending_approvals=pending_approvals)
+    if persist and (_cap_info.get("checked")
+                    or _cap_info.get("browser_offer_stripped")
+                    or _cap_info.get("prose_permission_stripped")
+                    or _cap_info.get("update_question_stripped")):
+        audit.log_event(
+            db, actor=actor, kind="capability_check", action="guard",
+            target=cid,
+            detail=json.dumps({**_cap_info, "checked_line": _cap_checked}),
             status="ok", duration_ms=timer.ms())
     reply, _gap_result = gap_detection.apply_gap_gate(
         reply, message=message, registry=registry, actions=actions,
@@ -2531,6 +2670,10 @@ async def _run_chat_async_core(
             "model_fallback": model_fallback,
             "gap_check": (_gap_result.public()
                           if _gap_result is not None else None),
+            "capability_check": {**_cap_info,
+                                 "checked_line": _cap_checked},
+            "vision": (vision_result.get("results")
+                       if vision_result else None),
             # Part E spec 8: no failure on a good turn.
             "failure": None}
 
@@ -2564,6 +2707,7 @@ def run_chat(
     bot: dict | None = None,
     sim_path: str | None = None,
     sim_new_reason: str | None = None,
+    image_attachments: list[dict] | None = None,
 ) -> dict:
     """Run one chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -2583,6 +2727,7 @@ def run_chat(
             actor=actor, gate=gate, system_addendum=system_addendum,
             persist=persist, bot=bot, sim_path=sim_path,
             sim_new_reason=sim_new_reason,
+            image_attachments=image_attachments,
         ))
     # Already inside a running loop (should not happen for sync
     # callers): run the loop on a worker thread instead.
@@ -2597,5 +2742,6 @@ def run_chat(
                 actor=actor, gate=gate, system_addendum=system_addendum,
                 persist=persist, bot=bot, sim_path=sim_path,
                 sim_new_reason=sim_new_reason,
+                image_attachments=image_attachments,
             ),
         ).result()

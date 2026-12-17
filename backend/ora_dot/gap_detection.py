@@ -172,6 +172,9 @@ _REFUSAL_PHRASES = (
     "don t have access to", "do not have access to",
     "nahi kar sakta", "nahi kar sakti", "kar nahi sakta",
     "mere paas ye ability nahi", "ye ability nahi hai",
+    # S1/S2 Hinglish shapes (2026-12-16): ye gate se nikal gaye the.
+    "tools nahi", "tool nahi", "ability nahi hai", "ability nahi",
+    "mere paas nahi", "dekhne ki ability nahi", "scan nahi sakta",
     "cannot see", "can t see", "nahi dekh sakta",
     # Teji 2026-12-16: model ne self-healing/vision par in shabdon
     # me mana kiya aur gate se nikal gaya.
@@ -291,6 +294,17 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
                               "par popup me live feed khulta hai, "
                               "permission browser user se maangta "
                               "hai; mana galat hai")
+
+    # Vision route asal me chala ho to gap nahi: OCR/VLM action is
+    # turn ka saboot hai, registry me skill naam ho ya na ho.
+    if any(isinstance(a, dict)
+           and a.get("tool") in {"vision_route", "read_image_text",
+                                 "describe_image"}
+           and isinstance(a.get("result"), dict)
+           and a["result"].get("ok") is True
+           for a in actions or []):
+        return _result(NO_GAP, "rule:vision_route_ran",
+                       reason="OCR/VLM route is turn me chala hai")
 
     # 1 ABILITY_MISSING — image attach with no vision skill is the
     # named acceptance case: gap pehchano, mana mat karo.
@@ -429,17 +443,35 @@ def apply_gap_gate(reply: str, *, message: str, registry=None,
         except Exception:  # noqa: BLE001 — forge fail != chat fail
             job = None
         if job and job.get("id"):
+            percent = job.get("progress_percent")
+            try:
+                percent = max(0, min(100, int(round(float(percent)))))
+            except (TypeError, ValueError):
+                percent = 5
+            stage = job.get("stage") or job.get("status", "queued")
             sentence += (
                 f" Forge shuru kar diya hai (job {job['id']}, "
-                f"status {job.get('status', 'queued')}) — skill ban "
-                "kar test hogi, phir ye kaam usi se hoga. Update "
-                "maangne par isi job ka status milega.")
+                f"{stage}, {percent}% ho gaya) — skill ban kar test "
+                "hogi, phir ye kaam usi se hoga. Pakka time estimate "
+                "nahi hai; finish hote hi popup khud bata dega.")
         else:
             sentence += (
                 " Forge abhi shuru nahi ho paya (opt-out ya loop "
                 "band hai) — jhootha vaada nahi kar raha.")
     if result.category in (ABILITY_MISSING, ABILITY_BROKEN,
                            ABILITY_FAILED_THIS_TIME):
+        # Checked/next-step wala sach reply mitaya nahi jata: gap
+        # sentence uske saath judta hai. Bare mana phir bhi jata hai.
+        low = (reply or "").lower()
+        searched = any(
+            isinstance(a, dict) and a.get("tool") == "web_search"
+            and isinstance(a.get("result"), dict)
+            and a["result"].get("ok") is True
+            for a in actions or [])
+        if ("checked:" in low
+                or "here is what happens next" in low or searched):
+            base = (reply or "").rstrip()
+            return (base + "\n\n" + sentence if base else sentence), result
         # The mana wording itself goes: gap pehchana + bola, mana nahi.
         return sentence, result
     base = (reply or "").rstrip()

@@ -114,15 +114,17 @@ const RUN_STEPS = ["Queued", "Reading documents", "Generating"];
  * pasted, or picked into the chat, shown as a preview chip above
  * the composer before send. destination "message" sends the file
  * with this turn only; "documents" saves it as a Document at send
- * (.txt/.md only — the Documents store takes text). Images are
- * thumbnails only: the text model cannot see image content yet,
- * and the turn says so plainly. */
+ * (.txt/.md only — the Documents store takes text). Image bytes
+ * is turn ke saath backend vision route (OCR first, VLM second)
+ * ko jate hain; saved message me base64 nahi jata. */
 interface Attachment {
   name: string;
   size: number;
   kind: "text" | "image";
   content: string;
   thumbUrl?: string;
+  dataBase64?: string;
+  mimeType?: string;
   width?: number;
   height?: number;
   destination: "message" | "documents";
@@ -1786,7 +1788,12 @@ function AppMain() {
   // the probe for whether Ollama is back — a still-down Ollama
   // fails fast with a new card, which is the correct outcome.
   async function startRun(text: string, appendUser: boolean,
-                          force = false) {
+                          force = false,
+                          imageAttachments: {
+                            name: string; mime_type: string;
+                            data_base64: string; width?: number;
+                            height?: number;
+                          }[] = []) {
     if (!text || sending || running || (ollamaDown && !force)) return;
     // Sending your own message re-pins to the bottom: you asked,
     // you watch the answer arrive.
@@ -1812,6 +1819,7 @@ function AppMain() {
         temporary,
         null,
         activeBotId,
+        imageAttachments,
       );
       // A temporary chat has no stored conversation — its throwaway
       // id is never kept.
@@ -1887,15 +1895,15 @@ function AppMain() {
       return;
     }
     // "Just this message" files ride with this turn only: text
-    // contents are appended; images are only a note — the text
-    // model cannot see image content yet, and the turn says so.
+    // contents are appended; image bytes alag field me vision
+    // route ko jate hain, message text me sirf naam/route note.
     let composed = text;
     if (inline.length > 0) {
       const parts = inline.map((a) =>
         a.kind === "image"
           ? `[Attached image: ${a.name}` +
             (a.width && a.height ? ` (${a.width}×${a.height}` : "") +
-            `, ${formatBytes(a.size)}) — the text model cannot see images yet]`
+            `, ${formatBytes(a.size)}) — OCR/VLM vision route se padhi jayegi]`
           : `--- attached file: ${a.name} ---\n${a.content}`,
       );
       composed = [text, "[Attached files]", ...parts]
@@ -1915,7 +1923,16 @@ function AppMain() {
     // One run-starter (lane A startRun): appends the composed user
     // message, resets the live bubble, and shows a failure card in
     // the thread if the turn never starts.
-    await startRun(composed, true);
+    const imageAttachments = inline
+      .filter((a) => a.kind === "image" && a.dataBase64)
+      .map((a) => ({
+        name: a.name,
+        mime_type: a.mimeType || "image/png",
+        data_base64: a.dataBase64 as string,
+        width: a.width,
+        height: a.height,
+      }));
+    await startRun(composed, true, false, imageAttachments);
   }
 
   // Part E spec 8: Retry resends the preserved prompt — no retype,
@@ -2066,6 +2083,13 @@ function AppMain() {
         if (isImage) {
           const thumbUrl = URL.createObjectURL(f);
           const dims = await readImageSize(thumbUrl);
+          const bytes = new Uint8Array(await f.arrayBuffer());
+          let binary = "";
+          for (let i = 0; i < bytes.length; i += 32768) {
+            binary += String.fromCharCode(
+              ...bytes.subarray(i, i + 32768));
+          }
+          const dataBase64 = window.btoa(binary);
           setAttachments((a) => [
             ...a,
             {
@@ -2074,6 +2098,8 @@ function AppMain() {
               kind: "image",
               content: "",
               thumbUrl,
+              dataBase64,
+              mimeType: f.type || "image/png",
               width: dims?.width,
               height: dims?.height,
               destination: "message",

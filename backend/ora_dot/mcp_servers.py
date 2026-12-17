@@ -138,6 +138,18 @@ def check_version_pin(command: list) -> str | None:
     if not command:
         return None
     exe = _launcher_name(command[0])
+    if exe == "docker":
+        # Docker image bhi exact tag/digest pinned ho; bare image ya
+        # :latest supply-chain hole hai.
+        args = [str(a) for a in command[1:]]
+        image = next((a for a in reversed(args)
+                      if "/" in a and not a.startswith("-")), "")
+        if (not image or image.endswith(":latest")
+                or (":" not in image.rsplit("/", 1)[-1]
+                    and "@sha256:" not in image)):
+            return ("docker MCP image must pin an exact tag or digest; "
+                    "bare images and ':latest' are not allowed")
+        return None
     if exe in _NPM_LAUNCHERS:
         pin_re = _NPM_PIN
         rest = [str(a) for a in command[1:]]
@@ -225,6 +237,87 @@ def list_servers(settings: Settings) -> list[dict]:
             "disabled_reason": str(entry.get("disabled_reason") or ""),
         })
     return out
+
+
+# Official presets (Teji Fix 6, 2026-12-16). Catalog me hona install
+# nahi hai: add_preset approval + SkillSpector scan maangta hai,
+# version exact pinned hai, tools mcp__<server>__<tool> namespace me
+# aate hain, result RESULT_CAP se capped hai, aur native Dot tools
+# (shell/browser/files/memory/vision/web_search) duplicate nahi hote.
+_PRESETS = (
+    {
+        "id": "time",
+        "name": "time",
+        "title": "Time (official MCP)",
+        "description": "Current time and timezone conversion.",
+        "transport": "stdio",
+        "command": ["uvx", "mcp-server-time==2026.12.5"],
+        "env_names": [],
+        "read_only_tools": ["get_current_time", "convert_time"],
+        "requires_approval": True,
+        "requires_scan": True,
+        "native_duplicates": [],
+        "source": "modelcontextprotocol/servers",
+    },
+    {
+        "id": "github",
+        "name": "github",
+        "title": "GitHub (official MCP, read-only)",
+        "description": "Repo files, code search, commits, issues and "
+                       "pull requests through github/github-mcp-server.",
+        "transport": "stdio",
+        "command": [
+            "docker", "run", "-i", "--rm",
+            "-e", "GITHUB_PERSONAL_ACCESS_TOKEN",
+            "-e", "GITHUB_READ_ONLY=1",
+            "-e", "GITHUB_TOOLSETS=context,repos,issues,pull_requests",
+            "ghcr.io/github/github-mcp-server:2.3.0",
+        ],
+        "env_names": ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+        "read_only_tools": [
+            "get_file_contents", "search_code", "list_commits",
+            "list_issues", "issue_read", "list_pull_requests",
+            "pull_request_read", "search_repositories", "get_me",
+        ],
+        "requires_approval": True,
+        "requires_scan": True,
+        "native_duplicates": [],
+        "source": "github/github-mcp-server",
+    },
+)
+
+
+def list_presets() -> list[dict]:
+    """Preset catalog (copy — caller asal catalog na badle)."""
+    return [dict(p, command=list(p["command"]),
+                 env_names=list(p["env_names"]),
+                 read_only_tools=list(p["read_only_tools"]),
+                 native_duplicates=list(p["native_duplicates"]))
+            for p in _PRESETS]
+
+
+def add_preset(settings: Settings, preset_id: str, *,
+               approved: bool = False,
+               scan_status: str = "") -> dict:
+    """Preset add karo — approval card + SkillSpector SAFE dono bina
+    kuch install/register nahi hota."""
+    preset = next((p for p in _PRESETS if p["id"] == preset_id), None)
+    if preset is None:
+        return {"ok": False, "error": f"unknown MCP preset: {preset_id}"}
+    if not approved:
+        return {"ok": False,
+                "error": "adding an MCP preset needs the user's explicit "
+                         "approval — show the preset on the add card first"}
+    if str(scan_status).strip().lower() not in {"safe", "pass", "passed"}:
+        return {"ok": False,
+                "error": "SkillSpector scan SAFE chahiye preset add "
+                         "karne se pehle — bina scan install nahi"}
+    return add_server(
+        settings, name=preset["name"], transport=preset["transport"],
+        command=list(preset["command"]),
+        env_names=list(preset["env_names"]),
+        read_only_tools=list(preset["read_only_tools"]),
+        approved=True)
 
 
 def add_server(settings: Settings, *, name: str, transport: str,

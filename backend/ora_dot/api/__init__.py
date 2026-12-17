@@ -334,8 +334,19 @@ def gpu_status(request: Request):
     }
 
 
+class ChatImageAttachment(BaseModel):
+    name: str = "image.png"
+    mime_type: str = "image/png"
+    data_base64: str
+    width: int | None = None
+    height: int | None = None
+
+
 class ChatRequest(BaseModel):
     message: str
+    # Vision chain: image bytes is turn ke liye aate hain, saved
+    # message/history me base64 kabhi nahi jata.
+    image_attachments: list[ChatImageAttachment] = []
     conversation_id: str | None = None
     skill: str | None = None
     # Phase 1 (bot roster): the bot this turn runs as. An existing
@@ -423,6 +434,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
                 resume_actions=run.resume_actions,
                 member_ctx=getattr(run, "mu_member_ctx", None),
                 member_items=getattr(run, "mu_member_items", None),
+                image_attachments=getattr(run, "image_attachments", None),
             )
             _tag_run_messages(db, run)
             if result.get("status") == "cancelled":
@@ -494,6 +506,13 @@ async def chat(body: ChatRequest, request: Request):
     denied = multiuser.gate_chat_request(request, body.message, body)
     if denied is not None:
         return denied
+    if body.image_attachments:
+        from ..vision import chat as _vision_chat
+        try:
+            _vision_chat.validate_attachments(
+                [a.model_dump() for a in body.image_attachments])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     message = body.message
     conversation_id = body.conversation_id
     speaker = (body.speaker or "").strip() or None
@@ -543,6 +562,8 @@ async def chat(body: ChatRequest, request: Request):
     run.mu_member_ctx = multiuser.member_ctx_for_request(request)
     run.mu_member_items = (multiuser.member_prompt_items(request)
                            if run.mu_member_ctx else None)
+    run.image_attachments = [a.model_dump()
+                             for a in body.image_attachments]
     if speaker is not None and not body.temporary:
         run.tag_bot_id = speaker
         run.tag_floor = floor
@@ -4675,9 +4696,62 @@ class MCPToolCall(BaseModel):
     arguments: dict | None = None
 
 
+class MCPPresetAdd(BaseModel):
+    approved: bool = False
+    scan_status: str = ""
+
+
 @mcp_router.get("/api/mcp/servers")
 def list_mcp_servers_endpoint(request: Request):
     return {"servers": mcp_servers.list_servers(_settings(request))}
+
+
+@mcp_router.get("/api/mcp/presets")
+def list_mcp_presets_endpoint(request: Request):
+    return {"presets": mcp_servers.list_presets()}
+
+
+@mcp_router.post("/api/mcp/presets/{preset_id}/add")
+def add_mcp_preset_endpoint(preset_id: str, body: MCPPresetAdd,
+                            request: Request):
+    denied = _local_only(request, "MCP preset install")
+    if denied is not None:
+        return denied
+    scan_status = ""
+    if body.approved:
+        preset = next((x for x in mcp_servers.list_presets()
+                       if x.get("id") == preset_id), None)
+        if preset is not None:
+            import hashlib
+            manifest = json.dumps(preset, sort_keys=True)
+            digest = hashlib.sha256(
+                manifest.encode("utf-8")).hexdigest()[:12]
+            folder = (Path(_settings(request).data_dir)
+                      / "plugin-scans" / "mcp-presets"
+                      / f"{preset_id}-{digest}")
+            folder.mkdir(parents=True, exist_ok=True)
+            source = folder / "preset.json"
+            source.write_text(manifest, encoding="utf-8")
+            scan = plugin_loader.scan_skill(
+                source, folder / "scan-report.json")
+            if scan.blocked:
+                result = {"ok": False,
+                          "error": f"SkillSpector scan blocked: {scan.reason}"}
+                audit.log_event(
+                    _db(request), actor="user", kind="mcp",
+                    action="add_preset", target=preset_id,
+                    detail=str(result["error"])[:500], status="blocked")
+                return result
+            scan_status = "safe"
+    result = mcp_servers.add_preset(
+        _settings(request), preset_id, approved=body.approved,
+        scan_status=scan_status)
+    audit.log_event(
+        _db(request), actor="user", kind="mcp", action="add_preset",
+        target=preset_id,
+        detail=str(result.get("error") or "")[:500],
+        status="ok" if result.get("ok") else "failed")
+    return result
 
 
 @mcp_router.post("/api/mcp/servers")

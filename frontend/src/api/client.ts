@@ -644,6 +644,28 @@ export interface MCPServer {
   added_at: string;
 }
 
+export interface MCPPreset {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  transport: string;
+  command: string[];
+  env_names: string[];
+  read_only_tools: string[];
+  requires_approval: boolean;
+  requires_scan: boolean;
+  source: string;
+}
+
+export interface ChatImageAttachment {
+  name: string;
+  mime_type: string;
+  data_base64: string;
+  width?: number;
+  height?: number;
+}
+
 export interface MCPTool {
   name: string;
   dot_name: string;
@@ -1592,7 +1614,7 @@ export const api = {
   // through chatRun() once the run is done. botId is the roster bot
   // the turn runs as (Phase 1); an existing conversation's bot wins
   // over it, and an unknown id is a 400.
-  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null) =>
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null, image_attachments: ChatImageAttachment[] = []) =>
     req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
@@ -1603,6 +1625,7 @@ export const api = {
         // One thread, many bots: who answers THIS message.
         speaker: speaker || undefined,
         temporary,
+        image_attachments,
       }),
     }),
   chatRun: (run_id: string) => req<ChatRun>(`/api/chat/runs/${run_id}`),
@@ -2844,6 +2867,12 @@ export const api = {
   // card shows the server first); remove needs two confirmations.
   mcp: {
     list: () => req<{ servers: MCPServer[] }>("/api/mcp/servers"),
+    presets: () => req<{ presets: MCPPreset[] }>("/api/mcp/presets"),
+    addPreset: (id: string, approved: boolean, scan_status: string) =>
+      req<{ ok: boolean; server?: MCPServer; error?: string }>(
+        `/api/mcp/presets/${encodeURIComponent(id)}/add`,
+        { method: "POST", body: JSON.stringify({ approved, scan_status }) },
+      ),
     add: (body: {
       name: string;
       transport: string;

@@ -8,6 +8,7 @@ import {
   type GmailStatus,
   type LocalStatus,
   type LocalWebhook,
+  type MCPPreset,
   type MCPServer,
   type MCPTool,
 } from "../api/client";
@@ -37,6 +38,8 @@ export default function ConnectorsPane() {
   const [calendar, setCalendar] = useState<CalendarStatus | null>(null);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [servers, setServers] = useState<MCPServer[]>([]);
+  const [presets, setPresets] = useState<MCPPreset[]>([]);
+  const [confirmingPreset, setConfirmingPreset] = useState<string | null>(null);
   const [serverTools, setServerTools] = useState<Record<string, MCPTool[]>>({});
   const [local, setLocal] = useState<LocalStatus | null>(null);
   const [webhooks, setWebhooks] = useState<LocalWebhook[]>([]);
@@ -81,6 +84,10 @@ export default function ConnectorsPane() {
     api.mcp
       .list()
       .then((d) => setServers(d.servers))
+      .catch((e) => setError(String(e)));
+    api.mcp
+      .presets()
+      .then((d) => setPresets(d.presets))
       .catch((e) => setError(String(e)));
     api.local
       .status()
@@ -277,6 +284,28 @@ export default function ConnectorsPane() {
         setNotice(
           `MCP server "${r.server?.name}" added. Its tools are now available to Dot in chat.`,
         );
+        refresh();
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addPreset(id: string) {
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      // Server pehle SkillSpector scan chalata hai; SAFE bina add
+      // nahi hota. Token yahan kabhi nahi manga jata — sirf env
+      // naam preset me dikhta hai.
+      const r = await api.mcp.addPreset(id, true, "");
+      if (!r.ok) setError(r.error || "Could not add that preset.");
+      else {
+        setConfirmingPreset(null);
+        setNotice(`MCP preset "${r.server?.name}" added after scan.`);
         refresh();
       }
     } catch (e) {
@@ -593,6 +622,37 @@ export default function ConnectorsPane() {
         https. Tools Dot cannot prove are read-only ask you first,
         every time.
       </p>
+      {presets.map((preset) => (
+        <div key={preset.id} className="card">
+          <b>{preset.title}</b>
+          <small>{preset.description}</small>
+          <small>Command: {preset.command.join(" ")}</small>
+          <small>Source: {preset.source} · approval + SkillSpector scan required</small>
+          {preset.env_names.length > 0 && (
+            <small>Env names only: {preset.env_names.join(", ")}</small>
+          )}
+          <small>Read-only tools: {preset.read_only_tools.join(", ")}</small>
+          {servers.some((srv) => srv.name === preset.name) ? (
+            <small>Already added.</small>
+          ) : confirmingPreset === preset.id ? (
+            <div className="row">
+              <span><b>Add this exact pinned preset?</b></span>
+              <button disabled={busy} onClick={() => addPreset(preset.id)}>
+                Yes, scan and add
+              </button>
+              <button className="ghost" onClick={() => setConfirmingPreset(null)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="row">
+              <button disabled={busy} onClick={() => setConfirmingPreset(preset.id)}>
+                Add preset
+              </button>
+            </div>
+          )}
+        </div>
+      ))}
       {servers.length === 0 && (
         <div className="empty">No MCP servers added yet.</div>
       )}
