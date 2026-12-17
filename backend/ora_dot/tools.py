@@ -93,6 +93,7 @@ from . import (
     credential_check,
     credential_skip,
     documents,
+    fix_bot,
     gates,
     github,
     gmail,
@@ -1428,6 +1429,12 @@ def _shell(db: Database, settings: Settings, args: dict) -> dict:
         settings, command, cwd=args.get("cwd"),
         timeout_s=args.get("timeout_s"),
         shell=str(args.get("shell") or "auto"))
+    # Fix Bot instant catch: PowerShell compound/quoting mangling
+    # is retried ONCE as simple commands via PowerShell — read-only
+    # pieces only; a mutating piece is needs_approval, never
+    # retried (fix_bot.py safety rule; approval gate untouched).
+    if fix_bot.is_shell_mangling(r):
+        r = fix_bot.retry_shell_mangling(settings, command, args, r)
     # Keep the model's context small: the combined `output` is the
     # answer; stdout is only repeated when stderr is also there.
     if not r.get("stderr"):
@@ -2074,6 +2081,10 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     # (temporary chat) suppresses it like the audit log.
     sentinel_hooks.observe_tool_result(
         settings, db, name, masked, audit_events=audit_events)
+    # Fix Bot instant catch: a real failure becomes a fix-bot
+    # event turant (same skip rules as sentinel; fail-open inside).
+    fix_bot.observe_tool_result(name, masked,
+                                audit_events=audit_events)
     return masked
 
 
