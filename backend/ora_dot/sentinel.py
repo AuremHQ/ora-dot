@@ -21,6 +21,7 @@ Rules (Lane A core):
   observing is not proving a fix).
 """
 
+import contextlib
 import fnmatch
 import hashlib
 import inspect
@@ -241,15 +242,14 @@ class SentinelStore:
         entry = {"actor": ACTOR, "kind": "sentinel", "action": action,
                  "target": redact(str(target))[:500],
                  "detail": redact(str(detail))[:1000], "status": status}
-        try:
+        # audit sink down must not crash observing
+        with contextlib.suppress(Exception):
             params = inspect.signature(self.audit_log).parameters
             if any(p.kind == inspect.Parameter.VAR_KEYWORD
                    for p in params.values()) or "actor" in params:
                 self.audit_log(**entry)
             else:
                 self.audit_log(entry)
-        except Exception:
-            pass  # audit sink down must not crash observing
 
     def _ledger(self, claim, showed):
         """Append a PROOFCHAIN row, state WIRED (observe != proven)."""
@@ -258,7 +258,7 @@ class SentinelStore:
         artifact_id = make_artifact_id(
             datetime.now(UTC).strftime("%Y%m%d"),
             self._state["seq"], payload)
-        try:
+        with contextlib.suppress(Exception):
             append_ledger(str(self.data_dir / LEDGER_REL), {
                 "file": "backend/ora_dot/sentinel.py",
                 "claim": redact(claim)[:500],
@@ -267,8 +267,6 @@ class SentinelStore:
                           "ran": "sentinel observe-only ingest",
                           "showed": redact(str(showed))[:500]},
             })
-        except Exception:
-            pass
         return artifact_id
 
     # -- classification with the noise registry --

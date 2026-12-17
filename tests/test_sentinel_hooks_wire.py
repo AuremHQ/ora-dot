@@ -35,9 +35,9 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import sentinel_hooks as hooks  # noqa: E402
-from ora_dot.config import Settings  # noqa: E402
-from ora_dot.database import Database  # noqa: E402
+from ora_dot import sentinel_hooks as hooks
+from ora_dot.config import Settings
+from ora_dot.database import Database
 
 SECRET = "sk-hooksFAKEsecretvalue1234567890"
 ROOT = Path(__file__).resolve().parents[1]
