@@ -177,11 +177,18 @@ class Gate:
     # a repeat of the same approved action returns the earlier result
     # instead of running twice.
     executed: dict = field(default_factory=dict)
+    # B/C (2026-12-17): is turn ka asli user task (chat-print guard
+    # ke liye) aur is turn me khule naye card ki ginti (per-turn
+    # max 1 naya pending card — loop me card par card nahi).
+    user_message: str | None = None
+    cards_opened: int = 0
 
     @classmethod
-    def chat(cls, run_id=None, conversation_id=None, bot_id=None):
+    def chat(cls, run_id=None, conversation_id=None, bot_id=None,
+             user_message=None):
         return cls(origin="chat", run_id=run_id,
-                   conversation_id=conversation_id, bot_id=bot_id)
+                   conversation_id=conversation_id, bot_id=bot_id,
+                   user_message=user_message)
 
     @classmethod
     def schedule(cls, task_id, bot_id=None):
@@ -672,6 +679,53 @@ def find_executed(db: Database, run_id: str, tool: str, args: dict,
             continue
         if got == want:
             return _public(row, settings)
+    return None
+
+
+# C (2026-12-17, log #87-102 clone loop): wahi exact action is
+# conversation me haal me decide ho chuka ho to naya card nahi.
+# Window 2 ghante: loop minutes me hota hai; kal wahi kaam phir
+# manga jaye to card phir khul sakta hai.
+_DECIDED_WINDOW_SECONDS = 2 * 60 * 60
+
+
+def find_decided(db: Database, conversation_id: str | None, tool: str,
+                 args: dict, settings=None) -> dict | None:
+    """Same conversation me same tool + exact args ka haal ka
+    executed (ok ya fail) ya rejected card, ya None.
+
+    Resume naya run_id lata hai, isliye run-scope dedupe loop rok
+    nahi pata tha — scope conversation hai. Rejected bhi shamil
+    hai: user ne abhi mana kiya ho to wahi card dobara kholna
+    wahi galti hai jis par reject aaya tha."""
+    if not conversation_id:
+        return None
+    rows = db.query(
+        "SELECT * FROM approvals WHERE conversation_id = ? "
+        "AND tool = ? AND status IN ('executed', 'rejected') "
+        "ORDER BY id DESC LIMIT 50",
+        (conversation_id, tool))
+    want = json.dumps(args, default=str, sort_keys=True)
+    now = _now()
+    for row in rows:
+        try:
+            got = json.dumps(json.loads(row["args_json"] or "{}"),
+                             default=str, sort_keys=True)
+        except (TypeError, ValueError):
+            continue
+        if got != want:
+            continue
+        stamp = _col(row, "decided_at") or _col(row, "created_at")
+        try:
+            decided = datetime.fromisoformat(str(stamp))
+            if decided.tzinfo is None:
+                decided = decided.replace(tzinfo=UTC)
+            if (now - decided).total_seconds() \
+                    > _DECIDED_WINDOW_SECONDS:
+                continue
+        except (TypeError, ValueError):
+            pass  # stamp padha na jaye to haal ka mano, card roko
+        return _public(row, settings)
     return None
 
 
