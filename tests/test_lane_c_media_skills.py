@@ -114,11 +114,18 @@ def test_api_media_image_video_audio(tmp_path):
 
 
 def test_api_plugins_enable_disable_flow(tmp_path):
+    from ora_dot import plugin_loader
     client = _client(tmp_path)
     builtin = (Path(__file__).resolve().parents[1] / "backend" / "ora_dot"
                / "plugins_builtin" / "cinematic")
     r = client.post("/api/plugins/install",
                     json={"path": str(builtin), "approved": True})
+    if plugin_loader._find_scanner() is None:
+        # CI runner par SkillSpector nahi: unscanned install blocked
+        # (fail-closed) hi sahi behaviour hai, enable flow scanner
+        # wali machine par chalta hai.
+        assert r.json()["ok"] is False and r.json()["blocked"] is True
+        pytest.skip("skillspector not installed; fail-closed verified")
     assert r.json()["ok"], r.json()
     assert r.json()["plugin"]["score"] is not None
     r = client.post("/api/plugins/cinematic/disable")
