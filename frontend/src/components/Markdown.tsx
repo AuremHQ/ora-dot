@@ -27,6 +27,123 @@ import "highlight.js/styles/github-dark.css";
 
 const MATH_TOKEN = "@@DOTMATH";
 
+/** Reply-visualization normalisation (Teji screenshot 2026-12-17):
+ * a long prompt came back wrapped in single backticks and rendered
+ * as one monospace highlighted wall. Inline code is only for short
+ * names, paths and commands. A long single-backtick span is either
+ * code (→ fenced block with the Copy button) or prose (→ readable
+ * paragraphs, numbered items on their own lines). A very long plain
+ * paragraph is broken at sentence boundaries, and a long reply
+ * with many sections collapses every section after the first.
+ * Fenced blocks are never touched. */
+const INLINE_CODE_MAX = 80;
+
+function breakProse(text: string): string {
+  // Numbered items ("1. ... 2. ...") each start a new paragraph.
+  const numbered = text.replace(/\s+(?=\d{1,2}\.\s+[A-Z])/g, "\n\n");
+  return numbered
+    .split(/\n{2,}/)
+    .map((block) => {
+      if (block.length <= 700) return block;
+      const sentences = block.match(/[^.!?]+[.!?]+["')\]]?\s*/g);
+      if (!sentences || sentences.length < 3) return block;
+      const chunks: string[] = [];
+      let current = "";
+      for (const sentence of sentences) {
+        if (current && current.length + sentence.length > 380) {
+          chunks.push(current.trim());
+          current = "";
+        }
+        current += sentence;
+      }
+      if (current.trim()) chunks.push(current.trim());
+      return chunks.join("\n\n");
+    })
+    .join("\n\n");
+}
+
+function looksLikeCode(text: string): boolean {
+  const symbols = (text.match(/[{}();=<>[\]]/g) ?? []).length;
+  return symbols >= 6 && /[{}();]/.test(text);
+}
+
+function normalizeTextSegment(segment: string): string {
+  const unwrapped = segment.replace(
+    new RegExp("`([^`\\n]{" + (INLINE_CODE_MAX + 1) + ",})`", "g"),
+    (_m, inner: string) =>
+      looksLikeCode(inner)
+        ? `\n\n\`\`\`\n${inner.trim()}\n\`\`\`\n\n`
+        : `\n\n${breakProse(inner.trim())}\n\n`,
+  );
+  return unwrapped
+    .split(/\n{2,}/)
+    .map((block) => {
+      const trimmed = block.trim();
+      // Only plain paragraphs get broken — headings, lists, tables,
+      // quotes and fences keep their own structure.
+      if (
+        trimmed.length <= 700 ||
+        /^[#>\-|`]/.test(trimmed) ||
+        /\n\s*[-*|]/.test(block)
+      ) {
+        return block;
+      }
+      return breakProse(block);
+    })
+    .join("\n\n");
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function collapseSections(source: string): string {
+  if (source.length <= 2500) return source;
+  const lines = source.split("\n");
+  let inFence = false;
+  let headings = 0;
+  for (const line of lines) {
+    if (/^```/.test(line)) inFence = !inFence;
+    else if (!inFence && /^#{2,3}\s+/.test(line)) headings += 1;
+  }
+  if (headings < 4) return source;
+  const out: string[] = [];
+  inFence = false;
+  let seen = 0;
+  let open = false;
+  for (const line of lines) {
+    if (/^```/.test(line)) inFence = !inFence;
+    const heading = !inFence && line.match(/^#{2,3}\s+(.+)$/);
+    if (heading) {
+      seen += 1;
+      if (seen > 1) {
+        if (open) out.push("", "</details>", "");
+        out.push(
+          "<details>",
+          `<summary>${escapeHtml(heading[1].trim())}</summary>`,
+          "",
+        );
+        open = true;
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  if (open) out.push("", "</details>");
+  return out.join("\n");
+}
+
+export function normalizeReplyMarkdown(source: string): string {
+  const parts = source.split(/(```[\s\S]*?```)/g);
+  const normalized = parts
+    .map((part, i) => (i % 2 === 0 ? normalizeTextSegment(part) : part))
+    .join("");
+  return collapseSections(normalized);
+}
+
 function renderMath(source: string, displayMode: boolean): string {
   try {
     return katex.renderToString(source, {
@@ -100,7 +217,7 @@ function tableToTsv(table: Element): string {
 export default function Markdown({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const html = useMemo(() => {
-    const withMath = renderWithMath(text);
+    const withMath = renderWithMath(normalizeReplyMarkdown(text));
     const withButtons = addCopyButtons(withMath);
     return DOMPurify.sanitize(withButtons);
   }, [text]);
