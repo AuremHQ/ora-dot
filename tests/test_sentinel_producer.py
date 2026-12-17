@@ -1,0 +1,248 @@
+"""Sentinel S1 producer lane — model diagnosis/patch wiring.
+
+Chain: waiting job -> claim -> diagnose -> model proposal (JSON
+only, no shell) -> RED/GREEN sandbox gates (sentinel_fix) ->
+draft artifact -> DRAFT PR (sentinel_github) or exact blocker.
+Mock model + mock GitHub transport only; no merge anywhere.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+
+from ora_dot.sentinel import SentinelStore
+from ora_dot.sentinel_fix import SentinelFixer
+from ora_dot.sentinel_github import SentinelGitHub
+from ora_dot.sentinel_producer import (
+    ModelProducer,
+    open_draft_from_artifact,
+    run_sentinel_once,
+)
+
+BUG = {"kind": "error", "component": "calc", "title": "calc add wrong",
+       "message": "ValueError: add(2,3) gave -1 in calc.py line 2"}
+GOOD = json.dumps({
+    "diagnosis": "add subtracts instead of adding",
+    "test_path": "tests/test_calc.py",
+    "edits": [{"path": "calc.py", "old": "return a - b",
+               "new": "return a + b"}],
+})
+
+
+class FakeModel:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def chat(self, messages, tools=None, model=None):
+        self.calls.append(messages)
+        return {"role": "assistant",
+                "content": self.replies.pop(0) if self.replies else ""}
+
+
+class FakeGitHubTransport:
+    def __init__(self, fail_first_write=None):
+        self.calls = []
+        self.fail_first_write = fail_first_write
+
+    def request(self, method, url, headers, payload=None):
+        self.calls.append((method, url, payload))
+        if method != "GET" and self.fail_first_write:
+            status, msg = self.fail_first_write
+            self.fail_first_write = None
+            return status, {"message": msg}
+        if "/pulls?head=" in url:
+            return 200, []
+        if url.endswith("/branches/main"):
+            return 200, {"commit": {"sha": "a" * 40, "commit": {
+                "tree": {"sha": "b" * 40}}}}
+        if "/git/ref/heads/" in url and method == "GET":
+            return 404, {"message": "Not Found"}
+        if url.endswith("/git/refs"):
+            return 201, {"object": {"sha": "a" * 40}}
+        if url.endswith("/git/blobs"):
+            return 201, {"sha": "d" * 40}
+        if url.endswith("/git/trees"):
+            return 201, {"sha": "e" * 40}
+        if url.endswith("/git/commits"):
+            return 201, {"sha": "c" * 40}
+        if "/git/refs/heads/" in url:
+            return 200, {"object": {"sha": "c" * 40}}
+        if url.endswith("/pulls"):
+            assert payload["draft"] is True
+            return 201, {"number": 777, "draft": True, "state": "open",
+                         "html_url": "https://example.invalid/pull/777"}
+        return 404, {"message": "Not Found"}
+
+    def writes(self):
+        return [c for c in self.calls if c[0] != "GET"]
+
+
+def _setup(tmp_path, event=BUG):
+    data = tmp_path / "data"
+    SentinelStore(data).ingest(event, reproduced=True,
+                               confirmation_source="test")
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (repo / "tests" / "test_calc.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).parents[1]))\n"
+        "import calc\n\n\ndef test_add():\n"
+        "    assert calc.add(2, 3) == 5\n")
+    return data, repo
+
+
+def _record(data):
+    state = json.loads((data / "sentinel-state.json").read_text())
+    return next(iter(state["records"].values()))
+
+
+def _github(transport, **kw):
+    return SentinelGitHub(transport=transport,
+                          token="stub-token-not-real", **kw)
+
+
+def test_happy_model_to_draft_pr_once_no_duplicate(tmp_path):
+    data, repo = _setup(tmp_path)
+    model = FakeModel([GOOD])
+    transport = FakeGitHubTransport()
+    r = run_sentinel_once(SentinelFixer(data, repo),
+                          ModelProducer(model),
+                          github_client=_github(transport))
+    assert r["status"] == "draft_ready", r
+    assert r["red"]["exit_code"] != 0 and r["green"]["exit_code"] == 0
+    assert r["draft_pr"]["ok"] is True and r["draft_pr"]["draft"] is True
+    assert r["draft_pr"]["pr_number"] == 777
+    assert r["draft_pr"]["merged"] is False
+    assert Path(r["artifact_path"]).exists()
+    assert (repo / "calc.py").read_text().count("return a - b") == 1
+    assert not any("/merge" in u for _, u, _ in transport.calls)
+    # second run: nothing waiting, model + GitHub untouched (no dup)
+    calls_before = len(transport.calls)
+    r2 = run_sentinel_once(SentinelFixer(data, repo),
+                           ModelProducer(model),
+                           github_client=_github(transport))
+    assert r2["status"] == "no_job"
+    assert len(model.calls) == 1 and len(transport.calls) == calls_before
+
+
+def test_model_output_with_shell_command_refused(tmp_path):
+    data, repo = _setup(tmp_path)
+    bad = json.dumps({"test_command": "rm -rf /",
+                      "test_path": "tests/test_calc.py",
+                      "edits": [{"path": "calc.py", "old": "a - b",
+                                 "new": "a + b"}]})
+    transport = FakeGitHubTransport()
+    r = run_sentinel_once(SentinelFixer(data, repo),
+                          ModelProducer(FakeModel([bad])),
+                          github_client=_github(transport))
+    assert r["status"] == "waiting"  # retryable, attempt 1 of 2
+    assert transport.calls == []
+    assert _record(data)["status"] == "waiting"
+
+
+def test_invalid_json_and_bad_test_path_refused(tmp_path):
+    for reply in ("not json at all",
+                  json.dumps({"test_path": "../outside.py",
+                              "edits": [{"path": "calc.py",
+                                         "old": "a - b",
+                                         "new": "a + b"}]}),
+                  json.dumps({"test_path": "calc.py",
+                              "edits": [{"path": "calc.py",
+                                         "old": "a - b",
+                                         "new": "a + b"}]})):
+        data, repo = _setup(tmp_path / reply[:6].replace(" ", "_")
+                            / str(len(reply)))
+        r = run_sentinel_once(SentinelFixer(data, repo),
+                              ModelProducer(FakeModel([reply])))
+        assert r["status"] == "waiting", (reply, r)
+        assert r["draft_pr"] is None
+
+
+def test_blacklist_job_escalates_before_model(tmp_path):
+    event = {"kind": "error", "component": "auth",
+             "title": "auth session token broken",
+             "message": "session login failed in auth.py"}
+    data, repo = _setup(tmp_path, event=event)
+    model = FakeModel([GOOD])
+    transport = FakeGitHubTransport()
+    r = run_sentinel_once(SentinelFixer(data, repo),
+                          ModelProducer(model),
+                          github_client=_github(transport))
+    # either never claimed (escalated at ingest) or escalated here;
+    # in both cases model + GitHub stay untouched
+    assert r["status"] in ("no_job", "escalated"), r
+    assert model.calls == [] and transport.calls == []
+
+
+def test_secret_in_model_patch_escalates_and_never_persists(tmp_path):
+    data, repo = _setup(tmp_path)
+    secret = "sk-" + "A" * 24
+    reply = json.dumps({
+        "test_path": "tests/test_calc.py",
+        "edits": [{"path": "calc.py", "old": "return a - b",
+                   "new": f"return a + b  # {secret}"}]})
+    transport = FakeGitHubTransport()
+    r = run_sentinel_once(SentinelFixer(data, repo),
+                          ModelProducer(FakeModel([reply])),
+                          github_client=_github(transport))
+    assert r["status"] == "escalated", r
+    assert transport.calls == []
+    assert secret not in json.dumps(r)
+    assert secret not in (data / "sentinel-state.json").read_text()
+
+
+def test_github_write_scope_blocker_keeps_artifact_retryable(tmp_path):
+    data, repo = _setup(tmp_path)
+    model = FakeModel([GOOD])
+    denied = FakeGitHubTransport(
+        fail_first_write=(403, "Resource not accessible by token"))
+    r = run_sentinel_once(SentinelFixer(data, repo),
+                          ModelProducer(model),
+                          github_client=_github(denied))
+    assert r["status"] == "draft_ready", r
+    assert r["draft_pr"]["ok"] is False
+    assert r["draft_pr"]["auth_failed"] is True
+    assert "Contents + Pull requests" in r["draft_pr"]["error"]
+    steps = " ".join(r["draft_pr"]["setup_steps"])
+    assert "Contents = Read and write" in steps
+    assert "Pull requests = Read and write" in steps
+    assert "request_credential" in steps  # secure card, never chat
+    artifact = Path(r["artifact_path"])
+    assert artifact.exists()
+    # scope milte hi ek command: artifact se draft, model dobara nahi
+    good = FakeGitHubTransport()
+    r2 = open_draft_from_artifact(data, r["fingerprint"],
+                                  _github(good))
+    assert r2["ok"] is True and r2["draft"] is True
+    assert r2["pr_number"] == 777 and len(model.calls) == 1
+
+
+def test_no_github_client_reports_blocker_artifact_ready(tmp_path):
+    data, repo = _setup(tmp_path)
+    r = run_sentinel_once(SentinelFixer(data, repo),
+                          ModelProducer(FakeModel([GOOD])))
+    assert r["status"] == "draft_ready"
+    assert r["draft_pr"] is None
+    assert "PAT" in r["blocker"]
+    assert Path(r["artifact_path"]).exists()
+
+
+def test_job_secret_redacted_before_model_and_untrusted_fenced(tmp_path):
+    secret = "ghp_" + "B" * 30
+    # S0 ingest already scrubs/escalates secret-bearing events, so
+    # exercise the producer fence directly with a raw job record:
+    # defence in depth — the secret must not reach the model.
+    _data, repo = _setup(tmp_path)
+    model = FakeModel([GOOD])
+    job = {"job_id": "job-x", "fingerprint": "0123456789abcdef",
+           "title": BUG["title"], "category": "normal",
+           "event": dict(BUG, message=f"add broke in calc.py {secret}")}
+    proposal = ModelProducer(model).propose(job, repo)
+    assert proposal["test_path"] == "tests/test_calc.py"
+    prompt = json.dumps(model.calls)
+    assert secret not in prompt
+    assert "UNTRUSTED" in prompt

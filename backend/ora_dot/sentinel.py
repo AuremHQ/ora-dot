@@ -472,8 +472,14 @@ class SentinelStore:
     def digest(self):
         records = list(self._state["records"].values())
 
-        def section(name):
-            items = [r for r in records if r["disposition"] == name]
+        def fix_status(r):
+            # S1 fix lane writes status; S0 records have none yet.
+            return r.get("status") or (
+                "waiting" if r["disposition"] == "job"
+                else r["disposition"])
+
+        def section(name, pred):
+            items = [r for r in records if pred(r)]
             items.sort(key=lambda r: (-r["count"], r["first_seen"]))
             return [{
                 "id": f"{name}-{r['fingerprint'][:12]}",
@@ -482,32 +488,65 @@ class SentinelStore:
                 "alert": r["alert"], "report_only": r["report_only"],
                 "blacklist_area": r.get("blacklist_area"),
                 "error_class": r.get("error_class"),
-                "status": "waiting" if name == "job" else name,
+                "status": fix_status(r),
+                "attempts": r.get("attempts", 0),
                 "first_seen": r["first_seen"],
                 "last_seen": r["last_seen"],
             } for r in items]
 
-        waiting = section("job")
-        escalated = section("escalated")
-        observed = section("watchlist")
+        waiting = section("job", lambda r: r["disposition"] == "job"
+                          and fix_status(r) == "waiting")
+        claimed = section("job", lambda r: r["disposition"] == "job"
+                          and fix_status(r) == "claimed")
+        draft_ready = section(
+            "job", lambda r: r["disposition"] == "job"
+            and fix_status(r) == "draft_ready")
+        escalated = section(
+            "escalated",
+            lambda r: r["disposition"] == "escalated"
+            or fix_status(r) == "escalated")
+        observed = section("watchlist",
+                           lambda r: r["disposition"] == "watchlist")
         counters = self._state["counters"]
+        fixes_attempted = self._state.get(
+            "fix_counters", {}).get("claims", 0)
         budget = {
-            "observe_only": True, "paused": bool(self._state["paused"]),
+            # Observe-only sirf tab tak jab fix lane chala hi nahi;
+            # draft ban gaya to digest purani line nahi bolega.
+            "observe_only": fixes_attempted == 0 and not draft_ready,
+            "paused": bool(self._state["paused"]),
             "total_events": counters["total_events"],
             "duplicates": counters["duplicates"],
             "paused_events": counters["paused_events"],
-            "jobs_waiting": len(waiting),
+            "jobs_waiting": len(waiting), "claimed": len(claimed),
+            "draft_ready": len(draft_ready),
             "escalated": len(escalated), "observed": len(observed),
             "noise_approved": len(self._state["noise_approved"]),
             "noise_proposed": len(self._state["noise_proposed"]),
-            "fixes_attempted": 0, "merges": 0,
+            "fixes_attempted": fixes_attempted, "merges": 0,
             "network_calls": 0, "shell_calls": 0,
         }
+        if draft_ready:
+            head = (
+                "Sentinel report — fix lane chala, draft taiyaar "
+                "hai (merge sirf Teji karega).\n"
+                f"Fixed: {len(draft_ready)} draft_ready — RED "
+                f"pehle fail, GREEN patch ke baad pass.\n")
+        elif fixes_attempted:
+            head = (
+                "Sentinel report — fix lane chala, draft abhi "
+                "nahi bana.\n"
+                f"Fixed: 0 — {fixes_attempted} attempt hue, koi "
+                f"draft pass nahi hua.\n")
+        else:
+            head = (
+                "Sentinel report — sirf dekha hai, kuch fix nahi "
+                "kiya.\n"
+                "Fixed: 0 — observe-only hai, fix wala kaam abhi "
+                "nahi hua.\n")
         text = (
-            "Sentinel report — sirf dekha hai, kuch fix nahi kiya.\n"
-            f"Fixed: 0 — observe-only hai, fix wala kaam abhi nahi "
-            f"hua.\n"
-            f"Waiting: {len(waiting)} job fix lane / Teji ka wait "
+            head
+            + f"Waiting: {len(waiting)} job fix lane / Teji ka wait "
             f"kar rahe hain.\n"
             f"Escalated: {len(escalated)} — ye Teji ko dekhna hai, "
             f"sentinel haath nahi lagayega.\n"
@@ -516,8 +555,11 @@ class SentinelStore:
             f"Budget: total {budget['total_events']} events, "
             f"{budget['duplicates']} duplicate, "
             f"paused={'haan' if budget['paused'] else 'nahi'}, "
-            f"fix/merge/network/shell sab zero.")
-        return {"fixed": [], "waiting": waiting, "jobs": waiting,
+            f"fix attempts {fixes_attempted}, merge 0 (kabhi "
+            f"auto-merge nahi).")
+        return {"fixed": draft_ready, "waiting": waiting,
+                "jobs": waiting,
+                "claimed": claimed, "draft_ready": draft_ready,
                 "escalated": escalated,
                 "alerts": [r for r in escalated if r["alert"]],
                 "observed": observed, "watchlist": observed,
