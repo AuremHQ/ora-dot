@@ -82,10 +82,19 @@ def _clean(event: dict) -> dict:
     }
 
 
-def record(event: dict) -> dict:
-    """Record one fix-bot event instantly. Never raises."""
+def record(event=None, tool="", title="", step="",
+           status="caught", detail="", **_extra) -> dict:
+    """Record one fix-bot event instantly. Never raises.
+
+    Both contracts: record({...}) (instant catch) and
+    record(tool=..., title=..., step=..., status=..., detail=...)
+    (status-card API, merged in main via PR #266)."""
     try:
-        clean = _clean(event if isinstance(event, dict) else {})
+        if not isinstance(event, dict):
+            event = {"tool": event if isinstance(event, str) else tool,
+                     "title": title, "step": step,
+                     "status": status, "detail": detail}
+        clean = _clean(event)
         with _lock:
             _events.append(clean)
         return dict(clean)
@@ -123,6 +132,10 @@ def update(event_id, **fields) -> dict | None:
 def clear_for_tests() -> None:
     with _lock:
         _events.clear()
+
+
+# Status-card API contract name (PR #266).
+clear = clear_for_tests
 
 
 # ---- instant catch: final tool result -----------------------------------
