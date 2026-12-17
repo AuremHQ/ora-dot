@@ -18,7 +18,8 @@ describe("API error", () => {
     await waitFor(() => {
       const el = document.querySelector(".error");
       expect(el).not.toBeNull();
-      expect(el?.textContent).toMatch(/HTTP 500 on \/api\/health/);
+      expect(el?.textContent).toMatch(/Dot server me kuch gadbad/);
+      expect(el?.textContent).not.toMatch(/HTTP 500/);
     });
     // The app shell is still there — an error state, not a blank page.
     await screen.findByText("ORA Dot");

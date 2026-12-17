@@ -7,6 +7,8 @@
 // sessionStorage me nahi rakha jata — sirf component state me,
 // claim/confirm hote hi saaf.
 
+import { fetchWithRetry, OFFLINE_MESSAGE, UPDATE_MESSAGE, GATEWAY_STATUSES } from "./connection";
+
 export type AuthUser = {
   id: number;
   name: string;
@@ -21,29 +23,48 @@ function csrf(): string {
 }
 
 async function post(path: string, body: unknown): Promise<Record<string, unknown>> {
-  const r = await fetch(path, {
+  // POST ek hi baar — login/claim dobara bhejkar duplicate nahi.
+  let r: Response;
+  try {
+    r = await fetchWithRetry(path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-CSRF-Token": csrf(),
     },
-    body: JSON.stringify(body),
-  });
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(OFFLINE_MESSAGE);
+  }
   const data: Record<string, unknown> = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof data.error === "string" ? data.error : `HTTP ${r.status}`);
+  if (GATEWAY_STATUSES.has(r.status)) throw new Error(UPDATE_MESSAGE);
+  if (!r.ok) throw new Error(typeof data.error === "string" ? data.error : "Login nahi ho paya — dobara try karo.");
   return data;
 }
 
 export async function bootstrapStatus(): Promise<{ owner_exists: boolean }> {
-  const r = await fetch("/auth/bootstrap-status");
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  let r: Response;
+  try {
+    r = await fetchWithRetry("/auth/bootstrap-status");
+  } catch {
+    throw new Error(OFFLINE_MESSAGE);
+  }
+  if (GATEWAY_STATUSES.has(r.status)) throw new Error(UPDATE_MESSAGE);
+  if (!r.ok) throw new Error("Dot se jawab nahi aaya — dobara try karo.");
   return r.json();
 }
 
 export async function me(): Promise<AuthUser | null> {
-  const r = await fetch("/auth/me");
+  let r: Response;
+  try {
+    r = await fetchWithRetry("/auth/me");
+  } catch {
+    throw new Error(OFFLINE_MESSAGE);
+  }
   if (r.status === 401) return null;
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (GATEWAY_STATUSES.has(r.status)) throw new Error(UPDATE_MESSAGE);
+  if (!r.ok) throw new Error("Dot se jawab nahi aaya — dobara try karo.");
   return r.json();
 }
 
