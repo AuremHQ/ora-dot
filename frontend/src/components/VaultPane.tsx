@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  friendlyError,
   type CredentialRow,
   type HelloStatus,
   type VaultAccount,
@@ -120,8 +121,8 @@ export default function VaultPane() {
         setLoaded(true);
       })
       .catch((e) => {
-        if (!loadedRef.current) setLoadError(String(e));
-        else setError(String(e));
+        if (!loadedRef.current) setLoadError(friendlyError(e));
+        else setError(friendlyError(e));
       });
     api.vault.totp
       .list()
@@ -182,7 +183,7 @@ export default function VaultPane() {
       refreshHello();
       refresh();
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setUnlocking(false);
     }
@@ -199,7 +200,7 @@ export default function VaultPane() {
       setTotps([]);
       setNotes([]);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -217,7 +218,7 @@ export default function VaultPane() {
         refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBusy(false);
     }
@@ -247,7 +248,7 @@ export default function VaultPane() {
         refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBusy(false);
     }
@@ -264,8 +265,10 @@ export default function VaultPane() {
             : "Could not test this token just now.",
       }));
       refresh();
-    } catch {
-      setTestMsg((m) => ({ ...m, [id]: "Could not test this token just now." }));
+    } catch (e) {
+      // Server band ho to wahi wajah dikhe, generic "could not test"
+      // se Teji ko pata nahi chalta token kharab hai ya Dot band hai.
+      setTestMsg((m) => ({ ...m, [id]: friendlyError(e) }));
     }
   }
 
@@ -315,7 +318,7 @@ export default function VaultPane() {
         refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -338,7 +341,7 @@ export default function VaultPane() {
         refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBusy(false);
     }
@@ -354,7 +357,7 @@ export default function VaultPane() {
         expiresAt: Date.now() + c.seconds_remaining * 1000,
       });
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -369,7 +372,7 @@ export default function VaultPane() {
         refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -386,7 +389,7 @@ export default function VaultPane() {
         refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBusy(false);
     }
@@ -398,7 +401,7 @@ export default function VaultPane() {
       const r = await api.vault.notes.get(id);
       setOpenNote(r.note);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -413,7 +416,7 @@ export default function VaultPane() {
         refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
