@@ -72,7 +72,7 @@ KNOWN_TOOLS = {
     # T5-read (dot-gaps gap 1/5a): GitHub READ tools. Reads run at
     # once. T5-write adds the visibility-change tool below — a
     # change, gated (see gates.MUTATING_TOOLS).
-    "github_list_repos", "github_get_repo",
+    "github_list_repos", "github_get_repo", "github_scan_repo",
     # T5-write (dot-gaps gap 5a): GitHub WRITE tool. A change — the
     # chat gate holds it for an approval card (gates.MUTATING_TOOLS).
     "github_set_repo_visibility",

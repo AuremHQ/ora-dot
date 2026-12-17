@@ -37,6 +37,7 @@
     "gui_key",
     "github_list_repos",
     "github_get_repo",
+    "github_scan_repo",
     "github_set_repo_visibility",
     "browser_snapshot",
     "browser_wait",
