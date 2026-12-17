@@ -128,7 +128,7 @@ echo Starting ORA dot on http://127.0.0.1:8898 ...
 REM Server pythonw hidden chalta hai, koi console window nahi - window
 REM band hone se server nahi marta (Dec 16 root cause). Output data
 REM folder ke server.log / server.err.log me jata hai. Crash ho jaye
-REM to "ORA Dot Watchdog" scheduled task 2 minute ke andar restart
+REM to watchdog loop use turant (10s poll) restart
 REM kar deta hai. pythonw na mile to python.exe hidden fallback hai.
 if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
 set "SERVER_EXE=%VENV_PYW%"

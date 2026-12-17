@@ -284,10 +284,12 @@ def test_watchdog_keeps_dot_alive():
     # Dec 16 root cause: no watchdog, the "Start ORA Dot" task was
     # one-time only, and the server ran in a minimized console window
     # (start "ORA dot" /min python.exe) - close/crash the window and
-    # Dot stayed dead, with no log. PC-proven fix: watchdog.ps1 run by
-    # the "ORA Dot Watchdog" scheduled task at logon + every 2 minutes;
-    # health 200/401 missing -> pythonw hidden restart + watchdog.log
-    # (kill test: health 401 back in 8 seconds).
+    # Dot stayed dead, with no log. PC-proven fix (v2): watchdog.ps1
+    # loop task (logon, 10s health poll, 5-min self-revival) + backup
+    # task (boot + logon + every 1 minute); crash (no listener) ->
+    # pythonw hidden restart + watchdog.log. Slow health with a live
+    # listener is NOT killed fast: 12 checks + 270s hang gate (Teji
+    # order Dec 16 night; v1 killed on the first failed check).
     watchdog = INSTALLER_DIR / "watchdog.ps1"
     assert watchdog.is_file()
     w = watchdog.read_text(encoding="utf-8")
@@ -309,7 +311,20 @@ def test_watchdog_keeps_dot_alive():
     assert "Unregister-ScheduledTask" in w
     assert "ORA Dot Watchdog" in w
     assert "-AtLogOn" in w
-    assert "-RepetitionInterval (New-TimeSpan -Minutes 2)" in w
+    assert "-AtStartup" in w  # boot, before logon (S4U principal)
+    assert "LogonType S4U" in w
+    assert "-RepetitionInterval (New-TimeSpan -Minutes 1)" in w
+    assert "ORA Dot Watchdog Loop" in w
+    # Self-revival: loop task repeats every 5 minutes; a live loop is
+    # protected by MultipleInstances IgnoreNew, a dead one revives.
+    assert "-RepetitionInterval (New-TimeSpan -Minutes 5)" in w
+    assert "MultipleInstances IgnoreNew" in w
+    assert "-RestartCount 99" in w and "-RestartCount 3" in w
+    assert "-WakeToRun" in w
+    # Watchdog restart keeps the phone/public link: host/public-URL
+    # are read from the launcher bat, never hardcoded here.
+    assert "launch-ora-dot.bat" in w
+    assert "ORA_DOT_HOST|ORA_DOT_PUBLIC_URL" in w
 
     nsi = NSI.read_text(encoding="utf-8")
     assert "watchdog.ps1" in nsi
@@ -331,3 +346,37 @@ def test_watchdog_keeps_dot_alive():
     # PC-local host/public-URL block stays out of the shipped launcher.
     assert "ORA_DOT_HOST" not in launcher
     assert "ORA_DOT_PUBLIC_URL" not in launcher
+
+
+def test_watchdog_slow_health_not_killed_fast():
+    # Busy Dot (listener alive, health slow) must survive: kill only
+    # after 12 consecutive slow checks AND 270s (4.5 min) sustained
+    # hang. Crash (no listener) restarts immediately, with backoff
+    # retry in the loop until health answers 200/401.
+    w = (INSTALLER_DIR / "watchdog.ps1").read_text(encoding="utf-8")
+    assert "$HangStreakLimit = 12" in w
+    assert "$HangMinSeconds = 270" in w
+    assert "$hangStreak -lt $HangStreakLimit" in w
+    assert "$hangSecs -lt $HangMinSeconds" in w
+    assert "Get-DotPid" in w  # listener-alive check before any kill
+    assert "Get-NetTCPConnection -LocalPort 8898" in w
+    assert "Start-Sleep -Seconds 10" in w  # 10s loop poll
+    assert "Start-Sleep -Seconds 3" in w  # one false fail rechecked
+    assert "backoff" in w  # absent process: retry, never give up
+    # The old kill-happy gate must never come back.
+    assert "$hangStreak -lt 6" not in w
+
+
+def test_watchdog_oneshot_backup_hang_gate():
+    # If the loop dies, the 1-minute one-shot backup still must not
+    # kill a busy Dot fast, but a 270s sustained hang (same pid, via
+    # the hang-state file) does restart it - never stuck forever.
+    w = (INSTALLER_DIR / "watchdog.ps1").read_text(encoding="utf-8")
+    assert "watchdog-hang-state.txt" in w
+    assert "Test-HangExpired" in w
+    assert "restart skip" in w
+    assert "Global\\ORADotWatchdogLoop" in w
+    assert "Global\\ORADotWatchdog" in w
+    assert "dot-status.json" in w
+    # No shipped-file reference that the installer does not ship.
+    assert "dot-tray.ps1" not in w
