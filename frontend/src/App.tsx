@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import {
   api,
   formatBytes,
+  friendlyError,
   type Approval,
   type AuditEvent,
   type Bot,
@@ -91,6 +92,7 @@ import { SECTIONS, type SectionId } from "./sections";
 import { NeedsSetupButtons } from "./components/NeedsSetupButtons";
 import CredentialCard from "./components/CredentialCard";
 import AuthGate from "./components/AuthGate";
+import ConnectionPill from "./components/ConnectionPill";
 import { useCompactSidebar } from "./hooks/useCompactSidebar";
 
 /** ORA Dot — chat-first layout.
@@ -599,7 +601,7 @@ function AppMain() {
       switchBot(r.bot.id);
       return { ok: true };
     } catch (e) {
-      return { ok: false, error: String(e) };
+      return { ok: false, error: friendlyError(e) };
     }
   }
 
@@ -613,7 +615,7 @@ function AppMain() {
       await loadBots();
       return { ok: true };
     } catch (e) {
-      return { ok: false, error: String(e) };
+      return { ok: false, error: friendlyError(e) };
     }
   }
 
@@ -632,7 +634,7 @@ function AppMain() {
       await loadBots();
       return { ok: true };
     } catch (e) {
-      return { ok: false, error: String(e) };
+      return { ok: false, error: friendlyError(e) };
     }
   }
 
@@ -644,7 +646,7 @@ function AppMain() {
       const r = await api.playbook.export();
       return { ok: true, filename: r.filename, markdown: r.markdown };
     } catch (e) {
-      return { ok: false, error: String(e) };
+      return { ok: false, error: friendlyError(e) };
     }
   }
 
@@ -652,7 +654,7 @@ function AppMain() {
     try {
       return await api.playbook.preview(markdown);
     } catch (e) {
-      return { ok: false, error: String(e) };
+      return { ok: false, error: friendlyError(e) };
     }
   }
 
@@ -662,7 +664,7 @@ function AppMain() {
       if (r.ok) await loadBots();
       return r;
     } catch (e) {
-      return { ok: false, error: String(e) };
+      return { ok: false, error: friendlyError(e) };
     }
   }
 
@@ -685,7 +687,7 @@ function AppMain() {
       };
       await audio.play();
     } catch (e) {
-      setError(`Could not read aloud: ${String(e)}`);
+      setError(friendlyError(e));
       setSpeakingKey((k) => (k === key ? null : k));
     }
   }
@@ -727,7 +729,7 @@ function AppMain() {
         setApprovalsLoading(false);
       })
       .catch((e) => {
-        setApprovalsError(String(e));
+        setApprovalsError(friendlyError(e));
         setApprovalsLoading(false);
       });
   }, []);
@@ -768,7 +770,7 @@ function AppMain() {
         setTasksError("");
       })
       .catch((e) => {
-        setTasksError(String(e));
+        setTasksError(friendlyError(e));
         setTasksLoading(false);
       });
   }, []);
@@ -797,7 +799,7 @@ function AppMain() {
   }, []);
 
   useEffect(() => {
-    api.health().then(setHealth).catch((e) => setError(String(e)));
+    api.health().then(setHealth).catch((e) => setError(friendlyError(e)));
     api.autonomy.get().then(setAutonomy).catch(() => undefined);
     api.setup
       .status()
@@ -949,7 +951,7 @@ function AppMain() {
       setError(r.error || "Could not switch model.");
       return false;
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
       return false;
     }
   }
@@ -1167,7 +1169,7 @@ function AppMain() {
       } catch (e) {
         if (handledRunRef.current === runningId) return;
         clearInterval(t);
-        setError(String(e));
+        setError(friendlyError(e));
         setRunning(null);
       }
     }, 700);
@@ -1369,7 +1371,7 @@ function AppMain() {
       loadAudit();
       return true;
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
       return false;
     }
   }
@@ -1437,7 +1439,7 @@ function AppMain() {
       loadAudit();
       return true;
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
       return false;
     }
   }
@@ -1454,7 +1456,7 @@ function AppMain() {
       );
       loadAudit();
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1491,7 +1493,7 @@ function AppMain() {
         });
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1506,7 +1508,7 @@ function AppMain() {
         prev.map((t) => (t.id === id ? res.task! : t)),
       );
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1519,7 +1521,7 @@ function AppMain() {
       }
       setTasks((prev) => prev.filter((t) => t.id !== id));
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1536,7 +1538,7 @@ function AppMain() {
       loadDrafts();
       loadAudit();
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1560,7 +1562,7 @@ function AppMain() {
         });
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1578,7 +1580,7 @@ function AppMain() {
           : [...prev, res.task!];
       });
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1591,7 +1593,7 @@ function AppMain() {
       }
       setDrafts((prev) => prev.filter((d) => d.id !== id));
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1608,7 +1610,7 @@ function AppMain() {
       loadDrafts();
       setSuccessNote("Undone — the last run's draft was dismissed.");
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1621,7 +1623,7 @@ function AppMain() {
       }
       setDrafts((prev) => prev.filter((d) => d.id !== id));
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1636,7 +1638,7 @@ function AppMain() {
       }
       loadWindowsStatus();
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1709,7 +1711,7 @@ function AppMain() {
       setAttachments([]);
       setError("");
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1758,7 +1760,7 @@ function AppMain() {
       setChat((c) => c.slice(0, userIndex + 1));
       setRunning(r);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1790,7 +1792,7 @@ function AppMain() {
       setEditingId(null);
       setRunning(r);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1853,7 +1855,7 @@ function AppMain() {
           failure: {
             kind: "send_failed",
             title: "Dot could not start that turn.",
-            detail: String(e),
+            detail: friendlyError(e),
             safe: "Nothing was sent. Your message is kept.",
             prompt: text,
             attempts: recordFailure(text),
@@ -1993,7 +1995,7 @@ function AppMain() {
     try {
       await api.chatStop(running.run_id);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
     // Lane A (1.15): do NOT setRunning(null) here. The poll loop
     // above owns the terminal transition: its next tick sees the
@@ -2057,7 +2059,7 @@ function AppMain() {
       setAttachments([]);
       setError("");
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -2075,7 +2077,7 @@ function AppMain() {
       }
       await openConversation(r.conversation.id);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBranchBusy(false);
     }
@@ -2152,7 +2154,7 @@ function AppMain() {
           ]);
         }
       } catch (e) {
-        setError(String(e));
+        setError(friendlyError(e));
       }
     }
   }
@@ -2187,7 +2189,7 @@ function AppMain() {
       }
       return true;
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
       return false;
     }
   }
@@ -2276,7 +2278,7 @@ function AppMain() {
         );
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -2293,7 +2295,7 @@ function AppMain() {
         api.health().then(setHealth).catch(() => undefined);
       }
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setSetupBusy(false);
     }
@@ -2855,6 +2857,7 @@ function AppMain() {
                 Skill
               </button>
             )}
+            <ConnectionPill />
             <span className="model">
               {health ? (
                 health.ollama_available ? (
