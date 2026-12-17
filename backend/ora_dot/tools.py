@@ -302,6 +302,14 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "store_inventory",
+            "description": "List every saved-data store (notes, documents, past chats, registered stores) with path, health and last index update, plus an integrity check. Use for 'kahan-kahan data saved hai / store healthy hai?'. Read-only.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "save_note",
             "description": "Save a note — notes and project knowledge. Creates a new one, or updates one when id is given. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
@@ -1367,6 +1375,15 @@ def _recover_saved_item(db: Database, settings: Settings, args: dict) -> dict:
     return {"ok": result["reliable"], **result}
 
 
+def _store_inventory(db: Database, settings: Settings, args: dict) -> dict:
+    """Phase 3 inventory + integrity: every store, health, index."""
+    try:
+        report = persistence.integrity_check(db)
+    except Exception as exc:  # noqa: BLE001 — failure is loud
+        return persistence.honest_store_failure("inventory", exc)
+    return {"ok": report["ok"], **report}
+
+
 def _save_note(db: Database, settings: Settings, args: dict) -> dict:
     note_id = args.get("id")
     if note_id is not None:
@@ -1804,6 +1821,7 @@ _HANDLERS = {
     "search_notes": _search_notes,
     "search_chats": _search_chats,
     "recover_saved_item": _recover_saved_item,
+    "store_inventory": _store_inventory,
     "save_note": _save_note,
     "browser_open": _browser_open,
     "browser_read": _browser_read,

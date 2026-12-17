@@ -81,7 +81,7 @@ HISTORY_MAX_MESSAGES = 30
 # failed repeat. Web tools keep the repeat guard.
 _LOCAL_READ_TOOLS = frozenset(
     {"read_file", "list_dir", "search_notes", "search_documents",
-     "search_chats", "recover_saved_item"})
+     "search_chats", "recover_saved_item", "store_inventory"})
 # Approved memory injected into the prompt (memory.approved_context
 # truncates each item to 300 chars; 20 items is ~6k chars max).
 MEMORY_CONTEXT_LIMIT = 20
@@ -89,7 +89,7 @@ MEMORY_CONTEXT_LIMIT = 20
 # Tool calls that read documents: while one runs, the run's stage is
 # "reading". Every other tool runs under the "generating" stage.
 READING_TOOLS = {"search_documents", "read_file", "search_notes", "search_chats",
-                 "recover_saved_item",
+                 "recover_saved_item", "store_inventory",
                  "web_search"}
 
 SYSTEM_PROMPT = (

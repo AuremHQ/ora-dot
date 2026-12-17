@@ -41,7 +41,7 @@ KNOWN_TOOLS = {
     "read_file", "write_file", "list_dir",
     # Phase 3: memory proposes, document store, notes.
     "remember", "request_credential", "approval_status", "search_documents", "save_document",
-    "search_notes", "search_chats", "recover_saved_item", "save_note",
+    "search_notes", "search_chats", "recover_saved_item", "store_inventory", "save_note",
     # Phase 4: the isolated browser worker.
     "browser_open", "browser_read", "browser_click", "browser_fill",
     "browser_download", "browser_close",
