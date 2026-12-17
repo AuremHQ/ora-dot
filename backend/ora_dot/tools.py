@@ -108,6 +108,7 @@ from . import (
     memory_gate,
     notes,
     permissions,
+    persistence,
     scheduler,
     sentinel_hooks,
     shell_run,
@@ -1024,8 +1025,13 @@ def _approval_status(db: Database, settings: Settings,
 
 
 def _search_documents(db: Database, settings: Settings, args: dict) -> dict:
-    matches = documents.search_documents(db, str(args.get("query", "")))
-    return {"ok": True, "matches": matches}
+    # Search honesty (persistence Phase 1): a failed scan is
+    # SEARCH_INCOMPLETE naming the store, never zero results.
+    try:
+        matches = documents.search_documents(db, str(args.get("query", "")))
+    except Exception as exc:  # noqa: BLE001 — a failed scan is data
+        return persistence.honest_store_failure("documents", exc)
+    return persistence.honest_store_result("documents", matches)
 
 
 # Web search (no-refusal lane): the one missing piece — Dot had no
@@ -1305,8 +1311,11 @@ def _save_document(db: Database, settings: Settings, args: dict) -> dict:
 
 
 def _search_notes(db: Database, settings: Settings, args: dict) -> dict:
-    matches = notes.search_notes(db, str(args.get("query", "")))
-    return {"ok": True, "matches": matches}
+    try:
+        matches = notes.search_notes(db, str(args.get("query", "")))
+    except Exception as exc:  # noqa: BLE001 — a failed scan is data
+        return persistence.honest_store_failure("notes", exc)
+    return persistence.honest_store_result("notes", matches)
 
 
 def _search_chats(db: Database, settings: Settings, args: dict) -> dict:
@@ -1317,17 +1326,22 @@ def _search_chats(db: Database, settings: Settings, args: dict) -> dict:
         limit = max(1, min(int(args.get("limit", 5)), 10))
     except (TypeError, ValueError):
         limit = 5
-    found = chat_history.search_conversations(
-        db, str(args.get("query", "")), limit=limit)
+    try:
+        found = chat_history.search_conversations(
+            db, str(args.get("query", "")), limit=limit)
+    except Exception as exc:  # noqa: BLE001 — a failed scan is data
+        return persistence.honest_store_failure("chats", exc)
     if not found.get("ok"):
-        return found
+        # Scan could not run: SEARCH_INCOMPLETE, never "not found".
+        return persistence.honest_store_failure(
+            "chats", RuntimeError(found.get("error", "chat search failed")))
     matches = [{"conversation_id": m.get("conversation_id"),
                 "title": m.get("title", ""),
                 "when": m.get("created_at", ""),
                 "who": m.get("role", ""),
                 "snippet": str(m.get("snippet", ""))[:300]}
                for m in found["matches"][:limit]]
-    return {"ok": True, "matches": matches}
+    return persistence.honest_store_result("chats", matches)
 
 
 def _save_note(db: Database, settings: Settings, args: dict) -> dict:
