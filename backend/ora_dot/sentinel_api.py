@@ -6,6 +6,7 @@ Endpoints (all owner-only, see below):
                                  confirmation_source)   [201]
   POST /api/sentinel/pause    -> store.pause()
   POST /api/sentinel/resume   -> store.resume()
+  POST /api/sentinel/run-once -> caller.tick(manual)  [S1 caller]
 
 The core is NOT this module: ``SentinelStore(data_dir,
 audit_log=None)`` with ``ingest`` / ``digest`` / ``pause`` /
@@ -21,9 +22,10 @@ module only wires HTTP to that interface:
   audit log (audit.log_event): callable, and with log_event /
   record / log / append aliases, so the core can use whichever
   shape it expects. Detail text is redacted by audit.py itself.
-- No fix, no auto-merge, no other action endpoint exists here.
-  Ingest records; digest reads; pause/resume flip the core's own
-  switch. That is the whole surface.
+- No auto-merge anywhere. Ingest records; digest reads;
+  pause/resume flip the core's own switch; run-once (S1) is the
+  owner's manual fix trigger — draft PR only, all producer gates
+  apply, 503 when the caller lane is not deployed.
 
 Owner-only, two layers:
 1. access.py member confinement already 404s every /api/* path
@@ -252,3 +254,28 @@ def post_resume(request: Request):
     if store is None:
         return _unavailable()
     return _call(store.resume, default={"ok": True, "paused": False})
+
+
+@sentinel_router.post("/run-once")
+def post_run_once(request: Request):
+    """Owner manual auto-fix trigger: one waiting job through
+    claim -> model -> RED/GREEN -> DRAFT PR (never merge). The
+    owner's click is the approval, so the autofix flag does not
+    gate this; paused sentinel and single-flight still do.
+    Sync def = FastAPI threadpool (model + pytest block minutes).
+    Caller/producer/fix absent (partial deploy) -> 503, app and
+    the observe endpoints keep working."""
+    denied = _require_owner(request)
+    if denied is not None:
+        return denied
+    caller = getattr(request.app.state, "sentinel_caller", None)
+    if caller is None:
+        try:
+            from .sentinel_caller import get_or_create_caller
+
+            caller = get_or_create_caller(request.app)
+        except Exception:  # noqa: BLE001 — partial deploy
+            return JSONResponse(
+                {"error": "sentinel auto-fix not available"},
+                status_code=503)
+    return _call(lambda: caller.tick(trigger="manual"))
