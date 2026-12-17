@@ -397,30 +397,70 @@ class BrowserUseDriver:
 
     # -- URL rules ---------------------------------------------------------
 
-    def _check_url(self, url: str) -> None:
+    def _check_url(self, url: str) -> str:
         """Only http(s). Loopback only for the demo portal, and only
-        its exact base URL. Anything else must be a public URL."""
-        from .browser import _validate_public_url
+        its exact normalized URL
+        ``http://127.0.0.1:<port>/demo/invoices`` — no subpaths, no
+        query, no other spelling of the host (localhost, ::1,
+        2130706433, 0x7f000001, ...). Anything else must be a public
+        URL. Returns the canonical URL, which is the form that must
+        navigate. Raises BrowserUseError otherwise.
 
-        parsed = urlparse(str(url or ""))
-        if parsed.scheme not in ("http", "https"):
+        Fix Pack v2 Fix1: the old check was ``url.startswith(demo)``,
+        so ``/demo/invoices/../../api/health`` (and its %2e / backslash
+        spellings) passed the prefix and the browser resolved it to
+        Dot's own API — an SSRF hole. Canonicalize first (percent-
+        decode, backslash, lowercase scheme/host, dot-segment
+        resolve, numeric-IP fold), then compare exactly."""
+        import ipaddress
+
+        from .browser import (
+            BrowserError,
+            _canonicalize_url,
+            _is_blocked_address,
+            _validate_public_url,
+        )
+
+        try:
+            canonical = _canonicalize_url(url)
+        except BrowserError as e:
+            raise BrowserUseError(str(e)) from None
+        demo = self.settings.demo_base_url
+        # Exact demo: canonical form matches AND the spelling is the
+        # literal host/path (scheme case aside). A numeric or encoded
+        # spelling that merely canonicalizes to the demo is refused.
+        literal_demo = re.compile(
+            r"(?i:http)://127\.0\.0\.1:"
+            + str(self.settings.port)
+            + r"/demo/invoices")
+        if canonical == demo and literal_demo.fullmatch(
+                str(url or "").strip()):
+            return canonical
+        host = (urlparse(canonical).hostname or "").lower()
+        literal_ip = None
+        try:
+            literal_ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        if (host == "localhost" or host.endswith(".localhost")
+                or (literal_ip is not None
+                    and _is_blocked_address(literal_ip))):
             raise BrowserUseError(
-                f"only http(s) URLs can be opened, got scheme '{parsed.scheme}'")
-        host = (parsed.hostname or "").lower()
-        if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost"):
-            demo = self.settings.demo_base_url
-            if not str(url).startswith(demo):
-                raise BrowserUseError(
-                    "loopback URLs are not allowed here — only the demo "
-                    "portal may be opened on this machine")
-            return
-        _validate_public_url(url)
+                "loopback/private URLs are not allowed here — only "
+                "the exact demo portal URL may be opened on this "
+                "machine")
+        try:
+            canonical = _validate_public_url(canonical)
+        except BrowserError as e:
+            raise BrowserUseError(str(e)) from None
         if self.allowed_domains:
             from browser_use.repl.session import domain_matches
 
-            if not any(domain_matches(url, pat) for pat in self.allowed_domains):
+            if not any(domain_matches(canonical, pat)
+                       for pat in self.allowed_domains):
                 raise BrowserUseError(
                     f"'{host}' is not in this run's allowed domains")
+        return canonical
 
     # -- cells -------------------------------------------------------------
 
@@ -446,7 +486,7 @@ class BrowserUseDriver:
     def open(self, url: str) -> dict:
         with self._lock:
             try:
-                self._check_url(url)
+                url = self._check_url(url)
                 self.start()
                 info = self._exec(cell_open(url))
             except BrowserUseError as e:
@@ -594,7 +634,7 @@ class BrowserUseDriver:
     def download(self, url: str, downloads_dir: Path) -> dict:
         with self._lock:
             try:
-                self._check_url(url)
+                url = self._check_url(url)
                 self.start()
                 before = {
                     p.name for p in
