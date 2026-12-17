@@ -25,6 +25,7 @@ import codecs
 import contextlib
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess  # nosec B404 — this IS the shell tool
@@ -111,13 +112,49 @@ class _Capture:
                 f"{self.tail}"), True
 
 
+# PowerShell-only syntax the model writes without choosing
+# shell=powershell (approval #110: an if/Test-Path command landed in
+# cmd.exe and died with 'was unexpected at this time'). Strong markers
+# only, so plain cmd/bash text (echo %PATH%, if exist, Hello-World)
+# is never rerouted.
+_PS_CMDLET = re.compile(
+    r"\b(?:Get|Set|New|Remove|Copy|Move|Rename|Test|Select|Where|"
+    r"ForEach|Sort|Group|Measure|Write|Read|Out|ConvertTo|ConvertFrom|"
+    r"Invoke|Start|Stop|Restart|Push|Pop|Expand|Compress|Resolve|"
+    r"Split|Join|Clear|Add|Import|Export|Install|Uninstall|Update|"
+    r"Enable|Disable|Register|Unregister)-[A-Z][A-Za-z]+\b")
+_PS_SYNTAX = re.compile(
+    r"\$env:|\$_\b|\$PS[A-Za-z]*\b|@\{|\[System\.|"
+    r"\s-(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|"
+    r"and|or|not)\s")
+
+
+def looks_like_powershell(command: str) -> bool:
+    text = str(command or "")
+    return bool(_PS_CMDLET.search(text) or _PS_SYNTAX.search(text))
+
+
+def resolve_shell(command: str, shell: str = "auto") -> str:
+    """The shell that will REALLY run this command. ``auto`` (and an
+    explicit ``cmd``) carrying PowerShell syntax goes to PowerShell —
+    cmd.exe cannot parse it. An explicit bash/powershell choice and
+    plain cmd/bash text are left exactly as asked."""
+    shell = (shell or "auto").lower()
+    if shell in ("auto", "cmd") and looks_like_powershell(command):
+        return "powershell"
+    return shell
+
+
 def build_argv(command: str, shell: str = "auto"):
     """What to hand to Popen. ``auto`` = the command string through the
-    system shell (as before). The others are argv LISTS, so the command
-    stays one argument and is never re-parsed by another shell."""
+    system shell (as before), unless it is PowerShell syntax, which is
+    routed to PowerShell (see resolve_shell). The others are argv
+    LISTS, so the command stays one argument and is never re-parsed
+    by another shell."""
     shell = (shell or "auto").lower()
     if shell not in SHELLS:
         raise ValueError(f"unknown shell {shell!r}")
+    shell = resolve_shell(command, shell)
     if shell == "auto":
         return command
     if shell == "powershell":
@@ -137,7 +174,7 @@ def guard_text(args: dict) -> str:
     the wall and the risk check see the real thing."""
     args = args or {}
     command = str(args.get("command", ""))
-    shell = str(args.get("shell") or "auto").lower()
+    shell = resolve_shell(command, str(args.get("shell") or "auto"))
     if shell in ("", "auto"):
         return command
     inner = command.replace('"', '\\"')
@@ -310,7 +347,7 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
     command = str(command or "").strip()
     if not command:
         return {"ok": False, "error": "command is empty"}
-    shell = str(shell or "auto").lower()
+    shell = resolve_shell(command, str(shell or "auto"))
     try:
         argv = build_argv(command, shell)
     except ValueError:
