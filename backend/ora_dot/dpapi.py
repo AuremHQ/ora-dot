@@ -46,6 +46,13 @@ import sys
 from ctypes import wintypes
 
 MAGIC = b"DOT-DPAPI-v1\n"
+# A text-mode copy/backup-restore can turn the magic's LF into CRLF
+# (seen live 2026-12-16: vault.key header "DOT-DPAPI-v1\r\n", blob
+# intact, but is_wrapped said False and the vault reported the key
+# "corrupt", so every token save failed). The CRLF form is the same
+# wrapped key — accept it, and vault.get_key heals the file back to
+# the canonical LF magic after a successful unprotect.
+MAGIC_CRLF = b"DOT-DPAPI-v1\r\n"
 # App-specific entropy: the blob cannot be unprotected without it.
 # It is NOT a secret and NOT a password — the protection is the
 # user's Windows logon. It only stops a bare DPAPI call with no
@@ -80,8 +87,19 @@ def is_available() -> bool:
 
 
 def is_wrapped(data: bytes) -> bool:
-    """Does this file content carry the DPAPI magic prefix?"""
-    return bytes(data).startswith(MAGIC)
+    """Does this file content carry the DPAPI magic prefix? The CRLF
+    form (text-copy damage to the header only) counts too."""
+    data = bytes(data)
+    return data.startswith(MAGIC) or data.startswith(MAGIC_CRLF)
+
+
+def canonical(data: bytes) -> bytes:
+    """The same wrapped key with the canonical LF magic. Identity
+    for an already-canonical value."""
+    data = bytes(data)
+    if data.startswith(MAGIC_CRLF):
+        return MAGIC + data[len(MAGIC_CRLF):]
+    return data
 
 
 def _make_blob(data: bytes):
@@ -161,4 +179,4 @@ def unprotect(wrapped: bytes) -> bytes:
     user / wrong machine)."""
     if not is_wrapped(wrapped):
         raise DPAPIError("not a DPAPI-wrapped vault key")
-    return _call_unprotect(bytes(wrapped)[len(MAGIC):])
+    return _call_unprotect(canonical(wrapped)[len(MAGIC):])

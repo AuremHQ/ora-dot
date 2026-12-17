@@ -145,7 +145,14 @@ export default function CredentialCard({
     try {
       const r = await api.vault.cardCredential(platform, label.trim() || "token", secret, kind);
       if (!r.ok) {
-        setError("Could not save. Check the service name and try again.");
+        // Show the server's plain reason (e.g. corrupt vault key)
+        // when it sent one — never a generic guess. The secret is
+        // never echoed: a reason containing it is dropped.
+        const reason =
+          typeof r.error === "string" && r.error && !r.error.includes(secret)
+            ? r.error
+            : "";
+        setError(reason ? `Could not save: ${reason}` : "Could not save. Check the service name and try again.");
         return false;
       }
       // Never show server text that contains what was just typed (a
