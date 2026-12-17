@@ -126,6 +126,13 @@ def create_app() -> FastAPI:
         # differs from code defaults (allowlisted fields only).
         # Fail-open inside the hook; flag-gated, default OFF.
         sentinel_hooks.observe_startup_config(app)
+        # G7 Jarvis: plug local Piper/whisper into the live-voice
+        # registry (Rohan Hindi default). No-op, never fatal,
+        # when engines/voices are not installed on this PC.
+        with contextlib.suppress(Exception):
+            from .local_voice import wire_live_engines
+
+            wire_live_engines(settings.data_dir)
         task = None
         poll_task = None
         calendar_task = None
