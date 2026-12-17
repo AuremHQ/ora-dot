@@ -350,12 +350,12 @@ def test_watchdog_keeps_dot_alive():
 
 def test_watchdog_slow_health_not_killed_fast():
     # Busy Dot (listener alive, health slow) must survive: kill only
-    # after 12 consecutive slow checks AND 270s (4.5 min) sustained
+    # after 12 consecutive slow checks AND 300s (5 min) sustained
     # hang. Crash (no listener) restarts immediately, with backoff
     # retry in the loop until health answers 200/401.
     w = (INSTALLER_DIR / "watchdog.ps1").read_text(encoding="utf-8")
     assert "$HangStreakLimit = 12" in w
-    assert "$HangMinSeconds = 270" in w
+    assert "$HangMinSeconds = 300" in w
     assert "$hangStreak -lt $HangStreakLimit" in w
     assert "$hangSecs -lt $HangMinSeconds" in w
     assert "Get-DotPid" in w  # listener-alive check before any kill
