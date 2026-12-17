@@ -207,6 +207,14 @@ class Settings:
     # ORA_DOT_SENTINEL_HOOKS=1 turns it on. The owner sentinel
     # API (digest/pause/resume/events) is not gated by this.
     sentinel_hooks_enabled: bool = False
+    # Sentinel S1 auto-fix caller: background sweep of waiting
+    # jobs -> model proposal -> RED/GREEN gates -> DRAFT PR only
+    # (never merge). Default OFF (new-flag rule); env
+    # ORA_DOT_SENTINEL_AUTOFIX=1 turns it on. Owner manual
+    # POST /api/sentinel/run-once works regardless. Poll floor
+    # 10s, default 300s (a fix run is model + pytest, minutes).
+    sentinel_autofix_enabled: bool = False
+    sentinel_autofix_poll_seconds: int = 300
 
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
@@ -358,6 +366,14 @@ class Settings:
         if (v := _pick("ORA_DOT_SENTINEL_HOOKS")) is not None:
             s.sentinel_hooks_enabled = v.strip().lower() not in (
                 "0", "false", "no", "off", "")
+        if (v := _pick("ORA_DOT_SENTINEL_AUTOFIX")) is not None:
+            s.sentinel_autofix_enabled = v.strip().lower() not in (
+                "0", "false", "no", "off", "")
+        if v := _pick("ORA_DOT_SENTINEL_AUTOFIX_POLL_SECONDS"):
+            try:
+                s.sentinel_autofix_poll_seconds = max(10, int(v))
+            except ValueError:
+                pass
         if v := _pick("ORA_DOT_NUM_GPU"):
             try:
                 s.num_gpu = int(v)

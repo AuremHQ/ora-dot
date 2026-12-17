@@ -127,6 +127,23 @@ def create_app() -> FastAPI:
         task = None
         poll_task = None
         calendar_task = None
+        sentinel_task = None
+        # Sentinel S1 auto-fix caller: waiting jobs -> model ->
+        # RED/GREEN -> DRAFT PR only, never merge. Flag-gated
+        # (ORA_DOT_SENTINEL_AUTOFIX=1, default OFF); owner manual
+        # POST /api/sentinel/run-once works regardless. Lazy
+        # import: a partial deploy without the caller lane must
+        # still start the app.
+        if getattr(settings, "sentinel_autofix_enabled", False):
+            with contextlib.suppress(Exception):
+                from .sentinel_caller import (
+                    start_sentinel_caller_loop,
+                )
+
+                sentinel_task = start_sentinel_caller_loop(
+                    app,
+                    poll_seconds=settings
+                    .sentinel_autofix_poll_seconds)
         if settings.scheduler_enabled:
             task = scheduler.start_scheduler_loop(
                 app, poll_seconds=settings.scheduler_poll_seconds)
@@ -180,6 +197,12 @@ def create_app() -> FastAPI:
                 triggers.stop_gmail_poll_loop(poll_task)
             if calendar_task is not None:
                 google_calendar.stop_calendar_reminder_loop(calendar_task)
+            if sentinel_task is not None:
+                from .sentinel_caller import (
+                    stop_sentinel_caller_loop,
+                )
+
+                stop_sentinel_caller_loop(sentinel_task)
             # Stop the isolated browser worker, if it was started.
             browser.close_worker()
 

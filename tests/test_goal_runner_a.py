@@ -404,7 +404,9 @@ def test_exit_code_test_passed_and_url_proofs(tmp_path):
     g["steps"] = [
         step(1, proof={"kind": "exit_code"}),
         step(2, proof={"kind": "test_passed"}),
-        step(3, proof={"kind": "url_200", "url": "https://example.com/"}),
+        # Public IP literal: no DNS lookup, so the proof check is
+        # hermetic (sandbox DNS answers are synthetic/private).
+        step(3, proof={"kind": "url_200", "url": "https://93.184.216.34/"}),
     ]
     results = {"s1": {"ok": True, "returncode": 0, "output": ""},
                "s2": {"ok": True, "output": "12 passed in 1s"},

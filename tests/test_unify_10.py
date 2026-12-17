@@ -230,11 +230,16 @@ def test_every_approval_in_the_tree_goes_through_create_approval(tmp_path):
     """Behaviour, not grep: a shell card, a browser card and a delete
     card all land in the same table through the same function."""
     db, s = _setup(tmp_path)
-    gate = gates.Gate.chat(run_id="run-card")
-    a = run_tool(db, s, "shell", {"command": "pytest"}, gate=gate)
-    b = run_tool(db, s, "delete_file", {"path": "x.txt"}, gate=gate)
+    # One card per turn (2026-12-17): each tool asks on its own turn
+    # (a fresh gate per call); all three cards must still land in
+    # the same table through create_approval.
+    a = run_tool(db, s, "shell", {"command": "pytest"},
+                 gate=gates.Gate.chat(run_id="run-card"))
+    b = run_tool(db, s, "delete_file", {"path": "x.txt"},
+                 gate=gates.Gate.chat(run_id="run-card"))
     c = run_tool(db, s, "write_file",
-                 {"path": "y.txt", "content": "z"}, gate=gate)
+                 {"path": "y.txt", "content": "z"},
+                 gate=gates.Gate.chat(run_id="run-card"))
     ids = [r["approval_id"] for r in (a, b, c)]
     rows = db.query("SELECT tool, kind FROM approvals ORDER BY id")
     assert [r["tool"] for r in rows] == ["shell", "delete_file",

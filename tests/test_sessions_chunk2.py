@@ -286,7 +286,7 @@ def test_claim_route_sets_90_day_session_cookie_and_logout_revokes(tmp_path):
     client, app = _full_client(tmp_path)
     code = _enable_and_code(client)
     from fastapi.testclient import TestClient
-    phone = TestClient(app)
+    phone = TestClient(app, base_url="https://phone.tunnel.example")
     r = phone.post("/api/pairing/claim",
                    json={"code": code, "device_name": "Teji's phone"},
                    headers={**PHONE_HOST, **PHONE_ORIGIN})

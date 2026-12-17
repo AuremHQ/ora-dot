@@ -1080,7 +1080,8 @@ def _audit(db: Database, action: str, target: str, result: dict,
     else:
         detail = f"bot={bot_id} error: {result.get('error', 'unknown error')}"
     audit.log_event(db, actor="ora-dot", kind="browser", action=action,
-                    target=target[:500], detail=detail[:1000],
+                    target=str(target or "")[:500],
+                    detail=detail[:1000],
                     status="ok" if result.get("ok") else "failed",
                     duration_ms=timer.ms())
 

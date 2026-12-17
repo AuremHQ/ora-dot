@@ -68,6 +68,30 @@ def test_different_args_get_their_own_card(tmp_path):
     assert _count(db) == 3
 
 
+def test_one_card_per_turn_second_tool_is_refused(tmp_path):
+    # Spec C (2026-12-17): ek turn me max 1 naya pending card. The
+    # same gate object is one turn, so a second, different mutating
+    # call in that turn opens no card; the next turn (fresh gate)
+    # asks normally.
+    db, s = _ctx(tmp_path)
+    gate = gates.Gate.chat(run_id="run-1", conversation_id="conv-1")
+    first = tools.run_tool(
+        db, s, "write_file",
+        {"path": str(tmp_path / "a.txt"), "content": "x"}, gate=gate)
+    assert first["approval_id"]
+    second = tools.run_tool(
+        db, s, "write_file",
+        {"path": str(tmp_path / "b.txt"), "content": "y"}, gate=gate)
+    assert second["ok"] is False
+    assert second["refused_by"] == "one-card-per-turn"
+    assert "approval_id" not in second
+    assert _count(db) == 1
+    assert not (tmp_path / "b.txt").exists()
+    nxt = _fire(db, s, {"path": str(tmp_path / "b.txt"), "content": "y"})
+    assert nxt["approval_id"] != first["approval_id"]
+    assert _count(db) == 2
+
+
 def test_arg_order_does_not_matter(tmp_path):
     db, s = _ctx(tmp_path)
     p = str(tmp_path / "a.txt")
@@ -84,14 +108,19 @@ def test_another_chat_gets_its_own_card(tmp_path):
     assert not other.get("already_pending") and _count(db) == 2
 
 
-def test_after_a_reject_the_same_command_may_ask_again(tmp_path):
+def test_after_a_reject_the_same_command_asks_no_new_card(tmp_path):
+    # Spec change (Teji, 2026-12-17): user ne abhi mana kiya hai —
+    # wahi exact command is chat me dobara card nahi kholta.
     db, s = _ctx(tmp_path)
     args = {"path": str(tmp_path / "a.txt"), "content": "x"}
     first = _fire(db, s, args)
     gates.reject(db, first["approval_id"])
     again = _fire(db, s, args)
     assert not again.get("already_pending")
-    assert again["approval_id"] != first["approval_id"]
+    assert "approval" not in again
+    assert again["already_rejected"] is True
+    assert again["approval_id"] == first["approval_id"]
+    assert _count(db, "pending") == 0
 
 
 def test_shell_and_delete_are_deduped_too(tmp_path):

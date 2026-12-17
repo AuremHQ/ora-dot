@@ -316,8 +316,9 @@ def test_chat_keeps_stop_and_plain_replies():
     assert "Check unpaid invoices" in app
     assert "chat-clear" in app
     assert "scrollHeight" in app
-    # No fake percentage anywhere in the chat flow.
-    assert "100%" not in all_src_text()
+    # No fake percentage anywhere in the chat flow (App.tsx).
+    # CSS sizes like width: "100%" in popups are layout, not progress.
+    assert "100%" not in app
 
 
 def test_chat_table_stakes_ui():
@@ -350,7 +351,8 @@ def test_chat_table_stakes_ui():
     assert "clipboardData" in app
     assert "createObjectURL" in app
     assert "revokeObjectURL" in app
-    assert "cannot see images yet" in app
+    # Images are read now (OCR first, VLM second), never guessed.
+    assert "vision_read_image" in app
     styles = read_src("styles.css")
     assert ".attach-thumb" in styles
     assert ".attach-dest" in styles
@@ -506,7 +508,8 @@ def test_collapsible_sidebar_toggle():
     assert "useCompactSidebar" in app
     assert '" nav-rail"' in app
     assert "sidebar-toggle" in app
-    assert 'aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}' in app
+    assert '"Expand sidebar"' in app and '"Collapse sidebar"' in app
+    assert "sidebarHidden || sidebarCollapsed" in app
     tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
     assert "--sidebar-w: 224px" in tokens
     assert "--rail-w: 60px" in tokens
@@ -800,7 +803,9 @@ def test_preview_match_plain_paper():
     assert ".voice-record-btn" in css
     # Plain paper: the user bubble + answer card backgrounds are gone.
     assert "var(--user-bubble)" not in css
-    assert ".answer.uncited" not in css
+    # Uncited answers stay plain paper: no border card, just weaker.
+    uncited = css.split(".answer.uncited", 1)[1].split("}", 1)[0]
+    assert "border-left: 0" in uncited
     tasks = read_src("components/ScheduledTasksPane.tsx")
     assert "sched-switch" in tasks
     assert 'className="switch"' not in tasks

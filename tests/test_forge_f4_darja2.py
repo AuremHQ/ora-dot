@@ -196,15 +196,14 @@ def test_example_image_resize_card_then_runs(tmp_path):
     src = tmp_path / "in.ppm"
     pixels = bytes([255, 0, 0] * 16)
     src.write_bytes(b"P6\n4 4\n255\n" + pixels)
-    sys.path.insert(0, str(edir))
-    try:
-        import skill as resize_skill
-        out = resize_skill.run(
-            {"path": str(src), "width": 2, "height": 2,
-             "out_path": str(tmp_path / "out.ppm")}, ctx=None)
-    finally:
-        sys.path.remove(str(edir))
-        sys.modules.pop("skill", None)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "forge_example_resize_skill", edir / "skill.py")
+    resize_skill = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(resize_skill)
+    out = resize_skill.run(
+        {"path": str(src), "width": 2, "height": 2,
+         "out_path": str(tmp_path / "out.ppm")}, ctx=None)
     data = Path(out["path"]).read_bytes()
     assert data.startswith(b"P6\n2 2\n255\n")
     assert len(data) == len(b"P6\n2 2\n255\n") + 2 * 2 * 3

@@ -129,10 +129,14 @@ def test_general_assistant_tools_include_gated_user_tools():
         "gui_move", "gui_click", "gui_double_click",
         "gui_scroll", "gui_type", "gui_key",
         "github_list_repos", "github_get_repo",
+        # Spec change (2026-12-16): batch repo scan tool.
+        "github_scan_repo",
         "github_set_repo_visibility",
         # Phase 5 (spec change): chat gets the browser hands.
         "browser_snapshot", "browser_wait", "browser_click", "browser_fill",
         "browser_download", "browser_screenshot", "browser_close",
+        # Spec change (2026-12-16): attached images via OCR/VLM.
+        "vision_read_image",
     ]
 
 
@@ -224,22 +228,30 @@ def test_succeeded_browser_approval_is_replayed_with_result(tmp_path, monkeypatc
     assert second["approval_id"] == approval_id
 
 
-def test_failed_browser_approval_gets_fresh_approval_on_retry(tmp_path, monkeypatch):
+def test_failed_browser_approval_gets_no_fresh_card_on_retry(tmp_path, monkeypatch):
+    # Spec change (Teji, 2026-12-17, log #87-102 clone loop): wahi
+    # exact failed action dobara card nahi kholta — stored error
+    # wapas aata hai. Pehle fresh approval khulta tha, usi se ek
+    # scan par 16 card bane the. find_executed ab bhi fail ko
+    # success replay nahi karta (upar wala test).
     db, settings = _setup(tmp_path)
     fake = _FakeDriver()
     monkeypatch.setattr(browser, "get_driver", lambda s, bot_id=None: fake)
     args = {"selector": "#nope"}
     first = tools.run_tool(db, settings, "browser_click", args,
-                           gate=gates.Gate.chat(run_id="run-7"))
+                           gate=gates.Gate.chat(
+                               run_id="run-7", conversation_id="conv-7"))
     gates.approve(db, settings, first["approval_id"],
                   executor=lambda t, a: {"ok": False,
                                          "error": "no element matches"})
-    # Retry: NOT replayed as success — a fresh approval is opened.
     second = tools.run_tool(db, settings, "browser_click", args,
-                            gate=gates.Gate.chat(run_id="run-7"))
+                            gate=gates.Gate.chat(
+                                run_id="run-7-resume",
+                                conversation_id="conv-7"))
     assert second["ok"] is False
-    assert "approval" in second
-    assert second["approval_id"] != first["approval_id"]
+    assert "approval" not in second
+    assert second["approval_id"] == first["approval_id"]
+    assert "no element matches" in second["error"]
 
 
 def test_browser_close_no_longer_needs_approval(tmp_path):

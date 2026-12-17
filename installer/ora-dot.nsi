@@ -191,10 +191,12 @@ Section "ORA dot" SecMain
 
     ; Watchdog (Dec 16 root cause): server pehle minimized console
     ; window me chalta tha - window band/crash = Dot band, koi restart
-    ; nahi, log bhi nahi. Ab "ORA Dot Watchdog" scheduled task logon
-    ; par + har 2 minute watchdog.ps1 chalata hai; health 200/401 na
-    ; mile to wo server ko pythonw hidden dobara start karta hai aur
-    ; data\watchdog.log me likhta hai. Register fail ho to install
+    ; nahi, log bhi nahi. Ab watchdog.ps1 -Register do scheduled task
+    ; banata hai: "ORA Dot Watchdog Loop" (logon + har 5 minute
+    ; self-revival, 10s health poll) aur "ORA Dot Watchdog" backup
+    ; (boot + logon + har 1 minute). Crash par turant hidden restart;
+    ; slow health (busy Dot) par 12 checks + 270s hang ke baad hi
+    ; restart, log data\watchdog.log me. Register fail ho to install
     ; abort nahi hota - sirf warning, Dot launcher se phir bhi chalta hai.
     ; Register logic watchdog.ps1 -Register me hai (quoting saaf).
     DetailPrint "Registering the ORA Dot Watchdog task (auto-restart)..."

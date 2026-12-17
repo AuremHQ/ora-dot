@@ -306,6 +306,17 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
         return _result(NO_GAP, "rule:vision_route_ran",
                        reason="OCR/VLM route is turn me chala hai")
 
+    # Web search asal me chala aur safal raha to ability missing
+    # nahi hai: model ka mana jawab ki kamzori hai, forge ka kaam
+    # nahi (successful search ke baad forge chalana hijack tha).
+    if any(isinstance(a, dict)
+           and a.get("tool") == "web_search"
+           and isinstance(a.get("result"), dict)
+           and a["result"].get("ok") is True
+           for a in actions or []):
+        return _result(NO_GAP, "rule:web_search_ran",
+                       reason="web_search is turn me safal chala hai")
+
     # 1 ABILITY_MISSING — image attach with no vision skill is the
     # named acceptance case: gap pehchano, mana mat karo.
     image_gap = (

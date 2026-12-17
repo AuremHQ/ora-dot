@@ -80,21 +80,37 @@ _PAGE_COMPLAINT_WORDS = (
 def is_handoff_confirmation(message: str, prev_assistant: str) -> bool:
     """True when the user confirms a Browser Agent offer the previous
     assistant message made. A bare 'yes' only counts right after the
-    offer marker — never on its own."""
+    offer marker — never on its own.
+
+    Dec 17 11:07 hijack: the offer marker sat at the end of a weather
+    reply, and Teji's NEXT message was a new long task containing the
+    words 'open source'. The loose substring match on 'open' read that
+    as 'yes, open the browser', so the old weather task restarted as
+    Browser run #35 and the new task never reached the model. A real
+    confirmation is SHORT ('yes, start it', 'browser kholo'); a long
+    message is a new task, whatever words it contains."""
     if BROWSER_AGENT_OFFER_MARKER not in (prev_assistant or ""):
         return False
     text = _normalize(message or "")
+    if any(w in text for w in ("nahi", "rehne do", "mat karo", "stop")):
+        return False
     if text in _HANDOFF_CONFIRMATIONS:
         return True
-    words = set(text.split())
-    if "yes" in words and "start" in words:
+    words = text.split()
+    if len(words) > 8:
+        # Long message = new task, not a confirmation. 'open source',
+        # 'start krne se pehle btao', 'browser me login design' inside
+        # a real question must never resurrect the offered old task.
+        return False
+    word_set = set(words)
+    if "yes" in word_set and "start" in word_set:
         return True
     # Hinglish / plain ask to open the browser after the offer is a
     # confirmation too ("tum browser kholo main signin krdumga") —
     # the user is telling Dot to open it so they can take over.
-    if any(w in text for w in ("nahi", "rehne do", "mat karo", "stop")):
-        return False
-    return any(s in text for s in (
+    # Whole words / phrases only, never substrings.
+    padded = f" {text} "
+    return any(f" {s} " in padded for s in (
         "browser", "kholo", "khol do", "open", "signin", "sign in",
         "login", "log in", "shuru", "start"))
 

@@ -236,7 +236,7 @@ def test_open_page_carries_wall(tmp_path, monkeypatch):
     db, settings = _setup(tmp_path)
     monkeypatch.setattr(browser, "get_driver",
                         lambda s, bot_id=None: _FakeScreenshotDriver())
-    monkeypatch.setattr(browser, "_validate_public_url", lambda url: None)
+    monkeypatch.setattr(browser, "_validate_public_url", lambda url: url)
     r = browser.open_page(db, settings, "https://example.com")
     assert r["ok"] is True
     assert r["wall"] == {"kind": "captcha",
@@ -251,9 +251,14 @@ def _worker(tmp_path_factory):
     """One real Playwright worker for the module, headless. data:
     URLs need no network."""
     tmp = tmp_path_factory.mktemp("worker")
-    settings = Settings(data_dir=tmp, workdir=tmp)
+    settings = Settings(data_dir=tmp, workdir=tmp, browser_headed=False)
     worker = browser.BrowserWorker(settings)
-    worker.start()
+    try:
+        worker.start(headed=False)
+    except browser.BrowserError as e:
+        # No Playwright browser on this machine (CI installs the
+        # package, not the browser): owed-hardware, said plainly.
+        pytest.skip(f"real browser worker unavailable: {e}")
     yield worker
     worker.stop()
 

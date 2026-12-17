@@ -314,6 +314,11 @@ def test_api_plugins_install_blocked_and_clean(tmp_path):
                     json={"path": str(builtin), "approved": True})
     assert r.status_code == 200
     body = r.json()
+    if plugin_loader._find_scanner() is None:
+        # CI runner par SkillSpector nahi hota: unscanned skill kabhi
+        # install nahi honi chahiye (fail-closed), yahi assert karo.
+        assert body["ok"] is False and body["blocked"] is True, body
+        pytest.skip("skillspector not installed; fail-closed verified")
     assert body["ok"], body
     assert body["plugin"]["name"] == "cinematic"
     r = client.get("/api/plugins")

@@ -377,7 +377,7 @@ def test_build_summary_counts_from_records(tmp_path):
     assert summary["seconds"] >= 0
 
 
-def test_schema_version_24_has_vault_logins_notifications_drafts_watched_folders_bots_triggers_calendar_reminders_and_bot_voice(tmp_path):
+def test_schema_version_26_has_vault_logins_notifications_drafts_watched_folders_bots_triggers_calendar_reminders_and_bot_voice(tmp_path):
     # v24 (Phase 6 voices, Dec 2026): bots.voice on top of
     # v23 (Phase 4 calendar, Dec 2026): calendar_reminders
     # seen-set table on top of v22 (Phase 2 triggers, Dec 2026):
@@ -405,7 +405,7 @@ def test_schema_version_24_has_vault_logins_notifications_drafts_watched_folders
     db, _ = _setup(tmp_path)
     assert db.query_one(
         "SELECT version FROM schema_migrations ORDER BY version DESC"
-    )["version"] == 24
+    )["version"] == 26  # v25 custom skills, v26 credential_skip
     assert db.query_one(
         "SELECT name FROM sqlite_master WHERE type='table' AND "
         "name='calendar_reminders'") is not None

@@ -2839,17 +2839,22 @@ async def approve_approval_endpoint(approval_id: int, request: Request,
     return result
 
 
-def _resume_after_approval(app, approval_id: int):
-    """AR-1: an executed chat card wakes the chat. Saves the result as a
-    tool message and starts the agent's next turn on its own. Returns
-    the started Run, or None when this approval does not resume (a
-    delete's first confirmation, no conversation, a browser-agent card).
-    Never raises: a resume problem must not undo the approval."""
+def _resume_after_approval(app, approval_id: int,
+                           reason: str | None = None):
+    """AR-1: a decided chat card wakes the chat — executed AND
+    rejected (2026-12-17: reject ke baad reply gum ho jata tha).
+    Saves the result as a tool message and starts the agent's next
+    turn on its own. Returns the started Run, or None when this
+    approval does not resume (a delete's first confirmation, no
+    conversation, a browser-agent card). Never raises: a resume
+    problem must not undo the approval — but it is NEVER silent:
+    the failure lands in the audit log."""
     try:
         db: Database = app.state.db
         row = db.query_one("SELECT * FROM approvals WHERE id = ?",
                            (approval_id,))
-        injected = approval_resume.inject(db, app.state.settings, row)
+        injected = approval_resume.inject(db, app.state.settings, row,
+                                          reason=reason)
         if injected is None:
             return None
         cid, note = injected
@@ -2861,7 +2866,17 @@ def _resume_after_approval(app, approval_id: int):
         run.resume_actions = [approval_resume.action_entry(row)]
         registry.start(run, _execute_run(app, run))
         return run
-    except Exception:  # noqa: BLE001 — never undo an approval over this
+    except Exception as exc:  # noqa: BLE001 — never undo an approval
+        # E (2026-12-17): resume fail silent nahi — audit row banta
+        # hai (sirf error ki class, koi secret/content nahi). Audit
+        # bhi fail ho to bhi approval undo nahi hoga.
+        with contextlib.suppress(Exception):
+            audit.log_event(
+                app.state.db, actor="ora-dot", kind="approval",
+                action="resume-failed", target="",
+                detail=f"approval {approval_id}: "
+                       f"{type(exc).__name__}",
+                status="failed")
         return None
 
 
@@ -2873,13 +2888,24 @@ class RejectRequest(BaseModel):
 
 
 @approvals_router.post("/api/approvals/{approval_id}/reject")
-def reject_approval_endpoint(approval_id: int, request: Request,
-                             body: RejectRequest | None = None):
-    return gates.reject(
+async def reject_approval_endpoint(approval_id: int, request: Request,
+                                   body: RejectRequest | None = None):
+    result = gates.reject(
         _db(request), approval_id,
         actor=access.request_actor(request),
         reason=body.reason if body else None,
         settings=_settings(request))
+    if result.get("ok"):
+        # E (2026-12-17, log #106): reject par bhi resume — model
+        # chat me jawab de, chup na rahe. Reason note me jata hai.
+        run = _resume_after_approval(
+            request.app, approval_id,
+            reason=body.reason if body else None)
+        if run is not None:
+            result["resume_run_id"] = run.id
+            result["resume_run"] = run.public()
+            result["resume_note"] = run.message
+    return result
 
 
 @approvals_router.post("/api/approvals/{approval_id}/undo")

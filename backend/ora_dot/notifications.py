@@ -334,7 +334,8 @@ def _public(row: dict) -> dict:
 def notify(db: Database, kind: str, title: str, body: str = "",
            thread_id: str | None = None, os_eligible: bool = False,
            blocker: bool = False, job_key: str = "",
-           job_state: str = "done", long_task: bool = False) -> dict:
+           job_state: str = "done", long_task: bool = False,
+           chat_post: bool = True) -> dict:
     """Record a notification. The row IS the delivery of record;
     the Windows toast is fired later, by the frontend, only when Dot
     is in the background (see send_os_toast) — notify() itself never
@@ -391,7 +392,7 @@ def notify(db: Database, kind: str, title: str, body: str = "",
     # Chunk 7: Dot speaks first in the chat. Held rows wait for
     # quiet hours to end (release_held, on list); approvals and
     # working toasts never post (their card/toast is on screen).
-    if not held:
+    if not held and chat_post:
         try:
             from . import proactive
 
