@@ -81,7 +81,7 @@ HISTORY_MAX_MESSAGES = 30
 # failed repeat. Web tools keep the repeat guard.
 _LOCAL_READ_TOOLS = frozenset(
     {"read_file", "list_dir", "search_notes", "search_documents",
-     "search_chats"})
+     "search_chats", "recover_saved_item"})
 # Approved memory injected into the prompt (memory.approved_context
 # truncates each item to 300 chars; 20 items is ~6k chars max).
 MEMORY_CONTEXT_LIMIT = 20
@@ -89,6 +89,7 @@ MEMORY_CONTEXT_LIMIT = 20
 # Tool calls that read documents: while one runs, the run's stage is
 # "reading". Every other tool runs under the "generating" stage.
 READING_TOOLS = {"search_documents", "read_file", "search_notes", "search_chats",
+                 "recover_saved_item",
                  "web_search"}
 
 SYSTEM_PROMPT = (
@@ -2720,7 +2721,7 @@ async def _run_chat_async_core(
                 db, actor=actor, kind="persistence", action="write_through",
                 target=cid,
                 detail=(f"{_wt['artifact_type']} note {_wt['note_id']} "
-                        f"index {_wt['index_id']}"),
+                        f"index {_wt['index_id']} {_wt.get('topic', '')}"),
                 status="ok", duration_ms=timer.ms())
         elif _wt["status"] == "ambiguous":
             reply += f"\n\n{_wt['save_prompt']}"
