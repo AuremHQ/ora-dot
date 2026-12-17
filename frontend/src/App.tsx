@@ -1358,9 +1358,9 @@ function AppMain() {
       }
       // AR-1: the server saved the result in the chat and started the
       // agent's next turn by itself — show the note and follow that run.
-      // Nothing to type. (If another run is live, it is left alone; the
-      // reply still lands in the saved chat.)
-      if (res.resume_run && res.resume_note && !running) {
+      // Nothing to type. E (2026-12-17): koi purana run live ho to bhi
+      // resume follow hota hai — !running shart reply gum kar deti thi.
+      if (res.resume_run && res.resume_note) {
         setChat((c) => [...c, { role: "tool", content: res.resume_note as string }]);
         setLiveText("");
         setLiveTrace([]);
@@ -1425,6 +1425,15 @@ function AppMain() {
       // The card has vanished from the waiting list — say plainly
       // that the denial landed (same receipt as an approval).
       showSuccess(`Denied — ${displayApprovalWhat(res.approval!)}`);
+      // E (2026-12-17): reject par bhi server resume turn chalata
+      // hai — note dikhao aur us run ko follow karo, taaki jawab
+      // chat me aaye (pehle reject ke baad chuppi thi).
+      if (res.resume_run && res.resume_note) {
+        setChat((c) => [...c, { role: "tool", content: res.resume_note as string }]);
+        setLiveText("");
+        setLiveTrace([]);
+        setRunning(res.resume_run);
+      }
       loadAudit();
       return true;
     } catch (e) {

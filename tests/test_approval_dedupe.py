@@ -84,14 +84,19 @@ def test_another_chat_gets_its_own_card(tmp_path):
     assert not other.get("already_pending") and _count(db) == 2
 
 
-def test_after_a_reject_the_same_command_may_ask_again(tmp_path):
+def test_after_a_reject_the_same_command_asks_no_new_card(tmp_path):
+    # Spec change (Teji, 2026-12-17): user ne abhi mana kiya hai —
+    # wahi exact command is chat me dobara card nahi kholta.
     db, s = _ctx(tmp_path)
     args = {"path": str(tmp_path / "a.txt"), "content": "x"}
     first = _fire(db, s, args)
     gates.reject(db, first["approval_id"])
     again = _fire(db, s, args)
     assert not again.get("already_pending")
-    assert again["approval_id"] != first["approval_id"]
+    assert "approval" not in again
+    assert again["already_rejected"] is True
+    assert again["approval_id"] == first["approval_id"]
+    assert _count(db, "pending") == 0
 
 
 def test_shell_and_delete_are_deduped_too(tmp_path):

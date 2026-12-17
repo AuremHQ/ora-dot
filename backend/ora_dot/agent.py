@@ -1688,8 +1688,13 @@ async def _run_chat_async_core(
     # The gate for this turn: a user chat by default, a schedule's
     # standing approval when the scheduler passes its own gate.
     if gate is None:
-        gate = gates.Gate.chat(run_id=run.id if run is not None else None,
-                               conversation_id=cid, bot_id=bot_id)
+        gate = gates.Gate.chat(
+            run_id=run.id if run is not None else None,
+            conversation_id=cid, bot_id=bot_id,
+            # B: chat-print guard asli user task padhta hai. Resume
+            # turn ka message tool-note hai, user task nahi — wahan
+            # guard band, card ka faisla ho chuka hai.
+            user_message=(None if resume_actions else message))
     elif not gate.bot_id:
         # Phase 5: a caller-supplied gate (schedule, browser agent)
         # still runs as this turn's bot — its browser sandbox is

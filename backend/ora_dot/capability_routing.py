@@ -70,9 +70,43 @@ _UPDATE_QUESTION = re.compile(
     r"(?:chaiye|chahiye)\s*\?|update\s+(?:chaiye|chahiye)\s*\?|"
     r"do you want (?:an? )?update\s*\?)")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
-_GITHUB_REPO = re.compile(
-    r"(?i)(?:https?://)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\s|$|[,;)])"
-    r"|\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\b")
+_GITHUB_URL = re.compile(
+    r"(?i)(?:https?://)?github\.com/([A-Za-z0-9_.-]+)/"
+    r"([A-Za-z0-9_.-]+?)(?:\.git)?(?:\s|$|[,;)])")
+_OWNER_REPO = re.compile(r"\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\b")
+_CLONE_WORD = re.compile(r"(?i)\bclone\b")
+_SCAN_WORD = re.compile(r"(?i)\bscan\b")
+_REPO_WORD = re.compile(r"(?i)\b(?:repo|repository|github)\b")
+
+# B (2026-12-17): user saaf bole jawab chat me do / card-file nahi,
+# to write/save card khulna hi galat hai (log: 5 reject me 4 ka yahi
+# reason). Ye intent gate par write card rokta hai.
+_CHAT_PRINT = re.compile(
+    r"(?i)(?:chat\s*(?:window\s*)?(?:me|mein|par|pe)\b[^.\n]{0,40}"
+    r"\b(?:print|dikha|bhej|likh|do|batao)\b"
+    r"|\b(?:print|dikha|bhej)\b[^.\n]{0,40}\bchat\b"
+    r"|no need (?:a )?card|card\s+(?:mat|nahi|na)\b|bina card"
+    r"|file\s+(?:mat|nahi)\s+(?:banao|banana|banani|likho|save)"
+    r"|don'?t (?:create|make|save) (?:a )?file|no file\b)")
+_REFINED_CHAT = re.compile(r"(?i)\brefined version\b")
+_FILE_ASK = re.compile(
+    r"(?i)\b(?:file|document|note)\b[^.\n]{0,30}"
+    r"\b(?:save|banao|likho|me likh|mein likh)\b"
+    r"|\b(?:save|likh)\b[^.\n]{0,30}\b(?:file|document|note)\b")
+
+
+def chat_print_intent(message: str | None) -> bool:
+    """True jab user ne jawab chat me manga ho, file/card nahi.
+
+    'Refined version do' bhi chat-print hai (log #85) jab tak file
+    me save saaf na bola gaya ho."""
+    text = _clip(message or "")
+    if not text:
+        return False
+    if _CHAT_PRINT.search(text):
+        return True
+    return bool(_REFINED_CHAT.search(text)
+                and not _FILE_ASK.search(text))
 
 
 def _clip(text: str | None) -> str:
@@ -274,13 +308,30 @@ def clone_approval_action(message: str, *, workdir) -> dict | None:
     shell command me injection na ghuse.
     """
     text = _clip(message)
-    if not re.search(r"(?i)\b(?:clone|scan)\b", text):
+    # A (2026-12-17, log #106): lamba paste/plan ke andar ka koi bhi
+    # word/word repo nahi hai. Card sirf asal github.com URL par
+    # (clone/scan shabd URL ke paas ho) ya saaf explicit
+    # 'clone owner/repo' intent par khulta hai. 'engine/step scan'
+    # jaisa plan-shabd kabhi clone nahi banta.
+    owner = repo = None
+    url_match = _GITHUB_URL.search(text)
+    if url_match:
+        near = text[max(0, url_match.start() - 100):
+                    url_match.end() + 100]
+        if _CLONE_WORD.search(near) or _SCAN_WORD.search(near):
+            owner, repo = url_match.group(1), url_match.group(2)
+    if owner is None:
+        for match in _OWNER_REPO.finditer(text):
+            near = text[max(0, match.start() - 60):match.end() + 60]
+            explicit_clone = bool(_CLONE_WORD.search(near))
+            repo_scan = bool(_SCAN_WORD.search(near)
+                             and _REPO_WORD.search(near))
+            if explicit_clone or repo_scan:
+                owner, repo = match.group(1), match.group(2)
+                break
+    if owner is None:
         return None
-    match = _GITHUB_REPO.search(text)
-    if not match:
-        return None
-    owner = match.group(1) or match.group(3)
-    repo = (match.group(2) or match.group(4) or "").removesuffix(".git")
+    repo = (repo or "").removesuffix(".git")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner or ""):
         return None
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo or ""):
