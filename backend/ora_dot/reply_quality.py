@@ -94,9 +94,44 @@ def clean_script_mix(reply: str):
     return "".join(out), {"fixed": fixed}
 
 
+# Raw directory dump guard (Teji 2026-12-17 18:21): model ne
+# list_dir ka poora output (2567 items) reply me copy kar diya tha.
+# Pattern: "path (N items):" ke baad filename tokens ki lambi kataar,
+# ya bina header ke 60+ filename-like tokens ek saath.
+_DUMP_HEADER_RE = re.compile(
+    r"(?P<head>[^\n]{0,120}?\(\s*(?P<count>\d+)\s+items?\s*\)\s*:)"
+    r"(?P<body>.*)", re.DOTALL)
+_FILENAME_TOKEN_RE = re.compile(r"\S+\.[A-Za-z0-9]{1,8}\b|\S+/")
+
+
+def trim_raw_dump(reply: str):
+    """(clean, trimmed_count). Dump segment -> summary line only."""
+    text = reply or ""
+    m = _DUMP_HEADER_RE.search(text)
+    if m and len(_FILENAME_TOKEN_RE.findall(m.group("body"))) >= 30:
+        count = int(m.group("count"))
+        summary = (f"{m.group('head')} {count} items hain — poori list "
+                   f"chat me nahi dikha raha, jo file chahiye naam bolo.")
+        return text[:m.start()] + summary, count
+    tokens = _FILENAME_TOKEN_RE.findall(text)
+    if len(tokens) >= 60 and len(text) > 2000:
+        # Bina header wala dump: pehla prose paragraph rakho.
+        head = text.split("\n\n")[0].strip()
+        if head and len(head) < 500:
+            return (head + f"\n\n({len(tokens)} file-naam wali lambi "
+                    f"list kaat di — jo chahiye naam bolo.)"), len(tokens)
+    return text, 0
+
+
 def apply_reply_quality(reply: str):
     """(clean_reply, info_or_None). Normal reply untouched."""
-    reply, script_info = clean_script_mix(reply or "")
+    reply, dump_count = trim_raw_dump(reply or "")
+    reply, script_info = clean_script_mix(reply)
+    if dump_count:
+        info = detect_repetition(reply)
+        base = {"unit": "", "count": 0, "dump_trimmed": dump_count,
+                "script_fixed": script_info["fixed"]}
+        return reply, {**base, **(info or {})}
     info = detect_repetition(reply)
     if info is None:
         if script_info["fixed"]:
