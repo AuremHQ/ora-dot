@@ -107,6 +107,7 @@ from . import (
     notes,
     permissions,
     scheduler,
+    sentinel_hooks,
     shell_run,
     takeover,
     task_grants,
@@ -2041,7 +2042,14 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     # only place masked before).
     # AR-3: the text of a file the user asked to read keeps its name=value
     # lines (that is the content asked for); cookies still never pass.
-    return guard.mask_result(settings, result, pairs=name != "read_file")
+    masked = guard.mask_result(settings, result,
+                               pairs=name != "read_file")
+    # Sentinel hooks: observe the final masked result only
+    # (never args). Fail-open inside the hook; audit_events=False
+    # (temporary chat) suppresses it like the audit log.
+    sentinel_hooks.observe_tool_result(
+        settings, db, name, masked, audit_events=audit_events)
+    return masked
 
 
 def _run_tool_dispatch(db: Database, settings: Settings, name: str,
