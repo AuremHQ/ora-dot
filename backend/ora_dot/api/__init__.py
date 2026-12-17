@@ -2868,16 +2868,15 @@ def _resume_after_approval(app, approval_id: int,
         return run
     except Exception as exc:  # noqa: BLE001 — never undo an approval
         # E (2026-12-17): resume fail silent nahi — audit row banta
-        # hai (sirf error ki class, koi secret/content nahi).
-        try:
+        # hai (sirf error ki class, koi secret/content nahi). Audit
+        # bhi fail ho to bhi approval undo nahi hoga.
+        with contextlib.suppress(Exception):
             audit.log_event(
                 app.state.db, actor="ora-dot", kind="approval",
                 action="resume-failed", target="",
                 detail=f"approval {approval_id}: "
                        f"{type(exc).__name__}",
                 status="failed")
-        except Exception:  # noqa: BLE001 — audit bhi fail ho to bhi
-            pass            # approval undo nahi hoga
         return None
 
 
