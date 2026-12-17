@@ -333,19 +333,19 @@ class _SentinelLogHandler(logging.Handler):
             return
         _local.in_emit = True
         try:
-            message = record.getMessage()
-            if record.exc_info and record.exc_info[0] is not None:
-                message = f"{message} ({record.exc_info[0].__name__})"
-            _emit(
-                {"error_class": "runtime", "kind": "log",
-                 "component": record.name,
-                 "title": f"{record.levelname} log from {record.name}",
-                 "message": message,
-                 "severity": record.levelname.lower(),
-                 "source": "logging"},
-                settings=self._settings, db=self._db)
-        except Exception:  # noqa: BLE001 — logging must not break caller
-            pass
+            # logging must not break caller
+            with contextlib.suppress(Exception):
+                message = record.getMessage()
+                if record.exc_info and record.exc_info[0] is not None:
+                    message = f"{message} ({record.exc_info[0].__name__})"
+                _emit(
+                    {"error_class": "runtime", "kind": "log",
+                     "component": record.name,
+                     "title": f"{record.levelname} log from {record.name}",
+                     "message": message,
+                     "severity": record.levelname.lower(),
+                     "source": "logging"},
+                    settings=self._settings, db=self._db)
         finally:
             _local.in_emit = False
 

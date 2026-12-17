@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,6 +43,33 @@ def check_count(name: str, current: int, base_dir: Path) -> tuple[bool, str]:
 
 def count_ruff(out: str) -> int:
     return sum(1 for ln in out.splitlines() if re.match(r"^\S+:\d+:\d+: ", ln))
+
+
+def count_ruff_isolated(root: Path | None = None) -> int:
+    """True legacy count, ignoring ruff.toml per-file-ignores.
+
+    ruff.toml freezes the legacy findings per file so plain
+    `ruff check .` in ci.yml passes and pytest runs. That must not
+    become a free pass: this recount uses --isolated (no config), so
+    any new finding -- even a new instance of a frozen code in the
+    same file -- pushes the count above .ci-baselines/ruff.txt and
+    fails. Fail closed when ruff is missing or errors unexpectedly.
+    """
+    exe = shutil.which("ruff")
+    if exe is None:
+        raise ValueError("ruff binary not found on PATH")
+    try:
+        r = subprocess.run(
+            [exe, "check", ".", "--isolated", "--no-cache",
+             "--output-format", "concise"],
+            cwd=root or DEFAULT_DIR.parent, capture_output=True,
+            text=True, check=False, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"ruff recount failed to run: {exc}") from exc
+    if r.returncode not in (0, 1):
+        raise ValueError(
+            f"ruff recount exit {r.returncode}: {r.stderr.strip()[:200]}")
+    return count_ruff(r.stdout)
 
 
 def count_mypy(out: str) -> int:
@@ -96,8 +125,11 @@ def main(argv: list[str] | None = None) -> int:
             ok, msg = check_count(a.name, a.value, d)
         elif a.cmd == "audit":
             ok, msg = check_audit(sys.stdin.read(), d)
+        elif a.cmd == "ruff":
+            sys.stdin.read()  # consume pipe; count comes from recount
+            ok, msg = check_count("ruff", count_ruff_isolated(), d)
         else:
-            fn = {"ruff": count_ruff, "mypy": count_mypy, "bandit": count_bandit,
+            fn = {"mypy": count_mypy, "bandit": count_bandit,
                   "pytest": count_pytest}[a.cmd]
             ok, msg = check_count(a.cmd, fn(sys.stdin.read()), d)
     except ValueError as exc:

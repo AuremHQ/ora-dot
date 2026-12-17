@@ -1,0 +1,68 @@
+# Legacy ruff findings frozen per file (Teji choice A, 2026-12-16).
+# Plain `ruff check .` in ci.yml (backend job) uses this file, so the
+# 208 legacy findings below do not hide pytest. This is NOT a free pass:
+# scripts/scaffold/ratchet.py recounts with `ruff check . --isolated`
+# (ignoring this file) against .ci-baselines/ruff.txt (208, down only),
+# so ANY new finding -- including a new instance of a code listed here
+# in the same file -- fails the scaffold lint job. A new code or a new
+# file also fails the plain backend ruff step directly.
+# When you fix findings in a file, remove its codes here and lower
+# .ci-baselines/ruff.txt in the same PR. Never add a code/file here
+# without a fresh explicit decision from Teji.
+
+[lint.per-file-ignores]
+"backend/ora_dot/access.py" = ["BLE001", "PIE810", "SIM103"]
+"backend/ora_dot/admin45/backup45.py" = ["F401"]
+"backend/ora_dot/agent.py" = ["I001"]
+"backend/ora_dot/agent_double_lock.py" = ["F401", "I001", "UP035", "UP045"]
+"backend/ora_dot/api/__init__.py" = ["I001", "S110"]
+"backend/ora_dot/auth_v2/service.py" = ["ISC004"]
+"backend/ora_dot/capability_routing.py" = ["RUF046", "SIM103"]
+"backend/ora_dot/client_ip.py" = ["F401", "UP035", "UP045"]
+"backend/ora_dot/dpapi.py" = ["PIE810"]
+"backend/ora_dot/forge/__init__.py" = ["I001", "RUF022", "RUF100"]
+"backend/ora_dot/forge/api.py" = ["I001", "RUF100"]
+"backend/ora_dot/forge/generator.py" = ["TRY004"]
+"backend/ora_dot/forge/health.py" = ["UP017"]
+"backend/ora_dot/forge/learning.py" = ["UP017"]
+"backend/ora_dot/forge/lifecycle.py" = ["UP017"]
+"backend/ora_dot/forge/loop.py" = ["ISC004", "S110"]
+"backend/ora_dot/forge/registry.py" = ["UP017"]
+"backend/ora_dot/forge/runtime_monitor.py" = ["BLE001", "I001"]
+"backend/ora_dot/forge/session.py" = ["BLE001"]
+"backend/ora_dot/gap_detection.py" = ["RUF046"]
+"backend/ora_dot/github.py" = ["ISC004"]
+"backend/ora_dot/multiuser.py" = ["BLE001", "F401", "I001", "RUF022", "S110"]
+"backend/ora_dot/multiuser_backup.py" = ["F401", "I001", "PLW1510"]
+"backend/ora_dot/sandbox_dev_loop.py" = ["BLE001", "UP007", "UP035", "UP045"]
+"backend/ora_dot/skill_broker.py" = ["BLE001", "PLW1510"]
+"backend/ora_dot/user_wall.py" = ["UP035", "UP045"]
+"backend/ora_dot/vision/chat.py" = ["TRY004"]
+"scripts/scaffold/check_standards.py" = ["EXE001"]
+"scripts/scaffold/ratchet.py" = ["EXE001"]
+"tests/test_agent_double_lock_leak_matrix.py" = ["I001"]
+"tests/test_auth_v2_phase1.py" = ["F401", "RUF015", "RUF100"]
+"tests/test_camera_popup.py" = ["I001"]
+"tests/test_capability_routing_dec16.py" = ["I001"]
+"tests/test_chat_clean_sidebar.py" = ["I001"]
+"tests/test_forge_autostart_e2e.py" = ["RUF059"]
+"tests/test_forge_f4_darja2.py" = ["C408"]
+"tests/test_forge_f5_learning.py" = ["I001", "RUF015", "UP017"]
+"tests/test_forge_loop_f2.py" = ["ISC004", "RUF059"]
+"tests/test_g1_lock1_prompt_assembly.py" = ["F401", "RUF100"]
+"tests/test_multiuser_gates_g2_g6.py" = ["F401", "F841", "PLW1510", "RUF059", "RUF100"]
+"tests/test_multiuser_leak_proof.py" = ["PIE810", "RUF059", "RUF100"]
+"tests/test_multiuser_wiring.py" = ["F401", "RUF059", "RUF100"]
+"tests/test_phase45_admin.py" = ["RUF015", "RUF059", "RUF100"]
+"tests/test_phase45_backup.py" = ["B017", "RUF059", "RUF100"]
+"tests/test_phase45_hardening.py" = ["F841", "I001", "RUF100"]
+"tests/test_phase45_leak_matrix.py" = ["RUF100"]
+"tests/test_proofchain_adoption.py" = ["RUF100"]
+"tests/test_pwa_ora_icon.py" = ["RUF100"]
+"tests/test_sandbox_dev_loop_f05.py" = ["F401", "RUF100"]
+"tests/test_skill_broker_f15.py" = ["F401", "I001", "RUF100"]
+"tests/test_skill_forge_f1.py" = ["I001"]
+"tests/test_skill_safety_f3.py" = ["I001", "ISC004", "UP017"]
+"tests/test_token_save_hardening.py" = ["RUF100"]
+"tests/test_user_wall_leak_matrix.py" = ["I001"]
+"tests/test_vault_key_crlf.py" = ["RUF100"]

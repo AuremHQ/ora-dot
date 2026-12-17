@@ -52,8 +52,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from . import audit, sentinel_hooks
-from .sentinel_hooks import _AuditAdapter  # noqa: F401  (re-export)
 from .access import request_auth_kind, request_user
+from .sentinel_hooks import _AuditAdapter  # noqa: F401  (re-export)
 
 try:  # Lane A core, integrated by the coordinator.
     from .sentinel import SentinelStore

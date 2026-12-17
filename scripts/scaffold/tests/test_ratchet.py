@@ -110,3 +110,22 @@ def test_count_pytest_failed_plus_errors(line, expected):
 def test_count_pytest_no_summary_line_fails_closed():
     with pytest.raises(ValueError):
         ratchet.count_pytest("collected nothing, crashed")
+
+
+def test_ruff_isolated_recount_ignores_per_file_ignores(tmp_path):
+    # ruff.toml freezes F401 in a.py so plain ruff passes; the recount
+    # must still see the finding, and a second one must raise the count.
+    if ratchet.shutil.which("ruff") is None:
+        pytest.skip("ruff not installed")
+    (tmp_path / "ruff.toml").write_text(
+        '[lint.per-file-ignores]\n"a.py" = ["F401"]\n')
+    (tmp_path / "a.py").write_text("import os\n")
+    assert ratchet.count_ruff_isolated(tmp_path) == 1
+    (tmp_path / "a.py").write_text("import os\nimport sys\n")
+    assert ratchet.count_ruff_isolated(tmp_path) == 2
+
+
+def test_ruff_isolated_recount_missing_binary_fails_closed(monkeypatch):
+    monkeypatch.setattr(ratchet.shutil, "which", lambda _: None)
+    with pytest.raises(ValueError):
+        ratchet.count_ruff_isolated()

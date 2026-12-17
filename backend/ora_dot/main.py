@@ -20,14 +20,14 @@ from . import (
     google_calendar,
     guard,
     models,
+    multiuser,
     pairing,
     scheduler,
+    sentinel_hooks,
     tokenizer,
     triggers,
 )
-from . import multiuser
 from .access import DeviceAuthMiddleware
-from .auth_shell import register_auth_shell_routes
 from .api import (
     approvals_router,
     audit_router,
@@ -74,6 +74,7 @@ from .api.desktop import desktop_router
 from .api.drop_inbox import drop_inbox_router
 from .api.files import files_router
 from .api.watched_folders import watched_router
+from .auth_shell import register_auth_shell_routes
 from .config import settings
 from .database import Database
 from .demo_invoices import router as demo_invoices_router
@@ -81,7 +82,6 @@ from .forge.api import router as forge_router
 from .models import OllamaAdapter
 from .pwa_icons import pwa_icons_router
 from .runs import RunRegistry
-from . import sentinel_hooks
 from .sentinel_api import sentinel_router
 from .skills import load_skills
 

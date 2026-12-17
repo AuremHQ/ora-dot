@@ -26,6 +26,14 @@ bandit 35) so CI shows the truth instead of
 hiding pytest behind legacy lint. From here a baseline may only go
 DOWN; raising one needs a fresh explicit decision from Teji, and any
 new finding above the baseline fails CI.
+Ruff route (2026-12-16, no workflow edit needed): `ruff.toml`
+per-file-ignores freeze exactly the 208 legacy findings per file, so
+plain `ruff check .` in ci.yml's backend job passes and pytest runs.
+`ratchet.py ruff` recounts with `ruff check . --isolated` (ignoring
+`ruff.toml`) against the 208 baseline, so any new finding — including
+a new instance of a frozen code in the same file — fails scaffold
+lint. Fixing findings in a file means removing its codes from
+`ruff.toml` and lowering `.ci-baselines/ruff.txt` in the same PR.
 
 ## Debugging
 Reproduce → isolate → one hypothesis at a time → root cause before fix; stop after 2 failed attempts and report. Design for failure: Ollama not running, provider 429, disk full, no network.
