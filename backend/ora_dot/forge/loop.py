@@ -1,4 +1,5 @@
-"""Forge Loop Darja1 core (Self-Ability v3, F2): gap-lock+queue (P6),
+"""Forge Loop Darja1 core (Self-Ability v3, F2): gap-hash UNIQUE
+claim (INSERT OR IGNORE, Fix5 duplicate race) + queue (P6),
 budget 25/15min/500MB + deadline par task bina skill jaari, baad me
 notify (P5), 3 fail=24h cooldown, gates scan/lint(P17)/schema(P3)/
 probe(P1)+output(P12), F3 darwaze authorize_forge/register_gate
@@ -9,7 +10,9 @@ register opt-out (P9), version pinning. Ek gate fail=register nahi.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
 import threading
 import time
 import uuid
@@ -45,6 +48,25 @@ def _f3_doors():
 def _version_tuple(version: str) -> tuple:
     return tuple(int(p) for p in version.split("."))
 
+def gap_hashes(gap_id: str, description: str) -> list[str]:
+    """Ek job ke do claim hash: gap_id wala aur ability-key wala.
+
+    gap_id har gap-check par naya uuid hota hai, isliye sirf
+    gap_id par lock duplicate kabhi pakadta hi nahi tha (Fix5).
+    Ability-key = description ka pehla hissa ("reason | user
+    task: ..." me reason) — wahi ability, chahe user ke shabd
+    alag hon, ek hi hash. Dono hash claim hote hain: API ka
+    wahi-gap_id wala vaada bhi, chat ka wahi-ability wala bhi.
+    """
+    key = str(description).split(" | user task:")[0]
+    key = " ".join(key.lower().split())
+    hashes = [hashlib.sha256(
+        f"gap:{gap_id}".encode()).hexdigest()]
+    if key:
+        hashes.append(hashlib.sha256(
+            f"key:{key}".encode()).hexdigest())
+    return hashes
+
 class ForgeLoop:
     """Background Darja1 forge. ``generator(prompt) -> files dict``
     ek model call hai; prompt = {gap_id, description, attempt,
@@ -65,6 +87,9 @@ class ForgeLoop:
         self._user_turn = threading.Event()   # set = user turn active
         self._stopped = False
         self._state = self._load_state()
+        self._claims_path = self.state_path.parent / \
+            "forge-jobs.sqlite3"
+        self._init_claims()
         self._recover()
         self._worker = threading.Thread(
             target=self._work, name="ora-forge-loop", daemon=True)
@@ -81,11 +106,86 @@ class ForgeLoop:
                 data.setdefault("consecutive_fails", 0)
                 data.setdefault("cooldown_until", 0)
                 data.setdefault("opt_out", False)
+                data.setdefault("audit", [])
                 return data
         except (OSError, ValueError):
             pass
         return {"jobs": [], "consecutive_fails": 0,
-                "cooldown_until": 0, "opt_out": False}
+                "cooldown_until": 0, "opt_out": False, "audit": []}
+
+    # -- gap-hash claim (Fix5 duplicate race) --------------------------
+
+    def _claims_conn(self) -> sqlite3.Connection:
+        self._claims_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self._claims_path), timeout=10)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _init_claims(self) -> None:
+        """Claim table: gap_hash UNIQUE (PRIMARY KEY). Sirf active
+        job ke claim rehte hain; finish par release. Purani state
+        (claim table se pehle ki) ke active job yahan seed hote
+        hain, taaki upgrade ke baad bhi duplicate na bane."""
+        conn = self._claims_conn()
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS forge_job_claims ("
+                "gap_hash TEXT PRIMARY KEY, "
+                "job_id TEXT NOT NULL, "
+                "created_at REAL NOT NULL)")
+            for job in self._state["jobs"]:
+                if job.get("status") in _ACTIVE:
+                    for h in gap_hashes(job.get("gap_id", ""),
+                                        job.get("description", "")):
+                        conn.execute(
+                            "INSERT OR IGNORE INTO forge_job_claims"
+                            " (gap_hash, job_id, created_at)"
+                            " VALUES (?, ?, ?)",
+                            (h, job["id"], self._clock()))
+                else:
+                    conn.execute(
+                        "DELETE FROM forge_job_claims"
+                        " WHERE job_id = ?", (job["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _claim_locked(self, hashes: list[str], job_id: str,
+                      now: float) -> str | None:
+        """Saare hash ek transaction me INSERT OR IGNORE. Sab lag
+        gaye to None (ye job owner hai). Ek bhi pehle se tha to
+        us owner ka job_id — partial insert rollback, naya job
+        nahi banta. Caller ke paas self._lock hota hai; sqlite
+        UNIQUE doosre instance/process ke saath bhi atomic hai."""
+        conn = self._claims_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for h in hashes:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO forge_job_claims"
+                    " (gap_hash, job_id, created_at) VALUES (?, ?, ?)",
+                    (h, job_id, now))
+                if cur.rowcount == 0:
+                    row = conn.execute(
+                        "SELECT job_id FROM forge_job_claims"
+                        " WHERE gap_hash = ?", (h,)).fetchone()
+                    conn.rollback()
+                    return row[0] if row else job_id
+            conn.commit()
+            return None
+        finally:
+            conn.close()
+
+    def _release_claims(self, job_id: str) -> None:
+        conn = self._claims_conn()
+        try:
+            conn.execute(
+                "DELETE FROM forge_job_claims WHERE job_id = ?",
+                (job_id,))
+            conn.commit()
+        finally:
+            conn.close()
 
     def _save_locked(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +203,7 @@ class ForgeLoop:
                 job["message"] = ("restart par forge clean-abort hua; "
                                   "aadhi skill register nahi hui")
                 job["updated_at"] = self._clock()
+                self._release_claims(job["id"])
                 changed = True
         if changed:
             with self._lock:
@@ -113,19 +214,40 @@ class ForgeLoop:
     def submit(self, gap_id: str, description: str,
                deadline_seconds: float | None = None,
                source: str = "user", external_text: str = "") -> dict:
-        """Gap submit karo. Wahi gap active/queued ho to wahi job
-        wapas (gap-lock). F3 authorize_forge maujood ho to forge
-        sirf user ke task se shuru hota hai."""
+        """Gap submit karo. Wahi gap/ability ka active job pehle
+        se ho to naya job NAHI — wahi job wapas + audit entry
+        "forge_duplicate_skipped". Faisla gap-hash UNIQUE claim
+        (INSERT OR IGNORE) karta hai, check-then-act nahi: 2
+        simultaneous submit = exactly 1 job. F3 authorize_forge
+        maujood ho to forge sirf user ke task se shuru hota hai."""
         authorize, _ = _f3_doors()
         now = self._clock()
+        hashes = gap_hashes(gap_id, description)
+        job_id = "forge-" + uuid.uuid4().hex[:12]
         with self._lock:
-            for job in self._state["jobs"]:
-                if job["gap_id"] == gap_id and \
-                        job["status"] in _ACTIVE:
-                    return dict(job)
+            owner = self._claim_locked(hashes, job_id, now)
+            if owner is not None:
+                self._state["audit"].append({
+                    "kind": "forge_duplicate_skipped",
+                    "job_id": owner, "gap_id": gap_id,
+                    "gap_hash": hashes[-1], "at": now})
+                self._state["audit"] = self._state["audit"][-200:]
+                self._save_locked()
+                for job in self._state["jobs"]:
+                    if job["id"] == owner:
+                        out = self._public_locked(job)
+                        out["duplicate_skipped"] = True
+                        return out
+                # Claim hai par job is instance ki state me nahi
+                # (doosra instance/process) — phir bhi naya job
+                # nahi; owner id hi sach hai.
+                return {"id": owner, "gap_id": gap_id,
+                        "status": "queued",
+                        "duplicate_skipped": True}
             job = {
-                "id": "forge-" + uuid.uuid4().hex[:12],
+                "id": job_id,
                 "gap_id": gap_id,
+                "gap_hash": hashes[-1],
                 "description": mask_secrets(str(description))[:500],
                 "status": "queued", "model_calls": 0,
                 "stage": "queued", "progress_percent": 5,
@@ -145,6 +267,10 @@ class ForgeLoop:
                         "detail", "forge trigger user ka task nahi")
             self._state["jobs"].append(job)
             self._save_locked()
+            if job["status"] not in _ACTIVE:
+                # Turant fail (injection_blocked) — claim chhodo,
+                # warna ye gap hamesha ke liye band ho jayega.
+                self._release_claims(job_id)
             out = dict(job)
         self._wake.set()
         return out
@@ -199,6 +325,7 @@ class ForgeLoop:
             return {
                 "jobs": [self._public_locked(j)
                          for j in self._state["jobs"]],
+                "audit": list(self._state.get("audit", [])),
                 "consecutive_fails": self._state["consecutive_fails"],
                 "cooldown_until": self._state["cooldown_until"],
                 "opt_out": self._state["opt_out"],
@@ -272,6 +399,9 @@ class ForgeLoop:
                     self._state["cooldown_until"] = \
                         self._clock() + COOLDOWN_SECONDS
             self._save_locked()
+            # Job khatm = claim release; wahi gap dobara submit
+            # ho sakta hai (retry/upgrade wala rasta band nahi).
+            self._release_claims(job["id"])
             out = dict(job)
         if self.notify is not None:
             try:
