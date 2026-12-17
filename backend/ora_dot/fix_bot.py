@@ -282,7 +282,9 @@ def retry_shell_mangling(settings, command, args, original) -> dict:
                       "via PowerShell")
         outputs = []
         for piece in pieces:
-            r = shell_run.run(
+            # shell= names the shell for shell_run (argv-built,
+            # guarded above) — not subprocess shell=True.
+            r = shell_run.run(  # nosec B604
                 settings, piece, cwd=args.get("cwd"),
                 timeout_s=args.get("timeout_s"), shell="powershell")
             if not r.get("ok"):
