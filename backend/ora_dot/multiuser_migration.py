@@ -57,6 +57,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gc
+import stat
 import hashlib
 import http.client
 import json
@@ -614,12 +616,27 @@ def _atomic_restore(db_path: Path, backup_path: Path) -> None:
         shutil.copyfile(backup_path, tmp)
         with open(tmp, "r+b") as f:
             os.fsync(f.fileno())
-        try:
-            os.replace(tmp, db_path)
-        except PermissionError as e:
+        # Windows WinError 5/32 aksar transient: band sqlite handle
+        # release, antivirus/indexer, ya read-only bit. Ek try par
+        # REFUSE rollback bina wajah rokta tha. Bounded retry;
+        # permanent lock phir bhi saaf REFUSE, DB intact.
+        gc.collect()
+        with contextlib.suppress(OSError):
+            db_path.chmod(db_path.stat().st_mode | stat.S_IWRITE)
+        last = None
+        for attempt in range(25):
+            try:
+                os.replace(tmp, db_path)
+                last = None
+                break
+            except PermissionError as e:
+                last = e
+                if attempt < 24:
+                    time.sleep(0.2)
+        if last is not None:
             raise _refuse(
-                f"DB file khuli/locked hai, restore nahi hua ({e})"
-            ) from e
+                f"DB file khuli/locked hai, restore nahi hua ({last})"
+            ) from last
     finally:
         with contextlib.suppress(FileNotFoundError, PermissionError):
             tmp.unlink()
