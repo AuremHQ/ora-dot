@@ -58,6 +58,7 @@ export default function ForgeProgressPopup() {
   // Vanish ho chuki job ids — dobara kabhi nahi dikhengi.
   const [vanished, setVanished] = useState<Set<string>>(new Set());
   const timers = useRef<Map<string, number>>(new Map());
+  const lastJson = useRef("");
 
   useEffect(() => {
     let alive = true;
@@ -65,7 +66,13 @@ export default function ForgeProgressPopup() {
       fetch("/api/forge/jobs")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (alive && d) setJobs(d.jobs ?? []);
+          if (!alive || !d) return;
+          // Flicker fix: same jobs par har 2s rerender band.
+          const next = d.jobs ?? [];
+          const json = JSON.stringify(next);
+          if (json === lastJson.current) return;
+          lastJson.current = json;
+          setJobs(next);
         })
         .catch(() => { /* popup chup rahe, chat kabhi na ruke */ });
     };

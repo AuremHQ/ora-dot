@@ -45,6 +45,7 @@ export default function FixBotCard() {
   const [minimized, setMinimized] = useState(false);
   const [vanished, setVanished] = useState<Set<string>>(new Set());
   const timers = useRef<Map<string, number>>(new Map());
+  const lastJson = useRef("");
 
   useEffect(() => {
     let alive = true;
@@ -52,7 +53,14 @@ export default function FixBotCard() {
       fetch("/api/fix-bot/status")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (alive && d) setEvents(d.events ?? []);
+          if (!alive || !d) return;
+          // Flicker fix: har 2s naya array set karne se card bina
+          // wajah rerender hota tha; same data = koi update nahi.
+          const next = d.events ?? [];
+          const json = JSON.stringify(next);
+          if (json === lastJson.current) return;
+          lastJson.current = json;
+          setEvents(next);
         })
         .catch(() => { /* card chup rahe, chat kabhi na ruke */ });
     };
@@ -108,7 +116,9 @@ export default function FixBotCard() {
       aria-label="Fix bot status"
       style={{
         position: "fixed",
-        top: 12,
+        // Forge popup (top:12) ke neeche — dono ek hi jagah par
+        // text overlap karte the (Teji video 2026-12-17).
+        top: 140,
         left: "50%",
         transform: "translateX(-50%)",
         zIndex: 9998,
