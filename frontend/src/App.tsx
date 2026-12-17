@@ -83,6 +83,7 @@ import StructuredAnswer, {
   sourcesFromActions,
 } from "./components/StructuredAnswer";
 import ForgeProgressPopup from "./components/ForgeProgressPopup";
+import FixBotCard from "./components/FixBotCard";
 import CameraPopup from "./components/CameraPopup";
 import StudioPane from "./components/StudioPane";
 import ToastCenter from "./components/ToastCenter";
@@ -4275,6 +4276,7 @@ function AppMain() {
       {/* Forge progress (Teji 2026-12-16): gap fill hote waqt
           top-middle compact popup, finish par vanish. */}
       <ForgeProgressPopup />
+      <FixBotCard />
       {/* Camera (Teji 2026-12-16): live feed sirf browser me;
           Photo lo capture ko attachment preview banata hai. */}
       <CameraPopup
