@@ -237,3 +237,45 @@ def apply_reply_quality(reply: str):
     if not clean:
         clean = reply.split(".")[0].strip() + "."
     return clean, info
+
+
+# Reply Integrity Lock v1 (Teji 2026-12-17 18:55): persona first,
+# STREAM == FINAL, finalize sirf COMMIT hai content badalna nahi,
+# stale overwrite discard, tool raw output body me kabhi nahi.
+_GUARD_LINE = ("guard: final replace ho raha tha — draft restore "
+               "kiya, bug report me likha.")
+
+
+def pre_send_check(persona_active: bool, streamed: str,
+                   final: str) -> dict:
+    """3-point check: persona, stream==final, raw artifact absent."""
+    streamed = (streamed or "").strip()
+    final = (final or "").strip()
+    stream_ok = (not streamed or final == streamed
+                 or final.startswith(streamed))
+    checks = {
+        "persona": bool(persona_active),
+        "stream_eq_final": stream_ok,
+        "no_raw_artifact": not _is_dump(final),
+    }
+    checks["pass"] = all(checks.values())
+    return checks
+
+
+def commit_reply(streamed: str, final: str,
+                 persona_active: bool = True):
+    """(committed, info). Final streamed ko replace kare (stale ya
+    dump) to final DISCARD, draft hi final + guard line. Stream
+    prefix ka continuation commit hota hai. Normal final exact."""
+    streamed = streamed or ""
+    final = final or ""
+    checks = pre_send_check(persona_active, streamed, final)
+    if streamed.strip() and not checks["stream_eq_final"]:
+        draft = trim_raw_dump(streamed)[0].rstrip()
+        if len(draft.strip()) >= 80:
+            return (draft + "\n\n" + _GUARD_LINE,
+                    {"violation": "final_replace", "checks": checks})
+    if _is_dump(final):
+        clean = trim_raw_dump(final)[0]
+        return clean, {"violation": "raw_artifact", "checks": checks}
+    return final, {"violation": None, "checks": checks}
