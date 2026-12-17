@@ -54,7 +54,15 @@ def _client(tmp_path, adapter):
 
     app.state.skills = skills.load_skills()
     app.state.adapter = adapter
-    return TestClient(app)
+    # Entered on purpose (same as test_streaming_context): a bare
+    # TestClient opens a fresh portal — a fresh event loop — per
+    # request and cancels the background chat-run task when the
+    # POST ends, so the run intermittently lands "cancelled" with
+    # result None before it finishes. One persistent portal keeps
+    # the run alive across polls, like the real server.
+    client = TestClient(app)
+    client.__enter__()
+    return client
 
 
 def _start_chat(client, message, skill=None):
@@ -63,7 +71,7 @@ def _start_chat(client, message, skill=None):
     return r.json()
 
 
-def _wait_for_done(client, run_id, timeout=15.0):
+def _wait_for_done(client, run_id, timeout=60.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         r = client.get(f"/api/chat/runs/{run_id}")

@@ -26,10 +26,10 @@ from ora_dot.database import Database
 
 try:  # tests/ is a package (has __init__.py) under pytest
     from tests.test_mcp_connectors import FakeGmailTransport
-    from tests.test_p0_security import LOCAL, _authed_headers
+    from tests.test_p0_security import LOCAL, _authed_headers, _loopback_client
 except ImportError:  # direct file run
     from test_mcp_connectors import FakeGmailTransport
-    from test_p0_security import LOCAL, _authed_headers
+    from test_p0_security import LOCAL, _authed_headers, _loopback_client
 
 TORONTO = ZoneInfo("America/Toronto")
 
@@ -501,7 +501,8 @@ def test_api_from_text_webhook_returns_secret_once(tmp_path):
 def test_api_hook_health_is_public_and_loopback_only(tmp_path):
     client, _ = _authed_headers(tmp_path)
     # No desktop token needed — the hook secret is the auth.
-    r = client.get("/api/hooks/health", headers={**LOCAL})
+    r = _loopback_client(client).get("/api/hooks/health",
+                                     headers={**LOCAL})
     assert r.status_code == 200
     assert r.json() == {"ok": True, "service": "ora-dot-hooks"}
     # A non-loopback host is refused even though the tunnel
@@ -531,13 +532,15 @@ def test_api_hook_fire_needs_the_secret(tmp_path):
             ("/api/hooks/no-such-hook",
              {**LOCAL, "X-Dot-Hook-Secret": secret}),
     ]:
-        r = client.post(url, json={"order": "42"}, headers=headers)
+        r = _loopback_client(client).post(url, json={"order": "42"},
+                                          headers=headers)
         assert r.status_code == 401, (url, r.text)
         assert r.json()["error"] == "unknown webhook or wrong secret"
     # The right secret fires it: the event is recorded and the run
     # result comes back (PlainAdapter answers "ok").
-    r = client.post("/api/hooks/acme-order", json={"order": "42"},
-                    headers={**LOCAL, "X-Dot-Hook-Secret": secret})
+    r = _loopback_client(client).post(
+        "/api/hooks/acme-order", json={"order": "42"},
+        headers={**LOCAL, "X-Dot-Hook-Secret": secret})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["ok"] is True
@@ -574,9 +577,10 @@ def test_api_trigger_events_and_undo(tmp_path):
         trigger_kind="webhook", schedule_kind="interval",
         schedule_value="15", event_match={"path": "acme-order"})
     tid = made["task"]["id"]
-    r = client.post("/api/hooks/acme-order", json={"order": "1"},
-                    headers={**LOCAL,
-                             "X-Dot-Hook-Secret": made["webhook_secret"]})
+    r = _loopback_client(client).post(
+        "/api/hooks/acme-order", json={"order": "1"},
+        headers={**LOCAL,
+                 "X-Dot-Hook-Secret": made["webhook_secret"]})
     assert r.status_code == 200, r.text
     r = client.get(f"/api/triggers/{tid}/events",
                    headers={**LOCAL, **auth})

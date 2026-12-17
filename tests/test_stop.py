@@ -86,9 +86,14 @@ class FakeOllama:
                 outer.requests += 1
                 deadline = time.monotonic() + outer.delay
                 self.connection.settimeout(0.05)
+                # poll(), not select(): after thousands of tests the
+                # socket fd can exceed select()'s FD_SETSIZE (1024),
+                # which raised ValueError and killed the handler —
+                # the model call then failed before Stop could act.
+                poller = select.poll()
+                poller.register(self.connection, select.POLLIN)
                 while time.monotonic() < deadline:
-                    r, _, _ = select.select([self.connection], [], [], 0.05)
-                    if r:
+                    if poller.poll(50):
                         try:
                             data = self.connection.recv(1, socket.MSG_PEEK)
                         except OSError:
@@ -109,8 +114,14 @@ class FakeOllama:
                     if outer.disconnect_at is None:
                         outer.disconnect_at = time.monotonic()
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = True
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+            # Default backlog (5) drops connections under suite load,
+            # which made the model call fail before Stop could act.
+            request_queue_size = 128
+            allow_reuse_address = True
+
+        self._server = Server(("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(
             target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -215,7 +226,7 @@ def _get_run(client, run_id):
     return r.json()
 
 
-def _wait_for(client, run_id, status, timeout=10.0):
+def _wait_for(client, run_id, status, timeout=30.0):
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
@@ -227,7 +238,7 @@ def _wait_for(client, run_id, status, timeout=10.0):
         f"run {run_id} never reached {status}; last state: {last}")
 
 
-def _wait_for_stage(client, run_id, stage, timeout=10.0):
+def _wait_for_stage(client, run_id, stage, timeout=30.0):
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
@@ -239,7 +250,7 @@ def _wait_for_stage(client, run_id, stage, timeout=10.0):
         f"run {run_id} never reached stage {stage}; last state: {last}")
 
 
-def _wait_for_terminal(client, run_id, timeout=10.0):
+def _wait_for_terminal(client, run_id, timeout=30.0):
     """Wait until the run reaches any terminal state; return its record."""
     deadline = time.monotonic() + timeout
     last = None

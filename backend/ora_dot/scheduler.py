@@ -853,7 +853,10 @@ async def run_task(db: Database, settings, adapter, task: dict,
                    f"Scheduled task finished: {task['name']}",
                    f"Status: {status}. {detail}",
                    os_eligible=True, long_task=True,
-                   job_key=f"task:{task_id}")
+                   job_key=f"task:{task_id}",
+                   # _surface_in_chat below already posts the one
+                   # chat line; a proactive post would duplicate it.
+                   chat_post=False)
     # Phase 2: the firing surfaces in the bot's chat (one short
     # line), ok or failed — the draft/toast above is not the whole
     # story when the user lives in chat. A surfacing failure never

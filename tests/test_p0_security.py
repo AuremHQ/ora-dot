@@ -56,6 +56,15 @@ def _client(tmp_path):
     return TestClient(app)
 
 
+def _loopback_client(client):
+    """Same app, but the TCP peer is loopback — the real desktop
+    browser / a local webhook caller. The default TestClient peer
+    ("testclient") with a loopback Host is a forged-Host caller and
+    must NOT bootstrap the desktop or reach the hooks."""
+    from fastapi.testclient import TestClient
+    return TestClient(client.app, client=("127.0.0.1", 50000))
+
+
 def _setup(tmp_path):
     db = Database(tmp_path / "test.sqlite3")
     settings = Settings(data_dir=tmp_path, workdir=tmp_path)
@@ -139,7 +148,8 @@ def test_forged_host_refused(tmp_path):
 def test_hooks_health_is_static_and_loopback_only(tmp_path):
     client, _ = _authed_headers(tmp_path)
     client.cookies.clear()
-    ok = client.get("/api/hooks/health", headers=dict(LOCAL))
+    ok = _loopback_client(client).get("/api/hooks/health",
+                                      headers=dict(LOCAL))
     assert ok.status_code == 200
     assert ok.json() == {"ok": True, "service": "ora-dot-hooks"}
     for host in ("phone.tunnel.example", "evil.example"):
@@ -177,7 +187,13 @@ def test_auth_on_every_route(tmp_path):
               # Webhook fire: authenticated by the per-hook secret, not
               # the desktop token. Its 401 must come from the secret
               # check (checked explicitly below), never be a 200.
-              "/api/hooks/{path}"}
+              "/api/hooks/{path}",
+              # Auth v2 public doors: login / invite claim / reset /
+              # bootstrap status answer without any token (their own
+              # credential checks live in the route).
+              "/auth/login", "/auth/invite/claim",
+              "/auth/reset/request", "/auth/reset/confirm",
+              "/auth/bootstrap-status"}
 
     for path, method in routes:
         url = path.replace("{run_id}", "run-none").replace("{item_id}", "1")
@@ -185,6 +201,7 @@ def test_auth_on_every_route(tmp_path):
         url = url.replace("{device_id}", "1")
         url = url.replace("{invoice_id}", "INV-2047")
         url = url.replace("{approval_id}", "1").replace("{task_id}", "1")
+        url = url.replace("{user_id}", "1").replace("{session_id}", "1")
         call = getattr(client, method.lower())
         # Without a token: 401 on every route except the public ones.
         # (State-changing calls carry a same-origin Origin so the
@@ -198,7 +215,10 @@ def test_auth_on_every_route(tmp_path):
         kwargs = {"headers": headers}
         if method in ("POST", "PUT", "PATCH"):
             kwargs["json"] = {}
-        r = call(url, **kwargs)
+        if path == "/api/hooks/{path}":
+            r = _loopback_client(client).post(url, **kwargs)
+        else:
+            r = call(url, **kwargs)
         if path == "/api/hooks/{path}":
             assert r.status_code == 401, (method, path, r.status_code)
             assert r.json()["error"] == "unknown webhook or wrong secret"
@@ -210,11 +230,30 @@ def test_auth_on_every_route(tmp_path):
         kwargs = {"headers": auth}
         if method in ("POST", "PUT", "PATCH"):
             kwargs["json"] = {}
-        r = call(url, **kwargs)
+        if path == "/api/hooks/{path}":
+            r = _loopback_client(client).post(url, **kwargs)
+        else:
+            r = call(url, **kwargs)
         if path == "/api/hooks/{path}":
             # The desktop token is NOT this route's credential: it
             # still needs the hook secret.
             assert r.status_code == 401, (method, path, r.status_code)
+        elif path == "/api/admin45/password-reset-request":
+            # Desktop-gated public door: 401 without the token
+            # (checked above), same-answer 200 with it.
+            assert r.status_code != 401, (method, path, r.status_code)
+        elif path == "/auth/logout":
+            # Idempotent: logging out with no user session is a
+            # harmless 200 once past the middleware gate.
+            assert r.status_code != 401, (method, path, r.status_code)
+        elif path.startswith(("/auth/", "/api/admin45/", "/api/me/")) \
+                and path not in public:
+            # Auth v2 owner routes need the owner's user session;
+            # the desktop token alone must NOT open them. (422 =
+            # FastAPI body validation ran before the session check
+            # on an empty body; either way, never a 200.)
+            assert r.status_code in (401, 403, 422), (method, path,
+                                                 r.status_code)
         else:
             assert r.status_code != 401, (method, path, r.status_code)
         # Rotating the desktop token (POST /api/profile/rotate-token)
@@ -258,13 +297,14 @@ def test_device_token_and_revoke_and_desktop_only(tmp_path):
     device_id = claim["device"]["id"]
     r = client.post(f"/api/pairing/devices/{device_id}/revoke", headers=auth)
     assert r.json()["ok"] is True
+    client.cookies.clear()  # the phone holds no desktop cookie
     r = client.get("/api/audit",
                    headers={**PHONE_HOST, "x-ora-dot-token": token})
     assert r.status_code == 401
 
 
 def test_desktop_cookie_bootstraps_the_browser(tmp_path):
-    client = _client(tmp_path)
+    client = _loopback_client(_client(tmp_path))
     # First load of the app from the desktop host sets the cookie.
     r = client.get("/", headers=LOCAL)
     assert r.status_code == 200
@@ -396,6 +436,7 @@ def test_audit_never_stores_secrets(tmp_path):
     assert r.status_code == 200
     assert r.json()["ok"] is True  # the item was really created
     # (c) A failed auth attempt that USES the secret as the token.
+    client.cookies.clear()  # no desktop cookie to fall back on
     r = client.get("/api/health",
                    headers={**LOCAL, "x-ora-dot-token": canary})
     assert r.status_code == 401

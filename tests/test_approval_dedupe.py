@@ -68,6 +68,30 @@ def test_different_args_get_their_own_card(tmp_path):
     assert _count(db) == 3
 
 
+def test_one_card_per_turn_second_tool_is_refused(tmp_path):
+    # Spec C (2026-12-17): ek turn me max 1 naya pending card. The
+    # same gate object is one turn, so a second, different mutating
+    # call in that turn opens no card; the next turn (fresh gate)
+    # asks normally.
+    db, s = _ctx(tmp_path)
+    gate = gates.Gate.chat(run_id="run-1", conversation_id="conv-1")
+    first = tools.run_tool(
+        db, s, "write_file",
+        {"path": str(tmp_path / "a.txt"), "content": "x"}, gate=gate)
+    assert first["approval_id"]
+    second = tools.run_tool(
+        db, s, "write_file",
+        {"path": str(tmp_path / "b.txt"), "content": "y"}, gate=gate)
+    assert second["ok"] is False
+    assert second["refused_by"] == "one-card-per-turn"
+    assert "approval_id" not in second
+    assert _count(db) == 1
+    assert not (tmp_path / "b.txt").exists()
+    nxt = _fire(db, s, {"path": str(tmp_path / "b.txt"), "content": "y"})
+    assert nxt["approval_id"] != first["approval_id"]
+    assert _count(db) == 2
+
+
 def test_arg_order_does_not_matter(tmp_path):
     db, s = _ctx(tmp_path)
     p = str(tmp_path / "a.txt")

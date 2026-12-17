@@ -107,9 +107,11 @@ def test_frontend_marks_unsourced_and_counts_documents():
     assert "document" in app and "Sourced —" in app
     # Unsourced answers are labelled, not just un-flagged.
     assert "No sources" in app
-    # The uncited style actually exists: dashed + weaker.
+    # The uncited style actually exists: plain paper (no border
+    # card), weaker opacity — the label carries the meaning.
     assert ".answer.uncited" in css
     uncited = css.split(".answer.uncited", 1)[1].split("}", 1)[0]
-    assert "dashed" in uncited
+    assert "border-left: 0" in uncited
+    assert "opacity" in uncited
     # The claim renders with its source card.
     assert "c.claim" in app

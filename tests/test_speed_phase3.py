@@ -200,5 +200,8 @@ def test_agent_loop_shortens_round_one_before_round_three(tmp_path):
 
 def test_fixed_prompt_parts_stay_inside_their_budget():
     from ora_dot.house_rules import HOUSE_RULES
-    assert len(HOUSE_RULES) <= 2900                       # was 2,851
+    # Was 2,851 / budget 2,900 before rules 11 (CHAIN-FIRST) and 12
+    # (CAPABILITY ROUTING), Teji hard rules added 2026-12-16. The
+    # budget is a ratchet against drift, not a reason to drop them.
+    assert len(HOUSE_RULES) <= 4500
     assert len(agent.SYSTEM_PROMPT) <= 2300               # was ~2,164
