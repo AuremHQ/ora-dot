@@ -212,7 +212,20 @@ _READ = {
     "get-content", "get-childitem", "gci", "findstr", "grep", "rg", "wc",
     "sort", "whoami", "hostname", "date", "ver", "tree", "cls", "clear",
     "write-output", "select-string", "sls", "get-location", "test-path",
+    # D (2026-12-17, log #104/105): read-only haal-check bina card.
+    # Sirf dekhne wale: process/port list aur pipeline chhantni.
+    "get-process", "gps", "select-object", "where-object",
+    "netstat", "tasklist",
 }
+# ollama ke sirf dekhne wale subcommand read hain; run/rm/pull
+# code chalata / badalta hai — card ke saath hi rahega. pytest /
+# npm test bhi code chalata hai, kabhi read-free nahi.
+_OLLAMA_READ = {"list", "ps", "show", "--version", "version",
+                "--help", "-h", "help"}
+# Where-Object { ... } ke andar chhupa badlaav read nahi banta.
+_BRACE_MUTATE = re.compile(
+    r"(?i)\b(?:set|new|remove|start|stop|invoke|out|add|clear)-"
+    r"[a-z]+\b")
 _GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files",
              "blame", "describe", "shortlog", "reflog"}
 _GIT_DANGEROUS = {"push", "clean", "gc", "prune", "filter-branch"}
@@ -263,8 +276,25 @@ def _classify_step(step: str, depth: int) -> str:
                 and sub != "stash"):
             return "read"
         return "mutate"
+    if word == "ollama":
+        sub = low[0] if low else ""
+        if sub in _OLLAMA_READ and not _has_redirect(step):
+            return "read"
+        return "mutate"
     if word in _READ:
-        return "mutate" if _has_redirect(step) else "read"
+        if _has_redirect(step):
+            return "mutate"
+        # Pipeline scriptblock ke andar ka badlaav chhupa nahi rahega:
+        # Where-Object { Stop-Process } read nahi hai.
+        brace = re.search(r"\{(.*)\}", step, re.DOTALL)
+        if brace:
+            inner = brace.group(1).lower()
+            inner_words = set(re.findall(r"[a-z][a-z0-9-]*", inner))
+            if inner_words & _DANGEROUS:
+                return "dangerous"
+            if _BRACE_MUTATE.search(inner):
+                return "mutate"
+        return "read"
     return "mutate"
 
 

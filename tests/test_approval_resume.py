@@ -132,12 +132,21 @@ def test_second_approve_click_does_not_start_a_second_turn(tmp_path):
     assert len(tools_n) == 1
 
 
-def test_reject_does_not_resume(tmp_path):
+def test_reject_resumes_and_reply_lands_in_chat(tmp_path):
+    # Spec change (Teji, 2026-12-17, log #106): reject ke baad bhi
+    # reply aana chahiye — pehle chuppi thi.
     c, h, _rec, db, cid, aid = _setup(tmp_path)
-    r = c.post(f"/api/approvals/{aid}/reject", headers=h, json={}).json()
-    assert not r.get("resume_run_id")
-    assert not [m for m in agent.get_history_with_ids(db, cid)
-                if m["role"] == "tool"]
+    r = c.post(f"/api/approvals/{aid}/reject", headers=h,
+               json={"reason": "no need card just print on chat window"}
+               ).json()
+    assert r.get("resume_run_id"), r
+    _wait_run(c, h, r["resume_run_id"])
+    msgs = agent.get_history_with_ids(db, cid)
+    assert [m["role"] for m in msgs][-2:] == ["tool", "assistant"]
+    assert "reject" in msgs[-2]["content"].lower()
+    assert "no need card" in msgs[-2]["content"]
+    assert "write a note" in msgs[-2]["content"]  # asli task note me
+    assert msgs[-1]["content"] == "Command ran, got it."
 
 
 def test_approval_without_a_conversation_does_not_resume(tmp_path):

@@ -88,6 +88,7 @@ from . import (
     audit,
     auth_pause,
     browser,
+    capability_routing,
     chat_history,
     credential_check,
     credential_skip,
@@ -2261,25 +2262,63 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                 origin=origin)
             if refusal is not None:
                 result = refusal
+            elif (name in ("write_file", "save_document", "save_note")
+                  and capability_routing.chat_print_intent(
+                      getattr(gate, "user_message", None))):
+                # B (2026-12-17, log #85/#106): user ne jawab chat
+                # me manga hai, file/card mana kiya hai — write card
+                # khulega hi nahi, model ko note wapas ki jawab
+                # chat me do.
+                result = {
+                    "ok": False, "refused_by": "chat-print-intent",
+                    "error": "user ne jawab chat window me manga hai, "
+                             "file ya card nahi — koi file mat banao, "
+                             "koi card mat kholo, jawab seedha chat "
+                             "me print karo"}
             else:
-                # Already approved+executed SUCCESSFULLY for this exact
-                # call in this run? Reuse the stored result instead of
-                # running twice. A failed execution is NOT replayed
-                # (find_executed only returns result_ok rows) — the model
-                # re-calls it, the gate opens a fresh approval, and the
-                # user can retry.
+                # C (2026-12-17, log #87-102): wahi exact action is
+                # conversation me haal me executed (ok/fail) ya
+                # rejected ho chuka hai to naya card NAHI — stored
+                # result/error model ko wapas. Resume naya run_id
+                # lata hai, isliye scope conversation hai, run nahi.
                 done = gates.find_executed(db, gate.run_id or "", name,
                                            args or {}, settings)
-                if done is not None:
+                if done is None:
+                    done = gates.find_decided(
+                        db, gate.conversation_id, name, args or {},
+                        settings)
+                if done is not None and done.get("status") == "rejected":
+                    result = {
+                        "ok": False, "already_rejected": True,
+                        "approval_id": done["id"],
+                        "error": f"user ne yahi action card "
+                                 f"#{done['id']} par reject kiya tha "
+                                 "— dobara card nahi khulega; chat me "
+                                 "jawab do ya alag rasta lo"}
+                elif done is not None and not done.get("result_ok"):
+                    stored = done.get("result") \
+                        if isinstance(done, dict) else None
+                    stored_error = (stored.get("error")
+                                    if isinstance(stored, dict)
+                                    else None) or "unknown error"
+                    result = {
+                        "ok": False, "already_failed": True,
+                        "approval_id": done["id"],
+                        "error": f"yahi exact action card "
+                                 f"#{done['id']} par chal kar fail ho "
+                                 f"chuka hai: {stored_error} — dobara "
+                                 "wahi card nahi khulega; error chat "
+                                 "me batao ya command badal kar lao"}
+                elif done is not None:
                     stored = done.get("result") if isinstance(done, dict) else None
                     if isinstance(stored, dict) and stored.get("ok"):
                         result = dict(stored)
                         result["note"] = ("already approved and executed "
-                                          "in this run")
+                                          "in this chat")
                         result["approval_id"] = done["id"]
                     else:
                         result = {"ok": True,
-                                  "note": "already approved and executed in this run",
+                                  "note": "already approved and executed in this chat",
                                   "approval_id": done["id"]}
                 else:
                     # Injection check: a mutating call that matches an
@@ -2381,7 +2420,22 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                         waiting = gates.find_pending(
                             db, name, args or {}, gate.conversation_id,
                             settings=settings)
-                        if waiting is not None:
+                        if (waiting is None
+                                and getattr(gate, "cards_opened", 0) >= 1):
+                            # C: ek turn me max 1 naya pending card.
+                            # Dusra mutating call card nahi kholta —
+                            # pehle card ka faisla aane do, baaki
+                            # kaam agle turn me.
+                            result = {
+                                "ok": False,
+                                "refused_by": "one-card-per-turn",
+                                "error": "is turn me ek approval card "
+                                         "pehle hi khul chuka hai — "
+                                         "one card per turn; dusra "
+                                         "card nahi khulega, pehle "
+                                         "card ke faisle ka intezaar "
+                                         "karo aur chat me batao"}
+                        elif waiting is not None:
                             result = {
                                 "ok": False,
                                 "error": "needs approval — already pending "
@@ -2400,6 +2454,8 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                                 source=gate.origin, run_id=gate.run_id,
                                 conversation_id=gate.conversation_id,
                                 settings=settings)
+                            gate.cards_opened = getattr(
+                                gate, "cards_opened", 0) + 1
                             result = {"ok": False,
                                       "error": "needs approval — the user must "
                                                "approve this exact action first",
