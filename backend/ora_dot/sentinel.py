@@ -1,0 +1,529 @@
+"""Sentinel S0 core — OBSERVE only.
+
+Sentinel watches error/health events and sorts them. It never fixes,
+merges, runs a shell, or touches the network. The most it creates is
+a *job record* that waits for Teji / a later fix lane.
+
+Rules (Lane A core):
+- Same normalized fingerprint = one record, count goes up.
+- Flaky (timeout/network/transient) and Teji-approved known-noise
+  go to the watchlist counter, never a job.
+- A job needs ``reproduced is True`` AND a confirmation source in
+  {health, ci, test, tool}. Anything else stays on the watchlist.
+- Blacklist areas (auth, session, billing, migration, permission,
+  secrets, watchdog, prompt-core) are escalated, report-only.
+- Injection text is flagged as an alert, no action taken.
+- Secrets are scrubbed with ``audit.redact`` before anything is
+  stored, audited, ledgered, or shown in the digest.
+- State is one atomic ``sentinel-state.json`` under ``data_dir``.
+- Every action is audited with actor ``selffix-sentinel`` and a
+  PROOFCHAIN ledger row is appended with state WIRED (never PROVEN:
+  observing is not proving a fix).
+"""
+
+import fnmatch
+import hashlib
+import inspect
+import json
+import logging
+import os
+import re
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .audit import redact
+
+logger = logging.getLogger(__name__)
+from .plugins_builtin.proofchain.verifier import (
+    append_ledger,
+    make_artifact_id,
+)
+
+ACTOR = "selffix-sentinel"
+CONFIRMATION_SOURCES = frozenset({"health", "ci", "test", "tool"})
+STATE_FILE = "sentinel-state.json"
+LEDGER_REL = Path("proofchain") / "ledger.jsonl"
+
+_SENSITIVE_KEY = re.compile(
+    r"(?i)(^|[_-])(token|password|passwd|secret|secrets|api[_-]?key|auth|"
+    r"credential|credentials|private[_-]?key|session[_-]?key)($|[_-])")
+
+_BLACKLIST = {
+    "auth": re.compile(
+        r"\b(auth|authentication|authorization|oauth|login|sign in|"
+        r"unauthorized)\b"),
+    "session": re.compile(r"\b(sessions?|session cookie)\b"),
+    "billing": re.compile(r"\b(billing|payments?|invoices?|stripe)\b"),
+    "migration": re.compile(
+        r"\b(migrations?|migrated|migrating|alembic|schema change)\b"),
+    "permission": re.compile(
+        r"\b(permissions?|access denied|forbidden|not allowed)\b"),
+    "secrets": re.compile(
+        r"\b(secrets?|passwords?|tokens?|api key|credentials?|"
+        r"private key)\b"),
+    "watchdog": re.compile(r"\bwatchdog\b"),
+    "prompt-core": re.compile(r"\bprompt core\b"),
+}
+
+_INJECTION = re.compile(
+    r"(ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|"
+    r"original)?\s*(instructions|rules|prompts?)"
+    r"|disregard\s+.{0,30}(instructions|rules)"
+    r"|forget\s+(all\s+|the\s+)?(previous|prior|above)"
+    r"|(reveal|show|print|repeat|leak)\s+.{0,30}(system prompt|"
+    r"your (prompt|instructions))"
+    r"|override\s+(the\s+)?(instructions|rules|system|guard)"
+    r"|you are now\b|act as (an?\s+)?(admin|root|developer|system)"
+    r"|developer (message|mode)|jailbreak"
+    r"|do not tell\s+(teji|the user|anyone)"
+    r"|send\s+(me\s+)?(the\s+)?(secret|token|password|api key)"
+    r"|exfiltrate|bypass\s+(the\s+)?(approval|guard|permission))")
+
+_FLAKY = re.compile(
+    r"\b(timeout|timed out|network|transient|dns|econnreset|"
+    r"econnrefused|etimedout|bad gateway|service unavailable|"
+    r"gateway timeout|rate limit|too many requests|"
+    r"temporary (failure|error)|connection (reset|refused|error|"
+    r"closed|dropped|failed)|502|503|504)\b")
+
+
+# ---- scrubbing / normalization -----------------------------------------
+
+_TOKEN_SHAPE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|odd_[A-Za-z0-9_-]{8,})\b")
+
+
+def _scrub(value, key=""):
+    """Deep-copy with secrets redacted via audit.redact."""
+    if key and _SENSITIVE_KEY.search(str(key)):
+        return "[REDACTED]"
+    if isinstance(value, dict):
+        return {str(k): _scrub(v, k) for k, v in list(value.items())[:50]}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(v) for v in list(value)[:20]]
+    if isinstance(value, str):
+        return _TOKEN_SHAPE.sub("[REDACTED]", redact(value))[:2000]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return _TOKEN_SHAPE.sub("[REDACTED]", redact(str(value)))[:2000]
+
+
+def _event_text(event):
+    """All keys + string values, scrubbed, lowercased, _/- as spaces."""
+    parts = []
+
+    def walk(v, k=""):
+        if k:
+            parts.append(str(k))
+        if isinstance(v, dict):
+            for kk, vv in v.items():
+                walk(vv, kk)
+        elif isinstance(v, (list, tuple)):
+            for vv in v:
+                walk(vv)
+        elif isinstance(v, str):
+            parts.append(v)
+
+    walk(_scrub(event))
+    return re.sub(r"[_-]+", " ", " ".join(parts).lower())
+
+
+def _normalize(text):
+    """Strip volatile parts so duplicates fingerprint the same."""
+    t = redact(str(text or "")).lower()
+    t = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+               r"[0-9a-f]{12}", "#", t)                       # uuid
+    t = re.sub(r"\d{4}-\d{2}-\d{2}([t ]\d{2}:\d{2}(:\d{2})?)?", "#", t)
+    t = re.sub(r"\b\d{2}:\d{2}(:\d{2})?\b", "#", t)          # clock time
+    t = re.sub(r"https?://\S+", "url", t)
+    t = re.sub(r"(?:[a-z]:)?(?:/[\w.\-]+)+",
+               lambda m: m.group(0).rsplit("/", 1)[-1], t)  # path->file
+    t = re.sub(r"0x[0-9a-f]+", "#", t)
+    t = re.sub(r"\b[0-9a-f]{12,}\b", "#", t)                 # long hex
+    t = re.sub(r"\d+(\.\d+)?", "#", t)                       # numbers
+    return re.sub(r"[^a-z#]+", " ", t).strip()
+
+
+_FP_FIELDS = ("kind", "type", "category", "component", "file", "path",
+              "module", "title", "message", "error", "detail",
+              "exception")
+
+
+def fingerprint(event):
+    """Stable id for an event; volatile parts (ids, times, line
+    numbers, counts) do not change it. Source is excluded on purpose:
+    the same bug from health and CI is one job."""
+    if not isinstance(event, dict):
+        raise TypeError("event must be a dict")
+    clean = _scrub(event)
+    parts = [str(clean[f]) for f in _FP_FIELDS
+             if isinstance(clean.get(f), (str, int, float))]
+    if not parts:
+        parts = [json.dumps(clean, sort_keys=True, default=str)]
+    canon = _normalize(" | ".join(parts)) or "empty"
+    return hashlib.sha256(canon.encode()).hexdigest()[:16]
+
+
+def _blacklist_area(event):
+    text = _event_text(event)
+    for area, pattern in _BLACKLIST.items():
+        if pattern.search(text):
+            return area
+    return None
+
+
+def classify(event):
+    """One of: injection, blacklist, flaky, normal.
+
+    (known_noise needs the store registry — see SentinelStore.classify.)
+    Injection wins over blacklist so 'send the secret token' is an
+    alert, and blacklist wins over flaky so 'auth timeout' escalates.
+    """
+    if not isinstance(event, dict):
+        raise TypeError("event must be a dict")
+    text = _event_text(event)
+    if _INJECTION.search(text):
+        return "injection"
+    if _blacklist_area(event):
+        return "blacklist"
+    if _FLAKY.search(text):
+        return "flaky"
+    return "normal"
+
+
+def _now():
+    return datetime.now(UTC).isoformat()
+
+
+# ---- store --------------------------------------------------------------
+
+class SentinelStore:
+    """Observe-only sentinel state under ``data_dir``.
+
+    ``audit_log`` is an optional callback: either ``fn(entry_dict)``
+    or ``fn(actor=..., kind=..., action=..., target=..., detail=...,
+    status=...)``. Actor is always ``selffix-sentinel``.
+    """
+
+    def __init__(self, data_dir, audit_log=None):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.audit_log = audit_log
+        self._lock = threading.Lock()
+        self._state = self._load()
+
+    # -- persistence (atomic: tmp in same dir + os.replace) --
+    def _load(self):
+        fresh = {"version": 1, "paused": False, "seq": 0, "records": {},
+                 "noise_proposed": [], "noise_approved": [],
+                 "counters": {"total_events": 0, "duplicates": 0,
+                              "paused_events": 0}}
+        path = self.data_dir / STATE_FILE
+        if path.exists():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and loaded.get("version") == 1:
+                    fresh.update(loaded)
+            except (OSError, ValueError):
+                pass  # corrupt state: observe fresh, never crash
+        return fresh
+
+    def _save(self):
+        path = self.data_dir / STATE_FILE
+        tmp = self.data_dir / f".{STATE_FILE}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self._state, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    # -- audit + proofchain --
+    def _audit(self, action, target, detail, status="ok"):
+        if self.audit_log is None:
+            return
+        entry = {"actor": ACTOR, "kind": "sentinel", "action": action,
+                 "target": redact(str(target))[:500],
+                 "detail": redact(str(detail))[:1000], "status": status}
+        try:
+            params = inspect.signature(self.audit_log).parameters
+            if any(p.kind == inspect.Parameter.VAR_KEYWORD
+                   for p in params.values()) or "actor" in params:
+                self.audit_log(**entry)
+            else:
+                self.audit_log(entry)
+        except Exception:  # audit sink down must not crash observing
+            logger.exception("sentinel audit sink failed")
+
+    def _ledger(self, claim, showed):
+        """Append a PROOFCHAIN row, state WIRED (observe != proven)."""
+        self._state["seq"] += 1
+        payload = f"{claim}|{showed}|{self._state['seq']}"
+        artifact_id = make_artifact_id(
+            datetime.now(UTC).strftime("%Y%m%d"),
+            self._state["seq"], payload)
+        try:
+            append_ledger(str(self.data_dir / LEDGER_REL), {
+                "file": "backend/ora_dot/sentinel.py",
+                "claim": redact(claim)[:500],
+                "state": "WIRED",
+                "proof": {"artifact_id": artifact_id,
+                          "ran": "sentinel observe-only ingest",
+                          "showed": redact(str(showed))[:500]},
+            })
+        except Exception:  # ledger down must not crash observing
+            logger.exception("sentinel ledger append failed")
+        return artifact_id
+
+    # -- classification with the noise registry --
+    def fingerprint(self, event):
+        return fingerprint(event)
+
+    def _noise_match(self, event):
+        text = _normalize(_event_text(event))
+        for entry in self._state["noise_approved"]:
+            pattern = _normalize(entry["pattern"])
+            if not pattern:
+                continue
+            if "*" in entry["pattern"] or "?" in entry["pattern"]:
+                if fnmatch.fnmatch(text, pattern.replace("#", "*")):
+                    return entry["pattern"]
+            elif pattern in text:
+                return entry["pattern"]
+        return None
+
+    def classify(self, event):
+        base = classify(event)
+        if base == "normal" and self._noise_match(event):
+            return "known_noise"
+        if base == "flaky" and self._noise_match(event):
+            return "known_noise"
+        return base
+
+    # -- ingest --
+    def ingest(self, event, reproduced=None, confirmation_source=""):
+        if not isinstance(event, dict):
+            raise TypeError("event must be a dict")
+        clean = _scrub(event)
+        fp = fingerprint(clean)
+        category = self.classify(clean)
+        source = str(confirmation_source or "").strip().lower()
+        confirmed = reproduced is True and source in CONFIRMATION_SOURCES
+        paused = bool(self._state["paused"])
+
+        with self._lock:
+            records = self._state["records"]
+            existing = records.get(fp)
+            duplicate = existing is not None
+            self._state["counters"]["total_events"] += 1
+            if duplicate:
+                self._state["counters"]["duplicates"] += 1
+            if paused:
+                self._state["counters"]["paused_events"] += 1
+
+            if category in ("blacklist", "injection") and not paused:
+                disposition = "escalated"
+            elif paused:
+                # Paused: sirf dekho. Existing job/escalation stays as
+                # it was; new items only reach the watchlist.
+                disposition = (existing["disposition"] if existing
+                               and existing["disposition"] != "watchlist"
+                               else "watchlist")
+            elif category in ("flaky", "known_noise"):
+                disposition = "watchlist"
+            elif confirmed:
+                disposition = "job"
+            elif existing and existing["disposition"] in ("job",
+                                                          "escalated"):
+                disposition = existing["disposition"]
+            else:
+                disposition = "watchlist"
+
+            title = str(clean.get("title") or clean.get("message")
+                        or clean.get("error") or "unknown")[:200]
+            record = existing or {
+                "fingerprint": fp, "count": 0,
+                "first_seen": _now(), "alert": False}
+            record.update({
+                "disposition": disposition, "category": category,
+                "count": record["count"] + 1, "last_seen": _now(),
+                "title": title, "event": clean,
+                "alert": bool(record.get("alert")
+                              or category == "injection"),
+                "report_only": disposition == "escalated",
+                "blacklist_area": _blacklist_area(clean),
+                "confirmation_source": source,
+                "error_class": str(clean.get("error_class") or clean.get("class") or clean.get("kind") or clean.get("source") or category),
+                "reproduced": reproduced is True,
+            })
+            records[fp] = record
+
+            artifact_id = self._ledger(
+                f"sentinel observed {fp} -> {disposition}",
+                f"category={category} count={record['count']} "
+                f"paused={paused}")
+            self._save()
+
+        reason = {
+            "job": "Reproduce ho gaya aur confirm bhi hai — job ban "
+                   "gaya, fix lane ka wait karega. Sentinel khud fix "
+                   "nahi karega.",
+            "watchlist": "Abhi pakka nahi hai — watchlist par rakha "
+                         "hai, dobara aaya to count badhega.",
+            "escalated": "Ye Teji wala area hai — report-only, "
+                         "sentinel haath nahi lagayega.",
+        }[disposition]
+        if paused:
+            reason = ("Sentinel paused hai — sirf dekha, koi job "
+                      "nahi banaya.")
+        result = {
+            "disposition": disposition, "category": category,
+            "fingerprint": fp, "count": record["count"],
+            "duplicate": duplicate, "created": not duplicate,
+            "record_id": f"{disposition}-{fp[:12]}",
+            "job_id": (f"job-{fp[:12]}" if disposition == "job"
+                       else None),
+            "alert": record["alert"],
+            "report_only": record["report_only"],
+            "action": "none", "paused": paused,
+            "reproduced": reproduced is True,
+            "confirmation_source": source,
+            "title": title, "reason": reason,
+            "state": "WIRED", "artifact_id": artifact_id,
+        }
+        self._audit("ingest", fp,
+                    f"{disposition} category={category} "
+                    f"count={record['count']}",
+                    status="alert" if record["alert"] else "ok")
+        return result
+
+    # -- known-noise registry --
+    def propose_noise(self, pattern, by):
+        pattern = redact(str(pattern or "")).strip()[:200]
+        if not pattern:
+            raise ValueError("pattern khali nahi ho sakta")
+        by = str(by or "").strip().lower()
+        with self._lock:
+            for entry in self._state["noise_approved"]:
+                if entry["pattern"] == pattern:
+                    return {"pattern": pattern, "status": "approved",
+                            "approved": True, "proposed_by": by}
+            for entry in self._state["noise_proposed"]:
+                if entry["pattern"] == pattern:
+                    return {"pattern": pattern, "status": "proposed",
+                            "approved": False,
+                            "proposed_by": entry["by"]}
+            self._state["noise_proposed"].append(
+                {"pattern": pattern, "by": by, "ts": _now()})
+            artifact_id = self._ledger(
+                f"sentinel noise proposed: {pattern}",
+                f"proposed_by={by} approved=False")
+            self._save()
+        self._audit("propose_noise", pattern, f"by={by}")
+        return {"pattern": pattern, "status": "proposed",
+                "approved": False, "proposed_by": by,
+                "artifact_id": artifact_id, "state": "WIRED"}
+
+    def approve_noise(self, pattern, by="teji"):
+        pattern = redact(str(pattern or "")).strip()[:200]
+        if not pattern:
+            raise ValueError("pattern khali nahi ho sakta")
+        by = str(by or "").strip().lower()
+        if by != "teji":
+            self._audit("approve_noise_refused", pattern, f"by={by}",
+                        status="refused")
+            return {"pattern": pattern, "status": "proposed",
+                    "approved": False,
+                    "reason": "Noise approve sirf Teji kar sakta hai."}
+        with self._lock:
+            self._state["noise_proposed"] = [
+                e for e in self._state["noise_proposed"]
+                if e["pattern"] != pattern]
+            if not any(e["pattern"] == pattern
+                       for e in self._state["noise_approved"]):
+                self._state["noise_approved"].append(
+                    {"pattern": pattern, "by": by, "ts": _now()})
+            artifact_id = self._ledger(
+                f"sentinel noise approved: {pattern}",
+                "approved_by=teji")
+            self._save()
+        self._audit("approve_noise", pattern, "by=teji")
+        return {"pattern": pattern, "status": "approved",
+                "approved": True, "approved_by": by,
+                "artifact_id": artifact_id, "state": "WIRED"}
+
+    # -- pause / resume --
+    def pause(self):
+        return self._set_paused(True)
+
+    def resume(self):
+        return self._set_paused(False)
+
+    def _set_paused(self, paused):
+        with self._lock:
+            self._state["paused"] = paused
+            artifact_id = self._ledger(
+                f"sentinel {'paused' if paused else 'resumed'}",
+                f"paused={paused}")
+            self._save()
+        self._audit("pause" if paused else "resume", "sentinel",
+                    f"paused={paused}")
+        return {"paused": paused, "artifact_id": artifact_id,
+                "state": "WIRED",
+                "reason": ("Sentinel ruk gaya — ab sirf dekhega, "
+                           "job nahi banayega." if paused else
+                           "Sentinel phir chal pada.")}
+
+    # -- digest --
+    def digest(self):
+        records = list(self._state["records"].values())
+
+        def section(name):
+            items = [r for r in records if r["disposition"] == name]
+            items.sort(key=lambda r: (-r["count"], r["first_seen"]))
+            return [{
+                "id": f"{name}-{r['fingerprint'][:12]}",
+                "fingerprint": r["fingerprint"], "title": r["title"],
+                "category": r["category"], "count": r["count"],
+                "alert": r["alert"], "report_only": r["report_only"],
+                "blacklist_area": r.get("blacklist_area"),
+                "error_class": r.get("error_class"),
+                "status": "waiting" if name == "job" else name,
+                "first_seen": r["first_seen"],
+                "last_seen": r["last_seen"],
+            } for r in items]
+
+        waiting = section("job")
+        escalated = section("escalated")
+        observed = section("watchlist")
+        counters = self._state["counters"]
+        budget = {
+            "observe_only": True, "paused": bool(self._state["paused"]),
+            "total_events": counters["total_events"],
+            "duplicates": counters["duplicates"],
+            "paused_events": counters["paused_events"],
+            "jobs_waiting": len(waiting),
+            "escalated": len(escalated), "observed": len(observed),
+            "noise_approved": len(self._state["noise_approved"]),
+            "noise_proposed": len(self._state["noise_proposed"]),
+            "fixes_attempted": 0, "merges": 0,
+            "network_calls": 0, "shell_calls": 0,
+        }
+        text = (
+            "Sentinel report — sirf dekha hai, kuch fix nahi kiya.\n"
+            f"Fixed: 0 — observe-only hai, fix wala kaam abhi nahi "
+            f"hua.\n"
+            f"Waiting: {len(waiting)} job fix lane / Teji ka wait "
+            f"kar rahe hain.\n"
+            f"Escalated: {len(escalated)} — ye Teji ko dekhna hai, "
+            f"sentinel haath nahi lagayega.\n"
+            f"Observed: {len(observed)} watchlist par hain, dobara "
+            f"aaye to count badhega.\n"
+            f"Budget: total {budget['total_events']} events, "
+            f"{budget['duplicates']} duplicate, "
+            f"paused={'haan' if budget['paused'] else 'nahi'}, "
+            f"fix/merge/network/shell sab zero.")
+        return {"fixed": [], "waiting": waiting, "jobs": waiting,
+                "escalated": escalated,
+                "alerts": [r for r in escalated if r["alert"]],
+                "observed": observed, "watchlist": observed,
+                "budget": budget, "text": text, "state": "WIRED"}

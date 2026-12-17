@@ -21,7 +21,8 @@ python3 -m pytest scripts/scaffold/tests -q
 ```
 Lower the number in `.ci-baselines/<name>.txt` in the same PR that reduces findings. Use a clean venv with only the pinned tool so counts match CI.
 Baselines were reset to the actual counts on 2026-12-16 (Teji choice A:
-ruff 209, bandit 35 on main 367e6cd9) so CI shows the truth instead of
+ruff 209 then 208 after fixing Sentinel's 6 new findings,
+bandit 35) so CI shows the truth instead of
 hiding pytest behind legacy lint. From here a baseline may only go
 DOWN; raising one needs a fresh explicit decision from Teji, and any
 new finding above the baseline fails CI.
