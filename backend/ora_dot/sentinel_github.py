@@ -33,7 +33,9 @@ Hard rules, enforced in code, not by convention:
 - Refused before any request: bad fingerprint / repo / base, path
   traversal, secret-shaped paths (.env, keys, credentials), CI
   workflow paths (a self-fix must not rewrite the gates that judge
-  it), duplicate/empty file lists, oversize files.
+  it), existing eval paths (v5 eval lock: sirf apni nayi
+  tests/test_regression_<fp>.py ja sakti hai), duplicate/empty
+  file lists, oversize files.
 
 Transport follows github.py: ``request(method, url, headers,
 payload) -> (status, json)``, injectable for tests; production uses
@@ -59,6 +61,7 @@ from urllib.parse import quote
 from . import github
 from .audit import redact
 from .sentinel import ACTOR
+from .sentinel_fix import is_eval_path, regression_path
 
 API_BASE = github.API_BASE
 DEFAULT_OWNER = github.ORG
@@ -120,7 +123,7 @@ def _scrub(text, token=None) -> str:
     return out
 
 
-def _valid_fix_path(path: str) -> bool:
+def _valid_fix_path(path: str, fingerprint=None) -> bool:
     if not github._valid_scan_path(path):
         return False
     parts = path.split("/")
@@ -128,10 +131,13 @@ def _valid_fix_path(path: str) -> bool:
         return False
     if parts[:2] == [".github", "workflows"]:
         return False  # never rewrite the CI gates judging the fix
+    if is_eval_path(path) and path != regression_path(
+            str(fingerprint or "").strip().lower()):
+        return False  # TEST-TOUCH: eval lock, pre-push scanner
     return not _SECRET_BASENAME.match(parts[-1])
 
 
-def _normalise_files(files):
+def _normalise_files(files, fingerprint=None):
     """[(path, bytes)] or (None, error). Accepts a dict
     {path: content} or a list of {"path", "content"}; content is
     str (utf-8) or bytes. Deletions are not supported."""
@@ -150,10 +156,12 @@ def _normalise_files(files):
     seen, out, total = set(), [], 0
     for path, content in items:
         path = str(path or "").strip()
-        if not _valid_fix_path(path):
-            return None, (f"refused file path {path!r} — repo-relative "
-                          "text path only, no '..', no secret files, "
-                          "no .github/workflows")
+        if not _valid_fix_path(path, fingerprint):
+            return None, (f"TEST-TOUCH refused file path {path!r} — "
+                          "repo-relative text path only, no '..', no "
+                          "secret files, no .github/workflows, no "
+                          "existing eval files (sirf apni nayi "
+                          "regression file)")
         if path in seen:
             return None, f"duplicate file path {path!r}"
         seen.add(path)
@@ -322,7 +330,7 @@ class SentinelGitHub:
         if not github._valid_ref(base):
             return {"ok": False, "error": "base ek branch hai, "
                     "e.g. 'main'"}
-        normalised, error = _normalise_files(files)
+        normalised, error = _normalise_files(files, fingerprint)
         if error:
             self._audit("open_draft_pr_refused", branch, error,
                         status="refused")

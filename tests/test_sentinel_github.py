@@ -182,12 +182,12 @@ def test_multiple_files_one_commit(tmp_path):
     t = StubTransport(happy_routes())
     r = open_pr(make(tmp_path, t), files=[
         {"path": "a.py", "content": "a=1\n"},
-        {"path": "tests/test_a.py", "content": b"def test_a(): pass\n"},
+        {"path": f"tests/test_regression_{FP}.py", "content": b"def test_a(): pass\n"},
     ])
     assert r["ok"] is True, r
     trees = [p for m, u, p in t.calls if u.endswith("/git/trees")]
     assert [e["path"] for e in trees[0]["tree"]] == \
-        ["a.py", "tests/test_a.py"]
+        ["a.py", f"tests/test_regression_{FP}.py"]
     commits = [p for m, u, p in t.calls if u.endswith("/git/commits")]
     assert len(commits) == 1
 

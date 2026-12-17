@@ -18,6 +18,16 @@ Hard rules:
   and the secret value is never stored, ledgered, or returned.
 - Every transition appends a PROOFCHAIN ledger row (state WIRED:
   a sandbox draft is not a proven fix) and is audited.
+- EVAL LOCK (v5 PR-1): existing eval files (tests/**, test_*.py,
+  *_test.py, fixtures/**, conftest.py, pytest.ini, tox.ini, CI
+  config) are READ-ONLY for THIS lane only. Sentinel may only ADD
+  one new tests/test_regression_<fp>.py. Touching/renaming/
+  deleting an eval file = TEST-TOUCH block + strike; a new test
+  shadowing an existing test name = TEST-SHADOW block + strike.
+  3 strikes = auto-fix lane band 7 din (proposal/digest mode),
+  reset sirf Teji ka manual GO. Producer/human/other agents are
+  NOT locked — they may edit existing tests. AUTO = draft-only,
+  merge hamesha Teji.
 """
 
 import contextlib
@@ -81,6 +91,109 @@ _BLACKLIST_PATH = re.compile(
     r"sessions?|billing|payments?|invoices?|stripe|migrations?|"
     r"alembic|permissions?|secrets?|credentials?|watchdog|"
     r"prompt[_-]?core)([/_.-]|$)")
+
+EVAL_STRIKE_LIMIT = 3
+EVAL_LOCK_DAYS = 7
+_EVAL_BASENAMES = {"conftest.py", "pytest.ini", "tox.ini",
+                   ".gitlab-ci.yml"}
+_TEST_FN_RE = re.compile(r"^def (test_\w+)\s*\(", re.MULTILINE)
+
+
+def is_eval_path(path):
+    """Eval file jo Sentinel lane ke liye READ-ONLY hai."""
+    parts = [p for p in str(path or "").replace("\\", "/").split("/")
+             if p and p != "."]
+    if not parts:
+        return False
+    if parts[0] in ("tests", "fixtures", ".github"):
+        return True
+    if "fixtures" in parts:
+        return True
+    name = parts[-1]
+    return (name in _EVAL_BASENAMES or name.startswith("test_")
+            and name.endswith(".py")
+            or name.endswith("_test.py"))
+
+
+def regression_path(fingerprint):
+    return f"tests/test_regression_{fingerprint}.py"
+
+
+def _is_own_regression(path, fingerprint):
+    return str(path or "").replace("\\", "/") == \
+        regression_path(fingerprint)
+
+
+def eval_violation(patch, fingerprint, repo_root):
+    """-> (label, reason) ya None. Sirf Sentinel lane ka patch
+    check hota hai; producer/human edits is raaste se nahi aate."""
+    repo_root = Path(repo_root)
+
+    def allowed_add(path):
+        return (_is_own_regression(path, fingerprint)
+                and not (repo_root / path).exists())
+
+    def shadow(content):
+        names = set(_TEST_FN_RE.findall(str(content or "")))
+        if not names:
+            return None
+        tests_dir = repo_root / "tests"
+        if tests_dir.is_dir():
+            for existing in tests_dir.glob("test_*.py"):
+                try:
+                    found = set(_TEST_FN_RE.findall(
+                        existing.read_text(encoding="utf-8",
+                                           errors="replace")))
+                except OSError:
+                    continue
+                clash = names & found
+                if clash:
+                    return (f"TEST-SHADOW: naya test existing "
+                            f"{min(clash)} ko shadow karta hai "
+                            f"({existing.name}) — block")
+        return None
+
+    if isinstance(patch, dict) and "diff" in patch:
+        lines = str(patch["diff"]).splitlines()
+        for i, line in enumerate(lines):
+            if not line.startswith("--- "):
+                continue
+            src = line[4:].strip().split("\t")[0].removeprefix("a/")
+            dst = ""
+            if i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+                dst = lines[i + 1][4:].strip().split("\t")[0] \
+                    .removeprefix("b/")
+            if src != "/dev/null" and is_eval_path(src):
+                return ("TEST-TOUCH",
+                        (f"TEST-TOUCH: eval file {src} modify/rename/"
+                         "delete Sentinel lane ke liye READ-ONLY hai"))
+            if dst and dst != "/dev/null" and is_eval_path(dst) \
+                    and not (src == "/dev/null" and allowed_add(dst)):
+                return ("TEST-TOUCH",
+                        (f"TEST-TOUCH: eval file {dst} Sentinel lane "
+                         "ke liye READ-ONLY hai; sirf nayi "
+                         f"{regression_path(fingerprint)} add allowed"))
+        return None
+    edits = patch.get("edits") if isinstance(patch, dict) else None
+    for edit in edits or []:
+        if not isinstance(edit, dict):
+            continue
+        path = str(edit.get("path") or "").replace("\\", "/")
+        if not is_eval_path(path):
+            continue
+        is_add = "content" in edit or not str(edit.get("old") or "")
+        if allowed_add(path) and is_add:
+            hit = shadow(edit.get("content")
+                         or edit.get("new") or "")
+            if hit:
+                return ("TEST-SHADOW", hit)
+            continue
+        return ("TEST-TOUCH",
+                (f"TEST-TOUCH: eval file {path} Sentinel lane ke "
+                 "liye READ-ONLY hai; sirf nayi "
+                 f"{regression_path(fingerprint)} add allowed hai"))
+    return None
+
 
 _FILE_RE = re.compile(
     r"[\w./-]+\.(?:py|ts|tsx|js|jsx|json|toml|ya?ml|md)\b")
@@ -290,12 +403,63 @@ class SentinelFixer:
             f"sentinel fix {record['fingerprint']} {frm}->{to}",
             f"attempt={record.get('attempts', 0)} reason={reason}")
 
+    # -- eval lock strikes --
+    def eval_lock_status(self):
+        ctx = self._locked_state()
+        with ctx as state:
+            until = state.get("eval_lock_until") or ""
+            return {"eval_strikes": int(state.get("eval_strikes", 0)),
+                    "eval_lock_until": until or None,
+                    "locked": bool(until
+                                   and until > self._now_fn()
+                                   .isoformat())}
+
+    def record_eval_strike(self, fingerprint, reason):
+        ctx = self._locked_state()
+        with ctx as state:
+            strikes = int(state.get("eval_strikes", 0)) + 1
+            state["eval_strikes"] = strikes
+            state.setdefault("eval_strike_history", []).append({
+                "ts": self._now_fn().isoformat(),
+                "fingerprint": fingerprint,
+                "reason": _clean(reason, 300)})
+            if strikes >= EVAL_STRIKE_LIMIT:
+                state["eval_lock_until"] = (
+                    self._now_fn()
+                    + timedelta(days=EVAL_LOCK_DAYS)).isoformat()
+            ctx.save()
+            until = state.get("eval_lock_until")
+        self._audit("eval_strike", fingerprint,
+                    f"strike {strikes}/{EVAL_STRIKE_LIMIT}: {reason}",
+                    status="alert")
+        return {"eval_strikes": strikes, "eval_lock_until": until}
+
+    def reset_eval_lock(self, by=""):
+        """Reset sirf Teji ka manual GO; Sentinel khud nahi."""
+        if str(by).strip().lower() != "teji":
+            return {"ok": False,
+                    "error": "eval lock reset sirf Teji ka manual GO"}
+        ctx = self._locked_state()
+        with ctx as state:
+            state["eval_strikes"] = 0
+            state["eval_lock_until"] = None
+            ctx.save()
+        self._audit("eval_lock_reset", "sentinel",
+                    "Teji manual GO se eval strikes reset")
+        return {"ok": True, "eval_strikes": 0,
+                "eval_lock_until": None}
+
     # -- claim --
     def claim_next(self, worker_id="sentinel-fix"):
         now = self._now_fn()
         ctx = self._locked_state()
         with ctx as state:
             if state.get("paused"):
+                return None
+            until = state.get("eval_lock_until") or ""
+            if until and until > now.isoformat():
+                # 3 strikes: auto-fix lane 7 din band, sirf
+                # proposal/digest mode; claim nahi, attempt safe.
                 return None
             records = sorted(
                 state["records"].values(),
@@ -607,6 +771,25 @@ class SentinelFixer:
                 classify(job.get("event") or {}) == "blacklist":
             return finish("escalated",
                           "blacklist area: report-only, Teji decides")
+        # eval lock gate (diff delete/rename bhi yahin pakda jata
+        # hai, _patch_paths se pehle)
+        violation = eval_violation(patch, job["fingerprint"],
+                                   self.repo_root)
+        if violation:
+            label, reason = violation
+            strike = self.record_eval_strike(job["fingerprint"],
+                                             reason)
+            result["eval_label"] = label
+            result["eval_strikes"] = strike["eval_strikes"]
+            result["eval_lock_until"] = strike["eval_lock_until"]
+            return finish(
+                "escalated",
+                f"{reason} — strike "
+                f"{strike['eval_strikes']}/{EVAL_STRIKE_LIMIT}"
+                + (f"; auto-fix lane {EVAL_LOCK_DAYS} din band, "
+                   "reset sirf Teji"
+                   if strike["eval_strikes"] >= EVAL_STRIKE_LIMIT
+                   else ""))
         try:
             paths = _patch_paths(patch)
             rel_paths = [_safe_rel(p) for p in paths]
@@ -803,6 +986,19 @@ class SentinelFixLane:
             return finish("escalated",
                           "blacklist patch path: report-only, "
                           "Teji decides", retryable=False)
+        eval_files = [f for f in files if is_eval_path(f)
+                      and not _is_own_regression(
+                          f, job["fingerprint"])]
+        if eval_files:
+            reason = (f"TEST-TOUCH: eval file {eval_files[0]} "
+                      "Sentinel lane ke liye READ-ONLY hai")
+            strike = self._fixer.record_eval_strike(
+                job["fingerprint"], reason)
+            return finish(
+                "escalated",
+                f"{reason} — strike "
+                f"{strike['eval_strikes']}/{EVAL_STRIKE_LIMIT}",
+                retryable=False)
         secrets = scan_secrets(diff)
         if secrets:
             return finish("escalated",
