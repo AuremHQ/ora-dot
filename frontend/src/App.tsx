@@ -116,12 +116,16 @@ const RUN_STEPS = ["Queued", "Reading documents", "Generating"];
  * with this turn only; "documents" saves it as a Document at send
  * (.txt/.md only — the Documents store takes text). Image bytes
  * is turn ke saath backend vision route (OCR first, VLM second)
- * ko jate hain; saved message me base64 nahi jata. */
+ * ko jate hain (saved message me base64 nahi jata), aur File
+ * PC par bhi upload hota hai (/api/chat/image-attachment) taaki
+ * saved path marker me jaye aur vision_read_image tool usi
+ * photo ko OCR kar sake (Windows built-in, no download). */
 interface Attachment {
   name: string;
   size: number;
   kind: "text" | "image";
   content: string;
+  file?: File;
   thumbUrl?: string;
   dataBase64?: string;
   mimeType?: string;
@@ -1896,16 +1900,35 @@ function AppMain() {
     }
     // "Just this message" files ride with this turn only: text
     // contents are appended; image bytes alag field me vision
-    // route ko jate hain, message text me sirf naam/route note.
+    // route ko jate hain aur PC par upload hokar saved path
+    // marker me jata hai, so the vision_read_image tool reads
+    // the photo (OCR, no download). Upload fail ho to marker
+    // sach bolta hai — andaza nahi.
     let composed = text;
     if (inline.length > 0) {
-      const parts = inline.map((a) =>
-        a.kind === "image"
-          ? `[Attached image: ${a.name}` +
-            (a.width && a.height ? ` (${a.width}×${a.height}` : "") +
-            `, ${formatBytes(a.size)}) — OCR/VLM vision route se padhi jayegi]`
-          : `--- attached file: ${a.name} ---\n${a.content}`,
-      );
+      const parts: string[] = [];
+      for (const a of inline) {
+        if (a.kind !== "image") {
+          parts.push(`--- attached file: ${a.name} ---\n${a.content}`);
+          continue;
+        }
+        let savedPath = "";
+        if (a.file) {
+          try {
+            const r = await api.chatImageUpload(a.file);
+            if (r.ok && r.path) savedPath = r.path;
+          } catch {
+            savedPath = "";
+          }
+        }
+        parts.push(
+          savedPath
+            ? `[Attached image: ${a.name}` +
+              (a.width && a.height ? ` (${a.width}×${a.height}, ${formatBytes(a.size)})` : "") +
+              ` — saved on this PC at ${savedPath}. OCR/VLM vision route se padhi jayegi; vision_read_image tool bhi usi exact path ko padh sakta hai.]`
+            : `[Attached image: ${a.name} — upload to this PC failed, so Dot cannot read this photo. Say so plainly; do not guess what it shows.]`,
+        );
+      }
       composed = [text, "[Attached files]", ...parts]
         .filter(Boolean)
         .join("\n\n");
@@ -2097,6 +2120,7 @@ function AppMain() {
               size: f.size,
               kind: "image",
               content: "",
+              file: f,
               thumbUrl,
               dataBase64,
               mimeType: f.type || "image/png",

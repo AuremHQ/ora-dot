@@ -38,8 +38,11 @@ def test_loader_loads_all_starter_skills():
     # Meta's Astryx design system via its CLI (React 19+ gate).
     # Phase 4 (connected apps) adds calendar-assistant as the 22nd
     # skill (Google Calendar tools), right after email-assistant.
+    # PROOFCHAIN v2 joined as the 23rd (this count was stale at 22),
+    # and vision-assistant joins as the 24th (2026-12-16: attached
+    # photo/screenshot -> vision_read_image OCR tool).
     # Every other skill still has tools.
-    assert len(registry) == 22
+    assert len(registry) == 24
     for name in EXPECTED_SKILLS:
         skill = registry[name]
         assert skill.description.strip()
