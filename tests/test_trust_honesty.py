@@ -635,6 +635,10 @@ def test_autonomy_auto_review_still_asks_for_shell_and_delete(tmp_path):
                  gate=gate)
     assert s["ok"] is False and "needs approval" in s["error"]
     assert "auto_run" not in s
+    # One card per turn (2026-12-17): the shell card above already
+    # opened this turn's card, so the delete asks on the NEXT turn
+    # (a fresh gate), where auto-review must still ask for it.
+    gate = Gate.chat(run_id="run-auto-3b", conversation_id="conv-auto")
     d = run_tool(db, settings, "delete_file",
                  {"paths": [str(target)]}, gate=gate)
     assert d["ok"] is False and "needs approval" in d["error"]
