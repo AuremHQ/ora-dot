@@ -608,6 +608,23 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .approval-details dl div { display: flex; gap: 8px; }
 .approval-details dt { font-weight: 700; min-width: 64px; }
 .approval-details dd { min-width: 0; word-break: break-all; }
+/* Credential card: stacked full-width fields, existing vars only. */
+.cred-card { max-width: 560px; }
+.cred-form { display: grid; gap: 12px; margin: 12px 0; }
+.cred-field { display: grid; gap: 5px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.cred-field input {
+  width: 100%; box-sizing: border-box; padding: 10px 12px;
+  border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink);
+  font-size: 14px; font-family: inherit; font-weight: 400;
+}
+.cred-field input[readonly] { opacity: 0.75; }
+.cred-locked {
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; margin: 0 0 12px; background: var(--card);
+}
+.cred-locked .btn { margin-top: 8px; }
+.cred-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .cred-check { display: block; font-size: 14px; margin: 8px 0; line-height: 1.5; }
 .cred-check input { margin-right: 6px; accent-color: var(--accent); }
 .countdown { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--warn); }

@@ -85,6 +85,8 @@ export default function CredentialCard({
       try {
         const r = await api.vault.services();
         if (live && Array.isArray(r?.services)) setCatalog(r.services);
+        const h = await api.hello.status();
+        if (live && h?.vault_locked) setLocked(true);
       } catch {
         // keep the fallback hint
       }
@@ -96,6 +98,7 @@ export default function CredentialCard({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const [locked, setLocked] = useState(false);
   const [cancels, setCancels] = useState(cancelled);
   const [skip, setSkip] = useState(skipped);
 
@@ -122,15 +125,19 @@ export default function CredentialCard({
   }
 
   async function save() {
-    if (busyRef.current) return;
+    await doSave();
+  }
+
+  async function doSave(): Promise<boolean> {
+    if (busyRef.current) return false;
     const platform = svc.trim().toLowerCase();
     if (!platform) {
       setError("Type the service name first, for example github.");
-      return;
+      return false;
     }
     if (!secret.trim()) {
       setError("Type or paste the token or key first.");
-      return;
+      return false;
     }
     busyRef.current = true;
     setBusy(true);
@@ -139,7 +146,7 @@ export default function CredentialCard({
       const r = await api.vault.cardCredential(platform, label.trim() || "token", secret, kind);
       if (!r.ok) {
         setError("Could not save. Check the service name and try again.");
-        return;
+        return false;
       }
       // Never show server text that contains what was just typed (a
       // sloppy service reply must not put the secret on the page).
@@ -148,18 +155,57 @@ export default function CredentialCard({
       setSecret("");
       setTest(r.test && !echoed ? r.test : null);
       setDone(true);
+      setLocked(false);
       onSaved?.();
-    } catch {
-      setError("Could not save. If the vault is locked, unlock it in Settings first.");
+      return true;
+    } catch (e) {
+      // 423 = vault locked (Windows Hello). Not a dead end: keep the
+      // typed token in the box and offer unlock right here.
+      if (e instanceof Error && e.message.startsWith("HTTP 423")) {
+        setLocked(true);
+        setError("");
+      } else {
+        setError("Could not save. Try again.");
+      }
+      return false;
     } finally {
       busyRef.current = false;
       setBusy(false);
     }
   }
 
+  async function unlockAndSave() {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("Windows Hello check — use your fingerprint or PIN…");
+    try {
+      const verified = await api.hello.verify("vault");
+      if (!verified.ok || !verified.token) {
+        setError(verified.error || "Windows Hello check did not pass — vault stays locked.");
+        return;
+      }
+      const r = await api.hello.unlockVault(verified.token);
+      if (!r.ok) {
+        setError(r.error || "Could not unlock the vault. Try again.");
+        return;
+      }
+      setLocked(false);
+      setError("");
+    } catch {
+      setError("Could not unlock the vault. Try again.");
+      return;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+    // Token is still in the box — save it now without re-typing.
+    await doSave();
+  }
+
   const word = KIND_WORD[kind] ?? "token";
   return (
-    <article className="approval" aria-label="Credential card">
+    <article className="approval cred-card" aria-label="Credential card">
       <h4>Add a token or key</h4>
       <p className="note">
         {asked
@@ -192,49 +238,65 @@ export default function CredentialCard({
               <small>{hintFor(catalog, svc)}</small>
             </p>
           )}
-          <label>
-            Service
-            <input
-              type="text"
-              value={svc}
-              readOnly={asked}
-              maxLength={40}
-              placeholder="github"
-              onChange={(e) => setSvc(e.target.value)}
-            />
-          </label>
-          <label>
-            Name for this token
-            <input
-              type="text"
-              value={label}
-              maxLength={80}
-              onChange={(e) => setLabel(e.target.value)}
-            />
-          </label>
-          <label>
-            Token or key
-            <input
-              type="password"
-              value={secret}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(e) => setSecret(e.target.value)}
-            />
-          </label>
+          <div className="cred-form">
+            <label className="cred-field">
+              <span>Service</span>
+              <input
+                type="text"
+                value={svc}
+                readOnly={asked}
+                maxLength={40}
+                placeholder="github"
+                onChange={(e) => setSvc(e.target.value)}
+              />
+            </label>
+            <label className="cred-field">
+              <span>Name for this token</span>
+              <input
+                type="text"
+                value={label}
+                maxLength={80}
+                onChange={(e) => setLabel(e.target.value)}
+              />
+            </label>
+            <label className="cred-field">
+              <span>Token or key</span>
+              <input
+                type="password"
+                value={secret}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Paste the token here"
+                onChange={(e) => setSecret(e.target.value)}
+              />
+            </label>
+          </div>
+          {locked && (
+            <div className="cred-locked" role="status">
+              <p className="note">
+                🔒 Vault locked hai. Unlock karo — token yahi box me rahega,
+                dobara type nahi karna padega.
+              </p>
+              <button type="button" className="btn primary" disabled={busy} onClick={() => void unlockAndSave()}>
+                Unlock vault &amp; save
+              </button>
+            </div>
+          )}
           {error && (
             <p className="note" role="alert">
               {error}
             </p>
           )}
-          <button type="button" className="btn" disabled={busy} onClick={() => void save()}>
-            Save
-          </button>
-          {onCancel && !skip && (
-            <button type="button" className="btn" disabled={busy} onClick={() => void cancel()}>
-              Cancel
+          <div className="cred-actions">
+            <button type="button" className="btn primary" disabled={busy || locked} onClick={() => void save()}>
+              {busy ? "Saving…" : "Save token"}
             </button>
-          )}
+            {onCancel && !skip && (
+              <button type="button" className="btn" disabled={busy} onClick={() => void cancel()}>
+                Cancel
+              </button>
+            )}
+          </div>
         </>
       )}
       <p className="note" style={{ marginTop: 8 }}>
