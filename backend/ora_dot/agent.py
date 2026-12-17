@@ -1137,9 +1137,17 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
     t0 = time.monotonic()
     first = {"ms": None}
     ok, err = True, None
+    # Streaming = final (Teji 2026-12-17 18:44): pehle har tool
+    # round ka content partial ko overwrite karta tha — readable
+    # jawab ke baad dump round aaya to screen se jawab gayab.
+    # Ab partial accumulate hota hai, overwrite kabhi nahi.
+    _base = ""
+    if run is not None and run.partial_reply:
+        _base = run.partial_reply.rstrip() + "\n\n"
     try:
         msg = await _call_adapter_inner(adapter, messages, skill_tools, run,
-                                        model, first, t0)
+                                        model, first, t0,
+                                        partial_prefix=_base)
         # Dec 15 broken-response fix: a reply cut at the context
         # wall (done_reason="length") continues from where it
         # stopped instead of ending mid-sentence. Max 3
@@ -1156,7 +1164,7 @@ async def _call_adapter(adapter, messages: list[dict], skill_tools: list[dict],
             ]
             more = await _call_adapter_inner(
                 adapter, cont_messages, skill_tools, run, model,
-                first, t0, partial_prefix=partial)
+                first, t0, partial_prefix=_base + partial)
             msg = {**more,
                    "content": partial + str(more.get("content") or "")}
         return msg
@@ -2676,6 +2684,11 @@ async def _run_chat_async_core(
     # par loop check pehle chalta hai; loop mila to kaat kar ek
     # baar rakhta hai aur audit me event likhta hai.
     from . import reply_quality
+    # Streaming = final (Teji video 2026-12-17 18:44): screen par
+    # readable jawab dikha, final par dump ne use replace kar diya.
+    # Final dump/empty ho to streamed readable jawab hi final hai.
+    reply = reply_quality.finalize_streamed_reply(
+        run.partial_reply if run is not None else "", reply)
     reply, _loop_info = reply_quality.apply_reply_quality(reply)
     if _loop_info is not None and persist:
         audit.log_event(

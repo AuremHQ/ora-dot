@@ -180,6 +180,32 @@ def trim_raw_dump(reply: str):
     return text, trimmed
 
 
+def _is_dump(text: str) -> bool:
+    _clean, count = trim_raw_dump(text or "")
+    return count > 0
+
+
+def finalize_streamed_reply(streamed: str, final: str) -> str:
+    """Streaming jo dikha, final wahi (Teji video 2026-12-17 18:44).
+
+    Har tool round ka content partial ko overwrite karta tha: pehle
+    round ka readable jawab screen par dikha, agle round me model ne
+    list_dir dump likha aur final reply wahi dump ban gaya — readable
+    jawab gayab. Rule: final dump/empty ho aur streamed readable ho
+    to streamed hi final hai (dump tail kaat kar). Normal final
+    byte-for-byte untouched.
+    """
+    streamed = streamed or ""
+    final = final or ""
+    if not final.strip() and streamed.strip():
+        return trim_raw_dump(streamed)[0]
+    if _is_dump(final) and len(streamed.strip()) >= 80:
+        clean, _count = trim_raw_dump(streamed)
+        if len(clean.strip()) >= 80 and not _is_dump(clean):
+            return clean
+    return final
+
+
 def apply_reply_quality(reply: str):
     """(clean_reply, info_or_None). Normal reply untouched."""
     reply, dump_count = trim_raw_dump(reply or "")
