@@ -94,6 +94,7 @@ import io
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -111,6 +112,8 @@ __all__ = [
     "EngineRegistry",
     "FasterWhisperEngine",
     "KokoroEngine",
+    "LiveSttAdapter",
+    "LiveTtsAdapter",
     "LocalMicSource",
     "MicSource",
     "PiperEngine",
@@ -123,15 +126,13 @@ __all__ = [
     "available_voices",
     "detect_engines",
     "get_registry",
-    "LiveSttAdapter",
-    "LiveTtsAdapter",
     "measure_echo_false_turns",
-    "wire_live_engines",
     "pcm16_to_wav",
     "resolve_bot_voice",
     "resolve_stt_language",
     "resolve_tts_voice",
     "wav_to_pcm16",
+    "wire_live_engines",
 ]
 
 SAMPLE_RATE = 16000
@@ -519,6 +520,27 @@ class WhisperCppEngine:
         return {"text": text, "language": language}
 
 
+def _find_piper_binary() -> str:
+    """Locate the Piper CLI: PATH first, then beside sys.executable.
+
+    ``pip install piper-tts`` puts ``piper.exe`` (Windows) / ``piper``
+    in the venv Scripts/bin dir next to the python running Dot, but
+    that dir is not on PATH when Dot is launched outside an activated
+    venv — PATH-only lookup then reports Piper missing while it is
+    installed, and live TTS stays unavailable.
+    """
+    found = shutil.which("piper")
+    if found:
+        return found
+    if sys.executable:
+        exe_dir = Path(sys.executable).parent
+        for name in ("piper.exe", "piper"):
+            candidate = exe_dir / name
+            if candidate.is_file():
+                return str(candidate)
+    return ""
+
+
 class PiperEngine:
     """TTS via the Piper CLI (primary). Shells to the local ``piper``
     binary with a voice ``.onnx`` + ``.onnx.json`` pair from the
@@ -528,7 +550,7 @@ class PiperEngine:
     def __init__(self, voices_dir: str | Path,
                  binary: str | None = None) -> None:
         self.voices_dir = Path(voices_dir)
-        self.binary = binary or shutil.which("piper") or ""
+        self.binary = binary or _find_piper_binary()
 
     @property
     def describe(self) -> dict:
@@ -634,7 +656,7 @@ def detect_engines(data_dir: str | Path) -> dict:
     data_dir = Path(data_dir)
     voices_dir = data_dir / "voices"
     faster = importlib.util.find_spec("faster_whisper") is not None
-    piper_bin = shutil.which("piper")
+    piper_bin = _find_piper_binary() or None
     whisper_bin = shutil.which("whisper-cli")
     voices = {}
     for reply_lang, voice_id in REPLY_TO_PIPER_VOICE.items():
@@ -698,8 +720,10 @@ class EngineRegistry:
                     "stt", status["stt"].get("reason", "No STT engine."),
                     status["stt"].get("hint", ""))
         if self.tts is None:
-            if shutil.which("piper"):
-                self.tts = PiperEngine(Path(self.data_dir) / "voices")
+            piper_bin = _find_piper_binary()
+            if piper_bin:
+                self.tts = PiperEngine(Path(self.data_dir) / "voices",
+                                       binary=piper_bin)
             else:
                 self.tts = UnavailableEngine(
                     "tts", status["tts"].get("reason", "No TTS engine."),
@@ -795,7 +819,7 @@ def wire_live_engines(data_dir, registry=None, register=None) -> bool:
             from .live_voice import register_engines as register
         register(LiveSttAdapter(reg.stt), LiveTtsAdapter(reg.tts))
         return True
-    except Exception:
+    except Exception:  # noqa: BLE001 - wiring must never break startup
         return False
 
 
