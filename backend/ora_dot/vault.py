@@ -120,6 +120,25 @@ def _try_wrap_key_file(key_path: Path, key: bytes) -> None:
         pass
 
 
+def _rewrite_key_file(key_path: Path, data: bytes) -> None:
+    """Atomically replace the key file with the same key in
+    canonical form (temp file + replace). Best-effort: a failed
+    rewrite leaves the working file untouched."""
+    tmp = key_path.with_name(key_path.name + ".tmp")
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+        os.replace(tmp, key_path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def vault_key_wrapped(data_dir: Path) -> bool:
     """Is the key file on disk currently DPAPI-wrapped? False when
     there is no key file yet, or when DPAPI is not in use."""
@@ -167,6 +186,11 @@ def get_key(data_dir: Path) -> bytes:
         # as it is, so the owner can still inspect or restore it.
         if not dpapi.is_wrapped(raw) and dpapi.is_available():
             _try_wrap_key_file(key_path, key)
+        elif dpapi.canonical(raw) != raw:
+            # CRLF-damaged magic header (text copy), blob valid and
+            # just unprotected above: heal the file back to the
+            # canonical LF magic so the damage does not linger.
+            _rewrite_key_file(key_path, dpapi.canonical(raw))
         return key
     key = Fernet.generate_key()
     _write_key_file(key_path, key)
@@ -408,7 +432,15 @@ def save_card_credential(db: Database, data_dir: Path, platform: str,
     if len(credential) > _PASSWORD_MAX:
         return _err(
             f"credential must be at most {_PASSWORD_MAX} characters")
-    created = create_login(db, data_dir, site, account_id, credential)
+    try:
+        created = create_login(db, data_dir, site, account_id, credential)
+    except ValueError:
+        # Corrupt / DPAPI-locked vault key: a clear refusal, never a
+        # 500 the card can only show as "Could not save. Try again."
+        # The key file itself is left untouched for restore.
+        return _err(
+            "vault key file is corrupt or locked — token not saved. "
+            "Restore vault.key from a backup, then try again.")
     if not created.get("ok"):
         return created
     new_id = (created.get("login") or {}).get("id")
