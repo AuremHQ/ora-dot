@@ -288,6 +288,20 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "recover_saved_item",
+            "description": "Recovery protocol for 'is X saved anywhere / meri list kahan hai': searches notes, documents and past chats in fixed order, then checks audit write-events, and reports FOUND with location, LIKELY_NEVER_PERSISTED, INCONCLUSIVE (a scan failed) or CONFIRMED_ABSENT. Never guess absence from a failed scan. Read-only.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Topic/words of the item to recover."},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "save_note",
             "description": "Save a note — notes and project knowledge. Creates a new one, or updates one when id is given. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
@@ -1344,6 +1358,15 @@ def _search_chats(db: Database, settings: Settings, args: dict) -> dict:
     return persistence.honest_store_result("chats", matches)
 
 
+def _recover_saved_item(db: Database, settings: Settings, args: dict) -> dict:
+    """Phase 2 recovery: fixed-order stores -> audit -> confidence."""
+    try:
+        result = persistence.recover(db, str(args.get("query", "")))
+    except Exception as exc:  # noqa: BLE001 — recovery failure is loud
+        return persistence.honest_store_failure("recovery", exc)
+    return {"ok": result["reliable"], **result}
+
+
 def _save_note(db: Database, settings: Settings, args: dict) -> dict:
     note_id = args.get("id")
     if note_id is not None:
@@ -1780,6 +1803,7 @@ _HANDLERS = {
     "save_document": _save_document,
     "search_notes": _search_notes,
     "search_chats": _search_chats,
+    "recover_saved_item": _recover_saved_item,
     "save_note": _save_note,
     "browser_open": _browser_open,
     "browser_read": _browser_read,
@@ -1902,7 +1926,8 @@ def _mark_untrusted(run_key: str | None, name: str, args: dict,
             result["untrusted"] = True
             result["untrusted_source"] = source
             result["untrusted_note"] = untrusted.note(source)
-    elif name in ("search_documents", "search_notes", "search_chats"):
+    elif name in ("search_documents", "search_notes", "search_chats",
+                    "recover_saved_item"):
         matches = result.get("matches") or []
         text = "\n".join(
             str(m.get("snippet", "")) for m in matches
@@ -1910,7 +1935,8 @@ def _mark_untrusted(run_key: str | None, name: str, args: dict,
         if text:
             source = {"search_documents": "documents",
                       "search_notes": "notes",
-                      "search_chats": "past chats"}[name]
+                      "search_chats": "past chats",
+                      "recover_saved_item": "saved stores"}[name]
             untrusted.register(run_key, source, text)
             result["untrusted"] = True
             result["untrusted_source"] = source

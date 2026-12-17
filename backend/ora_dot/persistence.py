@@ -191,6 +191,75 @@ def search_all(db: Database, query: str, stores: dict | None = None) -> dict:
             "matches": [], "scanned": scanned, "failed": []}
 
 
+STORE_INVENTORY = ["notes", "documents", "chats"]
+_RECOVERY_QUESTION = (
+    "Ye kis app me bana tha aur kis date ke aas-paas? "
+    "(which app, around which date)")
+
+
+def _audit_write_events(db: Database, query: str) -> list[dict]:
+    """Audit write-events matching the query topic. Raises on scan
+    failure so the caller can report INCONCLUSIVE, never absence."""
+    tokens = [t for t in re.split(r"\W+", (query or "").lower()) if len(t) > 2]
+    rows = db.query(
+        "SELECT id, ts, kind, action, target, detail, status"
+        " FROM audit_events WHERE status = 'ok'"
+        " AND (kind = 'persistence' OR action IN"
+        " ('write_through', 'save', 'create', 'delete'))"
+        " ORDER BY id DESC LIMIT 200")
+    events = []
+    for row in rows:
+        event = dict(row)
+        haystack = f"{event.get('target', '')} {event.get('detail', '')}".lower()
+        if tokens and sum(t in haystack for t in tokens) >= max(1, len(tokens) - 1):
+            events.append(event)
+    return events
+
+
+def recover(db: Database, query: str, stores: dict | None = None) -> dict:
+    """Phase 2 recovery protocol: fixed order, honest confidence.
+
+    1. Stores from the inventory (hardcoded until Phase 3).
+    2. Search each store (Phase 1 honest statuses).
+    3. Not found -> audit write-events for that topic.
+    4. Confidence: FOUND | LIKELY_NEVER_PERSISTED (complete scan,
+       no audit write-event: chat-only) | INCONCLUSIVE (any scan
+       failed, or audit says it WAS written but store is empty) |
+       CONFIRMED_ABSENT (complete scan + audit delete-event).
+    5. Not found -> exactly one targeted question (app + date).
+    A failed scan is NEVER confirmed absence.
+    """
+    result = search_all(db, query, stores=stores)
+    base = {"query": query, "stores": list(STORE_INVENTORY),
+            "matches": result["matches"], "scanned": result["scanned"],
+            "failed": result["failed"], "reliable": result["reliable"],
+            "audit_write_events": [], "question": None}
+    if result["status"] == "FOUND":
+        return {**base, "status": "FOUND", "confidence": "FOUND"}
+    base["question"] = _RECOVERY_QUESTION
+    if result["status"] == "SEARCH_INCOMPLETE":
+        return {**base, "status": "SEARCH_INCOMPLETE",
+                "confidence": "INCONCLUSIVE"}
+    try:
+        events = _audit_write_events(db, query)
+    except Exception as exc:  # noqa: BLE001 — audit scan failure is data
+        return {**base, "status": "SEARCH_INCOMPLETE", "reliable": False,
+                "failed": [{"store": "audit",
+                            "error": f"{type(exc).__name__}: {exc}"[:300]}],
+                "confidence": "INCONCLUSIVE"}
+    base["audit_write_events"] = events
+    if any(e["action"] == "delete" for e in events):
+        return {**base, "status": "NOT_FOUND_COMPLETE",
+                "confidence": "CONFIRMED_ABSENT"}
+    if events:
+        # Audit says it was written, store is empty: data-loss shape
+        # (Phase 3 raises the incident) — never "never persisted".
+        return {**base, "status": "NOT_FOUND_COMPLETE",
+                "confidence": "INCONCLUSIVE"}
+    return {**base, "status": "NOT_FOUND_COMPLETE",
+            "confidence": "LIKELY_NEVER_PERSISTED"}
+
+
 def honest_store_result(store: str, matches: list) -> dict:
     """Wrap one store's successful scan in the honest status shape."""
     return {

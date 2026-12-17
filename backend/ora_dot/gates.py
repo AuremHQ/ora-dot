@@ -110,7 +110,7 @@ NEVER_AUTO_RUN = {
 # (or standing approval from a schedule / a direct API call).
 READ_TOOLS = {
     "read_file", "list_dir", "search_documents", "search_notes",
-    "search_chats",
+    "search_chats", "recover_saved_item",
     # Opens a card for the user to type a secret into; changes
     # nothing and holds no secret itself.
     "request_credential",
