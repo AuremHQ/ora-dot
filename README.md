@@ -15,11 +15,19 @@
 
 </div>
 
-> **STATUS — 16 Dec 2026:** Self-Ability build **F0–F5 merged on main**
-> (regression **117/117 pass**), permanent phone link
-> **https://dot.auremcto.com** live, installable phone app named **Ora**
-> with the new glass-dotted logo above. Honest limits are listed at the
-> bottom — nothing here is claimed beyond what was verified.
+> **STATUS — 16 Dec 2026 (late):** Self-Ability **F0–F5 merged**,
+> **multi-user Phase 0–5 + gates G1–G6 merged** (#211–#224), **camera
+> popup** (#216), **forge progress popup** (#210, fixed #230),
+> **claim-level citations** (#215), **PROOFCHAIN v2.1** (#226–#227),
+> **watchdog auto-restart** (#228), per-bot custom skills (#229) and
+> SkillSpector scan (#231), GitHub repo scan (#233),
+> capability-routing fixes (#235), vision tool OCR-first (#239) and
+> vault token-save fixes (#237–#241) — all on main. **24 skills** ship in
+> `backend/ora_dot/skills/` (count guarded by a drift test: README
+> number ≠ code count = CI FAIL). Permanent phone link
+> **https://dot.auremcto.com** live, installable phone app named **Ora**.
+> Honest limits are listed at the bottom — nothing here is claimed
+> beyond what was verified.
 
 ---
 
@@ -50,6 +58,10 @@ trademark.
 | 🌐 **Browser worker** | Each bot gets its own isolated browser computer — its own profile, cookies, downloads and screenshots. One bot can never see another's. |
 | 📝 **Honest tool use** | Dot only claims a tool ran when it actually ran. Every answer carries a `ran / waiting_approval / failed` summary, and every action lands in the audit log. |
 | 🗂️ **Memory you control** | The model can only *propose* memories. Nothing is remembered until you approve it, and you can see or delete every item. |
+| 👥 **Multi-user, walled** | Phase 0–5 + gates G1–G6 merged: invite/login (argon2), per-user data wall, member prompt wall, encrypted backup, owner bootstrap, leak-proof tests. One user never sees another's data. |
+| 📷 **Camera in chat** | Camera button + live feed popup, capture attaches to your message, permission errors said plainly. Dot only sees what you capture and send. |
+| 🔗 **Cited answers** | Claim-level citations: source card under the claim, "Sourced" count, dashed "No sources" when there is none — citations come back when you reopen the chat. |
+| 🐕 **Watchdog** | If Dot crashes or the window closes, the watchdog restarts it hidden (health check every 2 minutes) and logs to `data/watchdog.log`. Dot stays alive. |
 
 ## 🧠 Self-Ability — "ability nahi hai" is never the answer
 
@@ -83,6 +95,57 @@ image ability. That answer is now banned by design.
 Merged 16 Dec 2026 as PRs #198–#206, regression **117/117 pass**, UI
 colours untouched. Darja-3 (F6, the highest-autonomy tier) stays behind a
 separate GO by design.
+
+## 👥 Multi-user — Phase 0–5 + gates G1–G6 (merged)
+
+Dot is no longer single-user-only in code. Merged 16 Dec 2026:
+
+- **Phase 0 (#211)** — security foundation: Host header is never auth;
+  session + Origin + CSRF checks, rate-limit buckets.
+- **Phase 1 (#212)** — users, invite, login (argon2), session lifecycle.
+- **Phase 2+3 (#213)** — per-user data wall + agent double-lock, proven
+  by a leak matrix test.
+- **Phase 4+5 (#214)** — admin panel + encrypted backup hardening.
+- **Wiring (#219)** — auth/admin/me mounted, member confinement,
+  **G1 Lock 1**: a member's prompt/tools are isolated (web search only).
+- **Gates G2–G6 (#220)** — migration, login page, tunnel IP rules,
+  encrypted backup, owner bootstrap + leak proof; follow-up fixes
+  #221–#224 (login/invite/reset shells, passphrase ACL, rollback locks).
+
+**Sach limit:** this is merged and test-proven on main. There is **no
+public signup link yet** — giving users a link is the owner's GO, after
+a real second-user eye test. Personal data never leaves the owner's
+side; each user gets their own code/link and gated data only.
+
+## 📷 Camera, 🔨 forge popup, 🔗 citations
+
+- **Camera (#216)** — chat camera button opens a live feed popup;
+  capture attaches to your message; permission denied is said plainly,
+  never faked. Dot sees only the frame you capture and send.
+- **Forge progress popup (#210, fixed #230)** — when Dot forges a
+  missing skill, a top-middle popup shows live progress and the chat
+  autostarts the forge; popup poll and chat bridge share one ForgeLoop,
+  so progress can never split into two stories.
+- **Claim-level citations (#215)** — research answers carry a source
+  card under each claim, a "Sourced" count, and a dashed "No sources"
+  marker when a claim has none. Reopen the chat and citations are back.
+
+## ⛓️ PROOFCHAIN — proof, not promises
+
+PROOFCHAIN v2/v2.1 (#226–#227) ships as a skill + plugin with a
+verifier: work is claimed done only with a proof chain (what ran, what
+it output, what was checked), and 10 known gaps were closed with
+mechanisms + tests, not words. The Chain-First house rule (#225) is
+the same idea for every feature: user ask → tool → dependencies →
+result on screen, every link verified, or it is not "done".
+
+## 🐕 Watchdog — Dot stays alive
+
+The Windows installer registers an **"ORA Dot Watchdog"** task (at
+logon + every 2 minutes, #228): health check (200/401 = alive), and if
+Dot is dead it restarts the server hidden via `pythonw`, logging to
+`data/watchdog.log`. Closing a window or a crash no longer kills Dot
+silently. Uninstall removes the task.
 
 ## 📱 On your phone
 
@@ -128,11 +191,17 @@ Settings.
 
 ## 🧰 What's inside
 
-- **15-skill starter pack** — general assistant, code explain/write/fix/
-  review, test author, document summarize/draft/compare, public-web
-  research, workspace plan, notes organize, files organize, spreadsheet
-  analyze, schedule task. One skill per request, picked from your words
-  or by you.
+- **24-skill starter pack** — general assistant, casual chat, human
+  talk, code explain/write/fix/review, test author, document
+  summarize/draft/compare, public-web research, workspace plan, notes
+  organize, files organize, spreadsheet analyze, schedule task, email
+  assistant, calendar assistant, browser agent, multi-agent workflow,
+  Astryx UI, vision assistant (OCR-first), and PROOFCHAIN. One skill per request, picked from your
+  words or by you. (This count is machine-checked against
+  `backend/ora_dot/skills/*.json` — drift fails CI.)
+- **Per-bot custom skills** — attach your own skill/plugin file to a bot
+  in the bot editor (#229); new skills are SkillSpector-scanned before
+  they can register (#231).
 - **Audited tools** — shell, files, memory, documents, notes, and the
   browser set (`browser_open/read/click/fill/download/close`), each call
   logged. Browser bounds: public http(s) only, no credential fields
@@ -199,8 +268,12 @@ missing.
   the test.
 - Phone access is chat + pairing today; phone data/app access is not
   built yet.
-- Per-user codes, links and gated data for multiple users are designed,
-  not built.
+- Multi-user Phase 0–5 + gates G1–G6 are merged and leak-test-proven,
+  but there is no public user link yet — that waits for the owner's GO
+  and a real second-user eye test. Do not read "merged" as "launched".
+- Camera, forge popup, citations, PROOFCHAIN and watchdog are merged
+  on main; the final proof is the owner's eye-check on the real PC and
+  phone after deploy.
 
 ---
 
