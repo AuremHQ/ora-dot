@@ -65,6 +65,7 @@ from .. import (
     multiuser,
     model_integrity,
     notes,
+    offline_resume,
     pairing,
     permissions,
     playbook,
@@ -447,6 +448,11 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
                 run.mark_cancelled()
             else:
                 run.mark_done(result)
+            # Offline resume: done -> queue band; Ollama-down fail ->
+            # wapas queued, online aate hi khud resume (bina kahe).
+            offline_resume.note_run_terminal(
+                app, run, result=result,
+                cancelled=result.get("status") == "cancelled")
             # D-3 handoff: the turn created a browser-agent run row
             # on the user's explicit confirmation — start its drive
             # now, under the same one-active-run slot rules as a
@@ -476,6 +482,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
         # mark refuses and the completed state stands. Lane A (1.15):
         # the partial reply is kept with the marker, never dropped.
         if run.mark_cancelled():
+            offline_resume.note_run_terminal(app, run, cancelled=True)
             if run.user_message_saved and run.conversation_id:
                 agent.save_message(db, run.conversation_id, "assistant",
                                    agent.cancel_note(run.partial_reply))
@@ -494,7 +501,10 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
         raise
     except Exception as e:  # noqa: BLE001 — a run must never die silently
         # G6: a temporary turn writes no failure row.
-        if run.mark_error(str(e)) and run.persist:
+        marked = run.mark_error(str(e))
+        if marked:
+            offline_resume.note_run_terminal(app, run, error=str(e))
+        if marked and run.persist:
             audit.log_event(db, actor=run.actor, kind="chat", action="reply",
                             target=run.conversation_id or run.id,
                             detail=f"run failed: {e}", status="failed")
@@ -573,6 +583,7 @@ async def chat(body: ChatRequest, request: Request):
     if speaker is not None and not body.temporary:
         run.tag_bot_id = speaker
         run.tag_floor = floor
+    offline_resume.note_run_started(request.app, run)
     registry.start(run, _execute_run(request.app, run))
     return run.public()
 
@@ -1045,6 +1056,7 @@ def _rerun_from(db: Database, request: Request, conversation_id: str,
     if tag_bot is not None:
         run.tag_bot_id = tag_bot
         run.tag_floor = bot_tags.max_message_id(db, conversation_id)
+    offline_resume.note_run_started(request.app, run)
     registry.start(run, _execute_run(request.app, run))
     return run.public()
 
@@ -2864,6 +2876,7 @@ def _resume_after_approval(app, approval_id: int,
                               skill=None, actor="ora-dot", persist=True,
                               bot_id=bot_id)
         run.resume_actions = [approval_resume.action_entry(row)]
+        offline_resume.note_run_started(app, run)
         registry.start(run, _execute_run(app, run))
         return run
     except Exception as exc:  # noqa: BLE001 — never undo an approval

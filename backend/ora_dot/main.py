@@ -21,6 +21,7 @@ from . import (
     guard,
     models,
     multiuser,
+    offline_resume,
     pairing,
     scheduler,
     sentinel_hooks,
@@ -128,6 +129,7 @@ def create_app() -> FastAPI:
         task = None
         poll_task = None
         calendar_task = None
+        offline_task = None
         sentinel_task = None
         # Sentinel S1 auto-fix caller: waiting jobs -> model ->
         # RED/GREEN -> DRAFT PR only, never merge. Flag-gated
@@ -160,6 +162,11 @@ def create_app() -> FastAPI:
             # it no-ops while Calendar is not connected.
             calendar_task = google_calendar.start_calendar_reminder_loop(
                 app, poll_seconds=settings.calendar_poll_seconds)
+            # Offline auto-resume: Ollama health poll — offline ->
+            # online dikhte hi ruka kaam khud resume, bina user ke
+            # kahe. Startup recovery (crash wala running kaam) bhi
+            # yahi loop pehle poll par karta hai.
+            offline_task = offline_resume.start_poll_loop(app)
             # v2 item 7.3: on Windows, register the real Scheduled
             # Tasks so due tasks fire with the app closed or the PC
             # asleep. Best-effort only — a failure here must never
@@ -198,6 +205,8 @@ def create_app() -> FastAPI:
                 triggers.stop_gmail_poll_loop(poll_task)
             if calendar_task is not None:
                 google_calendar.stop_calendar_reminder_loop(calendar_task)
+            if offline_task is not None:
+                offline_resume.stop_poll_loop(offline_task)
             if sentinel_task is not None:
                 from .sentinel_caller import (
                     stop_sentinel_caller_loop,
@@ -221,6 +230,10 @@ def create_app() -> FastAPI:
     app.state.adapter = OllamaAdapter(settings)
     # P1: one identifiable run per chat turn, with Stop.
     app.state.runs = RunRegistry()
+    # Offline auto-resume queue/engine (poll loop lifespan me chalta
+    # hai; queue record scheduler band ho tab bhi banta hai taaki
+    # restart ke baad kaam yaad rahe).
+    offline_resume.make_engine(app)
     # A broken skill file fails startup loudly — it must not ship silently.
     app.state.skills = load_skills()
     # Phase 5: phones over the tunnel / LAN get nothing until paired.
