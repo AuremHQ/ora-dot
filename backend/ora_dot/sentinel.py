@@ -189,6 +189,48 @@ def classify(event):
     return "normal"
 
 
+# ---- four-pit triage (v5 S4) ---------------------------------------
+# Har finding ek khaane me: CODE = fix lane (draft-only). Baaki
+# teen = diagnose + PROPOSAL ONLY — auto-fix attempt kabhi nahi,
+# kyunki galat khaane ka fix wahi galti wapas laata hai (producer
+# timeout code ki nahi, model/queue ki galti thi).
+TRIAGE_TAGS = ("CODE", "MEMORY-CONFIG", "SKILL-GAP", "MODEL-ROUTING")
+
+_TRIAGE_RULES = (
+    ("MODEL-ROUTING", re.compile(
+        r"\b(model routing|ollama|qwen|num ctx|keep alive|"
+        r"temperature|routing|slow lane|model lane|"
+        r"context length|producer model)\b")),
+    ("MEMORY-CONFIG", re.compile(
+        r"\b(memory|config drift|settings|persistence|"
+        r"saved list|notes index|store empty|index missing|"
+        r"not saved|chat only|inventory)\b")),
+    ("SKILL-GAP", re.compile(
+        r"\b(skill gap|skill|procedure|workflow rule|"
+        r"command mangling|powershell command|"
+        r"how to run|tareeka)\b")),
+)
+
+
+def triage_tag(event):
+    """CODE | MEMORY-CONFIG | SKILL-GAP | MODEL-ROUTING.
+
+    Explicit valid ``triage_tag`` (human/producer) wins; warna
+    deterministic rules; default CODE. Model se tag nahi maangte —
+    judge machine hai, model nahi.
+    """
+    if not isinstance(event, dict):
+        raise TypeError("event must be a dict")
+    explicit = str(event.get("triage_tag") or "").strip().upper()
+    if explicit in TRIAGE_TAGS:
+        return explicit
+    text = _event_text(event)
+    for tag, pattern in _TRIAGE_RULES:
+        if pattern.search(text):
+            return tag
+    return "CODE"
+
+
 def _now():
     return datetime.now(UTC).isoformat()
 
@@ -301,6 +343,7 @@ class SentinelStore:
         clean = _scrub(event)
         fp = fingerprint(clean)
         category = self.classify(clean)
+        tag = triage_tag(clean)
         source = str(confirmation_source or "").strip().lower()
         confirmed = reproduced is True and source in CONFIRMATION_SOURCES
         paused = bool(self._state["paused"])
@@ -325,10 +368,14 @@ class SentinelStore:
                                else "watchlist")
             elif category in ("flaky", "known_noise"):
                 disposition = "watchlist"
+            elif confirmed and tag != "CODE":
+                # S4: non-CODE khaana = proposal only, fix lane
+                # kabhi nahi — chahe reproduce ho gaya ho.
+                disposition = "proposal"
             elif confirmed:
                 disposition = "job"
-            elif existing and existing["disposition"] in ("job",
-                                                          "escalated"):
+            elif existing and existing["disposition"] in (
+                    "job", "escalated", "proposal"):
                 disposition = existing["disposition"]
             else:
                 disposition = "watchlist"
@@ -340,11 +387,13 @@ class SentinelStore:
                 "first_seen": _now(), "alert": False}
             record.update({
                 "disposition": disposition, "category": category,
+                "triage_tag": tag,
                 "count": record["count"] + 1, "last_seen": _now(),
                 "title": title, "event": clean,
                 "alert": bool(record.get("alert")
                               or category == "injection"),
-                "report_only": disposition == "escalated",
+                "report_only": disposition in ("escalated",
+                                               "proposal"),
                 "blacklist_area": _blacklist_area(clean),
                 "confirmation_source": source,
                 "error_class": str(clean.get("error_class") or clean.get("class") or clean.get("kind") or clean.get("source") or category),
@@ -366,12 +415,17 @@ class SentinelStore:
                          "hai, dobara aaya to count badhega.",
             "escalated": "Ye Teji wala area hai — report-only, "
                          "sentinel haath nahi lagayega.",
+            "proposal": f"Ye {tag} khaana hai — code fix nahi, "
+                        "sirf proposal banega, Teji GO ke bina "
+                        "auto-fix nahi hoga.",
         }[disposition]
         if paused:
             reason = ("Sentinel paused hai — sirf dekha, koi job "
                       "nahi banaya.")
         result = {
             "disposition": disposition, "category": category,
+            "triage_tag": tag,
+            "parent_fingerprint": record.get("parent_fingerprint"),
             "fingerprint": fp, "count": record["count"],
             "duplicate": duplicate, "created": not duplicate,
             "record_id": f"{disposition}-{fp[:12]}",
@@ -390,6 +444,81 @@ class SentinelStore:
                     f"count={record['count']}",
                     status="alert" if record["alert"] else "ok")
         return result
+
+    # -- four-pit triage: re-triage + ROCK/split (v5 S4) --
+    def retriage(self, fp, new_tag, reason=""):
+        """Galat tag pakda -> re-tag + sahi lane + MISCLASSIFIED.
+
+        CODE par wapas = fix lane (waiting). Non-CODE = proposal,
+        claim band. Flag history me rehta hai, mit-ta nahi.
+        """
+        new_tag = str(new_tag or "").strip().upper()
+        if new_tag not in TRIAGE_TAGS:
+            raise ValueError(f"tag inme se ho: {TRIAGE_TAGS}")
+        with self._lock:
+            record = self._state["records"].get(fp)
+            if record is None:
+                raise KeyError(fp)
+            old_tag = record.get("triage_tag") or "CODE"
+            misclassified = old_tag != new_tag
+            if misclassified:
+                record["misclassified"] = True
+                record["misclassified_count"] = int(
+                    record.get("misclassified_count", 0)) + 1
+            record["triage_tag"] = new_tag
+            if record["disposition"] in ("job", "proposal"):
+                if new_tag == "CODE":
+                    record["disposition"] = "job"
+                    if record.get("status") in (None, "proposal",
+                                                "rocked"):
+                        record["status"] = "waiting"
+                    record["report_only"] = False
+                else:
+                    record["disposition"] = "proposal"
+                    record["status"] = "proposal"
+                    record["report_only"] = True
+            artifact_id = self._ledger(
+                f"sentinel retriage {fp} {old_tag}->{new_tag}",
+                f"misclassified={misclassified} "
+                f"reason={redact(str(reason))[:200]}")
+            self._save()
+            out = {"fingerprint": fp, "old_tag": old_tag,
+                   "triage_tag": new_tag,
+                   "misclassified": bool(record.get("misclassified")),
+                   "disposition": record["disposition"],
+                   "artifact_id": artifact_id, "state": "WIRED"}
+        self._audit("retriage", fp,
+                    f"{old_tag}->{new_tag} "
+                    f"misclassified={out['misclassified']}")
+        return out
+
+    def rock_and_split(self, fp, child_event, reproduced=None,
+                       confirmation_source="", reason=""):
+        """Mid-fix dusra root cause: parent ROCK (pause), child
+        naya job/proposal. Ek job me do root cause kabhi nahi."""
+        with self._lock:
+            record = self._state["records"].get(fp)
+            if record is None:
+                raise KeyError(fp)
+            record["status"] = "rocked"
+            record["rock_reason"] = redact(str(reason))[:300]
+            self._ledger(f"sentinel rock {fp}",
+                         f"reason={record['rock_reason']}")
+            self._save()
+        child = self.ingest(child_event, reproduced=reproduced,
+                            confirmation_source=confirmation_source)
+        with self._lock:
+            crec = self._state["records"].get(child["fingerprint"])
+            if crec is not None:
+                crec["parent_fingerprint"] = fp
+                self._save()
+        child["parent_fingerprint"] = fp
+        self._audit("rock_and_split", fp,
+                    f"child={child['fingerprint']} "
+                    f"tag={child['triage_tag']}")
+        return {"parent_fingerprint": fp,
+                "parent_status": "rocked", "child": child,
+                "state": "WIRED"}
 
     # -- known-noise registry --
     def propose_noise(self, pattern, by):
@@ -485,6 +614,9 @@ class SentinelStore:
                 "id": f"{name}-{r['fingerprint'][:12]}",
                 "fingerprint": r["fingerprint"], "title": r["title"],
                 "category": r["category"], "count": r["count"],
+                "triage_tag": r.get("triage_tag") or "CODE",
+                "misclassified": bool(r.get("misclassified")),
+                "parent_fingerprint": r.get("parent_fingerprint"),
                 "alert": r["alert"], "report_only": r["report_only"],
                 "blacklist_area": r.get("blacklist_area"),
                 "error_class": r.get("error_class"),
@@ -507,6 +639,11 @@ class SentinelStore:
             or fix_status(r) == "escalated")
         observed = section("watchlist",
                            lambda r: r["disposition"] == "watchlist")
+        proposals = section(
+            "proposal", lambda r: r["disposition"] == "proposal")
+        rocked = section(
+            "job", lambda r: r["disposition"] == "job"
+            and fix_status(r) == "rocked")
         counters = self._state["counters"]
         fixes_attempted = self._state.get(
             "fix_counters", {}).get("claims", 0)
@@ -519,11 +656,14 @@ class SentinelStore:
             "duplicates": counters["duplicates"],
             "paused_events": counters["paused_events"],
             "jobs_waiting": len(waiting), "claimed": len(claimed),
+            "proposals": len(proposals), "rocked": len(rocked),
             "draft_ready": len(draft_ready),
             "escalated": len(escalated), "observed": len(observed),
             "noise_approved": len(self._state["noise_approved"]),
             "noise_proposed": len(self._state["noise_proposed"]),
             "fixes_attempted": fixes_attempted, "merges": 0,
+            "eval_strikes": int(self._state.get("eval_strikes", 0)),
+            "eval_lock_until": self._state.get("eval_lock_until"),
             "network_calls": 0, "shell_calls": 0,
         }
         if draft_ready:
@@ -548,7 +688,12 @@ class SentinelStore:
             head
             + f"Waiting: {len(waiting)} job fix lane / Teji ka wait "
             f"kar rahe hain.\n"
-            f"Escalated: {len(escalated)} — ye Teji ko dekhna hai, "
+            + (f"Proposals: {len(proposals)} non-CODE khaane "
+               f"(memory/skill/model) — sirf proposal, Teji GO "
+               f"ke bina auto-fix nahi.\n" if proposals else "")
+            + (f"Rocked: {len(rocked)} job pause — dusra root "
+               f"cause split ho gaya.\n" if rocked else "")
+            + f"Escalated: {len(escalated)} — ye Teji ko dekhna hai, "
             f"sentinel haath nahi lagayega.\n"
             f"Observed: {len(observed)} watchlist par hain, dobara "
             f"aaye to count badhega.\n"
@@ -556,11 +701,18 @@ class SentinelStore:
             f"{budget['duplicates']} duplicate, "
             f"paused={'haan' if budget['paused'] else 'nahi'}, "
             f"fix attempts {fixes_attempted}, merge 0 (kabhi "
-            f"auto-merge nahi).")
+            f"auto-merge nahi)."
+            + (f"\n🔴 EVAL LOCK: {budget['eval_strikes']}/3 "
+               f"strikes"
+               + (f", auto-fix lane {budget['eval_lock_until']} "
+                  "tak band — reset sirf Teji"
+                  if budget["eval_lock_until"] else "")
+               if budget["eval_strikes"] else ""))
         return {"fixed": draft_ready, "waiting": waiting,
                 "jobs": waiting,
                 "claimed": claimed, "draft_ready": draft_ready,
                 "escalated": escalated,
                 "alerts": [r for r in escalated if r["alert"]],
                 "observed": observed, "watchlist": observed,
+                "proposals": proposals, "rocked": rocked,
                 "budget": budget, "text": text, "state": "WIRED"}
