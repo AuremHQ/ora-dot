@@ -57,7 +57,18 @@ def count_ruff_isolated(root: Path | None = None) -> int:
     """
     exe = shutil.which("ruff")
     if exe is None:
-        raise ValueError("ruff binary not found on PATH")
+        # CI backend job installs ruff only into the repo .venv and
+        # calls .venv/bin/ruff; .venv/bin is not on PATH, so a PATH-only
+        # lookup failed the job before pytest ever ran. Fall back to
+        # that same repo-local binary (POSIX bin/, Windows Scripts/).
+        base = root or DEFAULT_DIR.parent
+        for cand in (base / ".venv" / "bin" / "ruff",
+                     base / ".venv" / "Scripts" / "ruff.exe"):
+            if cand.is_file():
+                exe = str(cand)
+                break
+    if exe is None:
+        raise ValueError("ruff binary not found on PATH or in repo .venv")
     try:
         r = subprocess.run(
             [exe, "check", ".", "--isolated", "--no-cache",

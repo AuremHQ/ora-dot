@@ -125,7 +125,24 @@ def test_ruff_isolated_recount_ignores_per_file_ignores(tmp_path):
     assert ratchet.count_ruff_isolated(tmp_path) == 2
 
 
-def test_ruff_isolated_recount_missing_binary_fails_closed(monkeypatch):
+def test_ruff_isolated_recount_missing_binary_fails_closed(monkeypatch, tmp_path):
+    # No ruff on PATH and no repo .venv ruff either: fail closed.
     monkeypatch.setattr(ratchet.shutil, "which", lambda _: None)
     with pytest.raises(ValueError):
-        ratchet.count_ruff_isolated()
+        ratchet.count_ruff_isolated(tmp_path)
+
+
+def test_ruff_isolated_recount_falls_back_to_repo_venv(tmp_path, monkeypatch):
+    # CI backend job installs ruff only into .venv (not on PATH) and
+    # invokes .venv/bin/ruff; the recount must find that same binary
+    # instead of failing with "ruff binary not found on PATH", which
+    # killed the backend job before pytest ever ran.
+    if sys.platform == "win32":
+        pytest.skip("fake ruff is a POSIX shell script")
+    monkeypatch.setattr(ratchet.shutil, "which", lambda _: None)
+    bindir = tmp_path / ".venv" / "bin"
+    bindir.mkdir(parents=True)
+    fake = bindir / "ruff"
+    fake.write_text("#!/bin/sh\necho 'a.py:1:1: F401 unused'\nexit 1\n")
+    fake.chmod(0o755)
+    assert ratchet.count_ruff_isolated(tmp_path) == 1
