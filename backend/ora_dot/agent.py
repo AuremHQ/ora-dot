@@ -886,6 +886,11 @@ def _is_tool_json(obj: dict) -> bool:
     keys = set(obj)
     if keys & {"tool", "tool_calls", "function_call", "function"}:
         return True
+    # Model ka apna tool-call shape: {"name": "shell",
+    # "arguments": {...}} — ye chat me raw dikh gaya tha
+    # (2026-12-16 screenshot), ye bhi tool blob hai, jawab nahi.
+    if "name" in keys and keys & {"arguments", "parameters", "args"}:
+        return True
     # Tool-result shape: {"ok": ..., "results"/"error"/"approval": ...}
     return "ok" in keys and bool(
         keys & {"results", "error", "approval", "backend_errors"})
@@ -1752,6 +1757,20 @@ async def _run_chat_async_core(
             and "shell" in _cap_tool_names):
         _clone = capability_routing.clone_approval_action(
             message, workdir=settings.workdir)
+        if _clone is not None and _clone.get("existing"):
+            # Folder pehle se hai: clone/overwrite nahi, approval
+            # card nahi — scan usi folder se aage badhega.
+            messages.insert(1, {
+                "role": "system",
+                "content": f"Repo folder pehle se hai: "
+                           f"{_clone['destination']}. Clone ya "
+                           f"overwrite nahi kiya gaya. Ab scan "
+                           f"wahi folder se karo."})
+            _clone = None
+        elif _clone is not None and _clone.get("error"):
+            deterministic_reply = (
+                "Clone shuru nahi ho paya: " + str(_clone["error"]))
+            _clone = None
         if _clone is not None:
             _clone_result = await asyncio.to_thread(
                 tools.run_tool, db, settings, _clone["tool"],
