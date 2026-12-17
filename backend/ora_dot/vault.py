@@ -76,6 +76,12 @@ _TOTP_DIGITS = 6
 # same mask the UI brief shows ("dots, never plain text on load").
 MASKED = "••••••••"
 
+# Windows: os.open without O_BINARY is TEXT mode — every LF byte
+# written becomes CRLF. That is exactly how vault.key got its
+# "DOT-DPAPI-v1\r\n" header (and a blob LF byte would corrupt the
+# DPAPI blob itself). Key files are binary; always write binary.
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
 
 def _err(message: str) -> dict:
     return {"ok": False, "error": message}
@@ -92,7 +98,7 @@ def _write_key_file(key_path: Path, key: bytes) -> None:
             data = dpapi.protect(key)
         except dpapi.DPAPIError:
             data = key
-    fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
     try:
         os.write(fd, data)
     finally:
@@ -108,7 +114,7 @@ def _try_wrap_key_file(key_path: Path, key: bytes) -> None:
     except dpapi.DPAPIError:
         return
     tmp = key_path.with_name(key_path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_BINARY, 0o600)
     try:
         os.write(fd, wrapped)
     finally:
@@ -126,7 +132,7 @@ def _rewrite_key_file(key_path: Path, data: bytes) -> None:
     rewrite leaves the working file untouched."""
     tmp = key_path.with_name(key_path.name + ".tmp")
     try:
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_BINARY, 0o600)
         try:
             os.write(fd, data)
         finally:
