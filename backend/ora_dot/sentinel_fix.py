@@ -281,11 +281,15 @@ def _patch_paths(patch):
 
 
 def _safe_rel(path):
-    p = str(path or "").strip()
-    if not p or p.startswith(("/", "~")) or "\x00" in p:
+    # Windows backslash bhi separator hai — pehle posix banao, warna
+    # POSIX par 'tests\x.py' ek ajeeb naam ki file ban jati hai aur
+    # Windows par modules me backslash path dikhta hai.
+    p = str(path or "").strip().replace("\\", "/")
+    if not p or p.startswith(("/", "~")) or "\x00" in p \
+            or re.match(r"^[A-Za-z]:", p):
         raise PatchError(f"unsafe patch path: {p!r}")
-    parts = Path(p).parts
-    if ".." in parts or Path(p).is_absolute():
+    parts = tuple(x for x in p.split("/") if x and x != ".")
+    if not parts or ".." in parts:
         raise PatchError(f"unsafe patch path: {p!r}")
     return Path(*parts)
 
@@ -799,11 +803,14 @@ class SentinelFixer:
             rel_paths = [_safe_rel(p) for p in paths]
         except PatchError as exc:
             return retryable(f"patch invalid: {exc}")
-        if any(_BLACKLIST_PATH.search(str(p)) for p in rel_paths):
+        if any(_BLACKLIST_PATH.search(p.as_posix())
+               for p in rel_paths):
             return finish("escalated",
                           "blacklist patch path: report-only, "
                           "Teji decides")
-        result["modules"] = [str(p) for p in rel_paths]
+        # modules hamesha posix — str(Path) Windows par backslash
+        # deta hai, test/digest forward-slash expect karte hain.
+        result["modules"] = [p.as_posix() for p in rel_paths]
         if len(set(result["modules"])) > 1:
             result["warnings"].append(
                 f"patch touches {len(set(result['modules']))} modules "
@@ -980,7 +987,8 @@ class SentinelFixLane:
                           "patch", retryable=False)
         patch = self.patch_fn(job, job["attempts"]) or {}
         diff = str(patch.get("diff") or "")
-        files = [str(f) for f in patch.get("files") or []]
+        files = [str(f).replace("\\", "/")
+                 for f in patch.get("files") or []]
         if not files:
             try:
                 files = _patch_paths({"diff": diff})
