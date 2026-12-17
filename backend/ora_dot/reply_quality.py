@@ -104,23 +104,80 @@ _DUMP_HEADER_RE = re.compile(
 _FILENAME_TOKEN_RE = re.compile(r"\S+\.[A-Za-z0-9]{1,8}\b|\S+/")
 
 
+# Reply Guard v2 (Teji 2026-12-17 18:30): item cap 10, listing
+# line cap 15, reply cap 40 lines, single line 500+ chars ->
+# 200 + (+N chars), raw tool header/footer banned. Thresholds:
+# <=10 inline, 11-50 summary+max5 examples, >50 summary+max3.
+# User full list maange to paginate 20/message (house rule 14).
+_ITEM_CAP = 10
+_LINE_CAP = 15
+_REPLY_CAP = 40
+_LONG_LINE = 500
+_LISTING_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S|^\S+\.[A-Za-z0-9]{1,8}\s*$")
+
+
+def _summary(count: int) -> str:
+    return (f"{count} items hain — poori list chat me nahi, "
+            f"jo chahiye naam bolo, ya full list bolo to "
+            f"20-20 karke paginate kar dunga.")
+
+
 def trim_raw_dump(reply: str):
     """(clean, trimmed_count). Dump segment -> summary line only."""
     text = reply or ""
+    trimmed = 0
     m = _DUMP_HEADER_RE.search(text)
-    if m and len(_FILENAME_TOKEN_RE.findall(m.group("body"))) >= 30:
+    if m and len(_FILENAME_TOKEN_RE.findall(m.group("body"))) >= 11:
         count = int(m.group("count"))
-        summary = (f"{m.group('head')} {count} items hain — poori list "
-                   f"chat me nahi dikha raha, jo file chahiye naam bolo.")
-        return text[:m.start()] + summary, count
+        # Raw header bhi banned: summary apne shabdon me.
+        text = text[:m.start()] + _summary(count)
+        trimmed += count
     tokens = _FILENAME_TOKEN_RE.findall(text)
     if len(tokens) >= 60 and len(text) > 2000:
-        # Bina header wala dump: pehla prose paragraph rakho.
         head = text.split("\n\n")[0].strip()
         if head and len(head) < 500:
-            return (head + f"\n\n({len(tokens)} file-naam wali lambi "
-                    f"list kaat di — jo chahiye naam bolo.)"), len(tokens)
-    return text, 0
+            text = head + f"\n\n({_summary(len(tokens))})"
+            trimmed += len(tokens)
+    # Item block: ek line me 10 se zyada filename items.
+    out_lines = []
+    for line in text.split("\n"):
+        items = _FILENAME_TOKEN_RE.findall(line)
+        if len(items) > _ITEM_CAP and len(line) < _LONG_LINE:
+            kept = ", ".join(items[:5])
+            line = (f"{kept} … aur {len(items) - 5} items "
+                    f"(total {len(items)})")
+            trimmed += len(items) - 5
+        # Single long line dump.
+        if len(line) > _LONG_LINE:
+            extra = len(line) - 200
+            line = line[:200] + f"…(+{extra} chars)"
+            trimmed += extra
+        out_lines.append(line)
+    text = "\n".join(out_lines)
+    # Listing line cap: consecutive listing lines max 15.
+    lines, run, kept_lines = text.split("\n"), 0, []
+    for line in lines:
+        if _LISTING_RE.match(line):
+            run += 1
+            if run == _LINE_CAP + 1:
+                kept_lines.append("… aur items hain — summary "
+                                  "chahiye to bolo, full list "
+                                  "20-20 paginate kar dunga.")
+                trimmed += 1
+            if run > _LINE_CAP:
+                trimmed += 1
+                continue
+        else:
+            run = 0
+        kept_lines.append(line)
+    text = "\n".join(kept_lines)
+    # Reply cap 40 lines.
+    lines = text.split("\n")
+    if len(lines) > _REPLY_CAP:
+        trimmed += len(lines) - _REPLY_CAP
+        text = "\n".join(lines[:_REPLY_CAP]) + (
+            "\n…(reply lamba tha, kaat diya — detail chahiye to bolo)")
+    return text, trimmed
 
 
 def apply_reply_quality(reply: str):
