@@ -948,7 +948,10 @@ def _list_dir(db: Database, settings: Settings, args: dict) -> dict:
         return {"ok": False, "error": "path cannot be resolved"}
     try:
         names = sorted(p.name + ("/" if p.is_dir() else "") for p in path.iterdir())
-        return {"ok": True, "path": str(path), "entries": names}
+        # Cap: unbounded listing (2567 items, Teji 2026-12-17) model
+        # context me jaakar reply me raw dump ban jati thi.
+        return {"ok": True, "path": str(path), "entries": names[:100],
+                "total": len(names), "truncated": len(names) > 100}
     except OSError as e:
         return {"ok": False, "error": f"cannot list {path}: {e}" + _path_hint(settings)}
 
