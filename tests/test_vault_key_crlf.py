@@ -75,6 +75,16 @@ def test_encrypt_decrypt_with_crlf_key(fake_dpapi, tmp_path):
     assert vault.decrypt_secret(tmp_path, token) == "dummy-token-value"
 
 
+def test_key_writes_are_binary_mode():
+    # Asli jad: Windows par os.open bina O_BINARY ke TEXT mode hai —
+    # har LF byte CRLF ban jata hai. Yahi vault.key header ko
+    # "DOT-DPAPI-v1\r\n" bana raha tha, aur blob ke LF byte ko bhi
+    # bigaad sakta tha. Teeno key-write jagah binary honi chahiye.
+    src = (ROOT / "backend/ora_dot/vault.py").read_text()
+    assert '_O_BINARY = getattr(os, "O_BINARY", 0)' in src
+    assert src.count("| _O_BINARY") == 3
+
+
 def test_corrupt_key_save_returns_error_not_500(tmp_path):
     # Sach me corrupt key: save crash (500) nahi, saaf error dict de,
     # taaki card "try again" ki jagah asli wajah dikha sake.
