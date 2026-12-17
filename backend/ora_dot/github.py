@@ -75,7 +75,9 @@ SETUP_STEPS = [
     "approve karwao, phir Dot se dobara scan karwao",
 ]
 
-_SCAN_ACTIONS = ("tree", "file", "search")
+_SCAN_ACTIONS = ("tree", "file", "search", "batch")
+_MAX_BATCH_FILES = 20
+_MAX_BATCH_CHARS = 16000
 _MAX_ENTRIES = 200
 _MAX_MATCHES = 20
 _MAX_FILE_CHARS = 8000
@@ -348,11 +350,11 @@ class GitHubClient:
 
     def scan_repo(self, repo: str, action: str = "tree",
                   path: str = "", query: str = "", ref: str = "",
-                  owner: str = "") -> dict:
+                  owner: str = "", paths=None) -> dict:
         action = (action or "tree").strip().lower()
         if action not in _SCAN_ACTIONS:
             return {"ok": False,
-                    "error": "action must be 'tree', 'file' or 'search'"}
+                    "error": "action must be 'tree', 'file', 'search' or 'batch'"}
         parsed = _parse_repo_arg(repo, owner)
         if parsed is None:
             return {"ok": False,
@@ -372,6 +374,8 @@ class GitHubClient:
                     "error": "ref ek branch ya commit hai, e.g. 'main'"}
         if action == "search":
             return self._scan_search(owner_name, repo_name, query)
+        if action == "batch":
+            return self._scan_batch(owner_name, repo_name, paths, ref)
         if action == "file" and not path:
             return {"ok": False,
                     "error": "file action ke liye path do, e.g. "
@@ -464,6 +468,55 @@ class GitHubClient:
         else:
             base["content"] = text
         return base
+
+
+    def _scan_batch(self, owner_name: str, repo_name: str,
+                    paths, ref: str) -> dict:
+        """Many files in ONE tool call (Dec 16 screenshot: one file
+        per call burned all 5 tool rounds before any answer).
+        Caps: 20 files and 16k chars total per call; whatever does
+        not fit comes back as remaining_paths so the next call (or
+        the next turn, via the reply) continues instead of
+        restarting. Per-file errors are reported, never fatal."""
+        wanted = [str(p or "").strip().rstrip("/")
+                  for p in (paths or []) if str(p or "").strip()]
+        if not wanted:
+            return {"ok": False,
+                    "error": "batch action ke liye paths list do, "
+                             "e.g. ['src/a.py', 'src/b.py']"}
+        files, remaining, used = [], [], 0
+        for i, p in enumerate(wanted):
+            if len(files) >= _MAX_BATCH_FILES or used >= _MAX_BATCH_CHARS:
+                remaining = wanted[i:]
+                break
+            if not _valid_scan_path(p):
+                files.append({"path": p, "ok": False,
+                              "error": "path repo ke andar ka hai"})
+                continue
+            one = self._scan_contents(owner_name, repo_name,
+                                      "file", p, ref)
+            if not one.get("ok"):
+                files.append({"path": p, "ok": False,
+                              "error": one.get("error", "read failed")})
+                continue
+            content = one.get("content", "")
+            room = _MAX_BATCH_CHARS - used
+            entry = {"path": p, "ok": True,
+                     "content": content[:room],
+                     "size": one.get("size", 0)}
+            if len(content) > room or one.get("truncated"):
+                entry["truncated"] = True
+            used += len(entry["content"])
+            files.append(entry)
+        done = sum(1 for f in files if f.get("ok"))
+        return {"ok": True, "repo": f"{owner_name}/{repo_name}",
+                "action": "batch", "files": files,
+                "remaining_paths": remaining,
+                "progress": {"done": done, "total": len(wanted),
+                             "remaining": len(wanted) - done},
+                "note": ("remaining_paths bache hain — agla batch "
+                         "call unse continue karo"
+                         if remaining else "batch poora ho gaya")}
 
     def _scan_search(self, owner_name: str, repo_name: str,
                      query: str) -> dict:
