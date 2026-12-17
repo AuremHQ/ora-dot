@@ -1741,9 +1741,7 @@ async def _run_chat_async_core(
     # Forge status (Fix 5): ek line, ETA jhooth nahi, update sawaal
     # nahi. Popup finish khud announce karta hai.
     if (not _member and actor not in ("schedule", "browser-agent")
-            and re.search(r"(?i)\b(?:forge|skill ban|job)\b", message)
-            and re.search(r"(?i)\b(?:status|kitna|progress|update|baki)\b",
-                          message)):
+            and capability_routing.forge_status_intent(message)):
         _forge_jobs = []
         with contextlib.suppress(Exception):
             from . import forge_bridge as _forge_bridge
