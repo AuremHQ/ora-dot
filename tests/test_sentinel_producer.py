@@ -265,16 +265,20 @@ def test_prompt_lists_existing_test_paths_no_inventing(tmp_path):
     assert "Existing test files" in prompt
     assert "tests/test_calc.py" in prompt
     assert "tests/test_other.py" in prompt
-    assert "exactly one of the existing test files" in prompt
+    # v5 eval lock: existing READ-ONLY, nayi regression hi add
+    assert "READ-ONLY" in prompt
+    assert "never edit" in prompt.lower()
+    assert "test_regression_0123456789abcdef.py" in prompt
     assert "do not invent" in prompt
 
 
+
 def test_prompt_gives_test_file_tail_anchor(tmp_path):
-    # G2 live proof 2026-12-17 tick after #261: model chose the
-    # existing tests/test_sentinel_core.py and included a test
-    # edit, but guessed the edit's old text -> patch apply failed,
-    # escalated, draft 0. The prompt listed test file names but
-    # never showed any test file content to anchor the edit on.
+    # v5 eval lock ne tail-anchor raasta band kar diya: model ko
+    # existing test edit karne ka anchor dena hi galat tha (wo
+    # edit ab TEST-TOUCH strike hai). Prompt ab existing file
+    # content nahi deta; sirf naam (read-only choice) + nayi
+    # regression file ka naam deta hai.
     _data, repo = _setup(tmp_path)
     model = FakeModel([GOOD])
     job = {"job_id": "job-x", "fingerprint": "0123456789abcdef",
@@ -282,11 +286,10 @@ def test_prompt_gives_test_file_tail_anchor(tmp_path):
            "event": dict(BUG)}
     ModelProducer(model).propose(job, repo)
     prompt = "\n".join(m["content"] for m in model.calls[0])
-    assert "anchor" in prompt.lower()
-    # the exact tail of the top-ranked test file is in the prompt
+    assert "anchor" not in prompt.lower()
     tail = (repo / "tests" / "test_calc.py").read_text()[-200:]
-    assert tail.strip()[-60:] in prompt
-
+    assert tail.strip()[-60:] not in prompt
+    assert "test_regression_0123456789abcdef.py" in prompt
 
 def test_edit_path_backend_prefix_and_backslash_normalized(tmp_path):
     # G2 live proof 2026-12-17 tick after #267: model edit path

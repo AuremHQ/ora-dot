@@ -524,6 +524,8 @@ class SentinelStore:
             "noise_approved": len(self._state["noise_approved"]),
             "noise_proposed": len(self._state["noise_proposed"]),
             "fixes_attempted": fixes_attempted, "merges": 0,
+            "eval_strikes": int(self._state.get("eval_strikes", 0)),
+            "eval_lock_until": self._state.get("eval_lock_until"),
             "network_calls": 0, "shell_calls": 0,
         }
         if draft_ready:
@@ -556,7 +558,13 @@ class SentinelStore:
             f"{budget['duplicates']} duplicate, "
             f"paused={'haan' if budget['paused'] else 'nahi'}, "
             f"fix attempts {fixes_attempted}, merge 0 (kabhi "
-            f"auto-merge nahi).")
+            f"auto-merge nahi)."
+            + (f"\n🔴 EVAL LOCK: {budget['eval_strikes']}/3 "
+               f"strikes"
+               + (f", auto-fix lane {budget['eval_lock_until']} "
+                  "tak band — reset sirf Teji"
+                  if budget["eval_lock_until"] else "")
+               if budget["eval_strikes"] else ""))
         return {"fixed": draft_ready, "waiting": waiting,
                 "jobs": waiting,
                 "claimed": claimed, "draft_ready": draft_ready,
