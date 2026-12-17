@@ -310,6 +310,19 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "persistence_metric",
+            "description": "Prevention metric: this month, how many artifact-worthy outputs (list/plan/decision/link-set/reference/work-summary) stayed chat-only instead of being saved. Target zero; month 1 is record-only. Use for 'is mahine kitni cheezein save nahi hui / chat-only reh gayi'. Records the month's number in the audit log once.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "month": {"type": "string", "description": "Month as YYYY-MM (default: current month)."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "save_note",
             "description": "Save a note — notes and project knowledge. Creates a new one, or updates one when id is given. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
@@ -1384,6 +1397,17 @@ def _store_inventory(db: Database, settings: Settings, args: dict) -> dict:
     return {"ok": report["ok"], **report}
 
 
+def _persistence_metric(db: Database, settings: Settings, args: dict) -> dict:
+    """Phase 4 prevention metric: chat-only artifacts this month,
+    target zero, month 1 record-only (audit row, no alert)."""
+    month = str(args.get("month", "")).strip() or None
+    try:
+        metric = persistence.record_prevention_metric(db, month=month)
+    except Exception as exc:  # noqa: BLE001 — metric failure is loud
+        return persistence.honest_store_failure("metric", exc)
+    return {"ok": True, **metric}
+
+
 def _save_note(db: Database, settings: Settings, args: dict) -> dict:
     note_id = args.get("id")
     if note_id is not None:
@@ -1822,6 +1846,7 @@ _HANDLERS = {
     "search_chats": _search_chats,
     "recover_saved_item": _recover_saved_item,
     "store_inventory": _store_inventory,
+    "persistence_metric": _persistence_metric,
     "save_note": _save_note,
     "browser_open": _browser_open,
     "browser_read": _browser_read,

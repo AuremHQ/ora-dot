@@ -1,11 +1,11 @@
-"""Persistence Phases 1-3: write-through, recovery, inventory+audit.
+"""Persistence Phases 1-4: write-through, recovery, inventory, metric.
 
 Root cause this fixes: a list/plan/decision made in chat was only
 saved when the user explicitly asked, so it vanished with the chat
 summary; and a failed store scan was reported as "zero results" —
 blindness dressed as absence. Both destroyed trust.
 
-Rules (metric is Phase 4, later):
+Rules:
 - Every assistant output is classified at birth: ``ephemeral``,
   ``artifact`` (exactly six types), or ``ambiguous``.
 - Artifact -> written to the notes store AND one index note
@@ -408,3 +408,104 @@ def integrity_check(db: Database) -> dict:
             "stores": stores, "index_fresh": index_fresh,
             "writes_reflected": writes_reflected,
             "artifact_notes": artifacts, "index_notes": indexed}
+
+
+# ---- Phase 4: prevention metric -------------------------------------
+# Monthly count of artifact-worthy outputs that stayed chat-only:
+# classified artifact at birth, but no saved note carries their
+# artifact-hash. Target zero. Month 1 is record-only (the number is
+# written to the audit log, no alert); from month 2 any count above
+# zero is over target. Prevention is measured, not assumed.
+
+METRIC_TARGET = 0
+_MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _artifact_digest(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _metric_mode(db: Database, month: str) -> str:
+    """record_only until an earlier month has been recorded."""
+    try:
+        rows = db.query(
+            "SELECT COUNT(*) AS n FROM audit_events"
+            " WHERE action = 'prevention_metric' AND target < ?", (month,))
+    except Exception:  # noqa: BLE001 — unknown history = record only
+        return "record_only"
+    return "enforce" if rows and rows[0]["n"] else "record_only"
+
+
+def prevention_metric(db: Database, month: str | None = None) -> dict:
+    """Count this month's chat-only artifacts. Read-only.
+
+    Scans assistant messages in the month, classifies each with the
+    Phase 1 classifier, and checks the notes store for the same
+    artifact-hash write_through would have saved. Same artifact
+    repeated in chat counts once (unique digest).
+    """
+    month = (month or now_iso()[:7]).strip()
+    if not _MONTH.match(month):
+        raise ValueError(f"month must be YYYY-MM, got {month!r}")
+    rows = db.query(
+        "SELECT conversation_id, content, created_at FROM messages"
+        " WHERE role = 'assistant' AND substr(created_at, 1, 7) = ?"
+        " ORDER BY id", (month,))
+    saved_hashes = set()
+    for note in db.query(
+            "SELECT tags FROM notes WHERE tags LIKE '%artifact-hash:%'"):
+        match = re.search(r"artifact-hash:([0-9a-f]{16})", note["tags"] or "")
+        if match:
+            saved_hashes.add(match.group(1))
+    seen, chat_only, saved_count, ambiguous = set(), [], 0, 0
+    for row in rows:
+        text = (row["content"] or "").strip()
+        verdict = classify_output(text)
+        if verdict["kind"] == "ambiguous":
+            ambiguous += 1
+            continue
+        if verdict["kind"] != "artifact":
+            continue
+        digest = _artifact_digest(text)
+        if digest in seen:
+            continue
+        seen.add(digest)
+        if digest in saved_hashes:
+            saved_count += 1
+        else:
+            chat_only.append({
+                "artifact_type": verdict["artifact_type"],
+                "topic": _topic_of(text, verdict["artifact_type"]),
+                "conversation_id": row["conversation_id"],
+                "created_at": row["created_at"],
+            })
+    mode = _metric_mode(db, month)
+    count = len(chat_only)
+    return {
+        "month": month, "target": METRIC_TARGET, "mode": mode,
+        "chat_only_count": count, "saved_count": saved_count,
+        "artifact_total": count + saved_count,
+        "ambiguous_count": ambiguous,
+        "over_target": mode == "enforce" and count > METRIC_TARGET,
+        "chat_only": chat_only,
+    }
+
+
+def record_prevention_metric(db: Database, month: str | None = None) -> dict:
+    """Compute the metric and record it once per month in the audit
+    log (audit rows are never edited; a second record is a no-op).
+    Month 1 record-only: this write IS the whole action, no alert."""
+    metric = prevention_metric(db, month=month)
+    existing = db.query(
+        "SELECT id FROM audit_events WHERE action = 'prevention_metric'"
+        " AND target = ?", (metric["month"],))
+    if existing:
+        return {**metric, "recorded": False}
+    log_event(
+        db, actor="owner", kind="persistence", action="prevention_metric",
+        target=metric["month"],
+        detail=(f"chat_only {metric['chat_only_count']}"
+                f" saved {metric['saved_count']}"
+                f" target {metric['target']} mode {metric['mode']}"),
+        status="ok" if not metric["over_target"] else "error")
+    return {**metric, "recorded": True}
