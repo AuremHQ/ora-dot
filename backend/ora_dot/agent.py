@@ -44,6 +44,7 @@ from . import (
     intent_rules,
     memory,
     notes,
+    persistence,
     profile,
     sentinel_hooks,
     sim,
@@ -2700,6 +2701,36 @@ async def _run_chat_async_core(
         reply, message=message, registry=registry, actions=actions,
         matched_skill=skill.name, db=db, persist=persist, actor=actor,
         forge_starter=_forge_starter if persist else None)
+    # Persistence Phase 1 (write-through): a clear artifact
+    # (list/plan/decision/link-set/reference/work-summary) is saved
+    # to the notes store + index in THIS turn, read-back confirmed,
+    # before the reply ends — no "save karo" needed, so it cannot
+    # vanish with the chat summary. Ambiguous output gets a
+    # one-line save prompt; chit-chat saves nothing. A failed save
+    # is said plainly, never claimed.
+    if persist:
+        try:
+            _wt = persistence.write_through(db, reply, conversation_id=cid)
+        except Exception as exc:  # noqa: BLE001 — save failure is loud, not silent
+            _wt = {"status": "save_failed", "error": str(exc)[:200]}
+        if _wt["status"] == "saved":
+            reply += (f"\n\nSave ho gaya: {_wt['artifact_type']} note "
+                      f"#{_wt['note_id']} (index #{_wt['index_id']}).")
+            audit.log_event(
+                db, actor=actor, kind="persistence", action="write_through",
+                target=cid,
+                detail=(f"{_wt['artifact_type']} note {_wt['note_id']} "
+                        f"index {_wt['index_id']}"),
+                status="ok", duration_ms=timer.ms())
+        elif _wt["status"] == "ambiguous":
+            reply += f"\n\n{_wt['save_prompt']}"
+        elif _wt["status"] == "save_failed":
+            reply += (f"\n\nSave nahi ho paya: {_wt.get('error', 'unknown')} "
+                      f"— ye sirf chat me hai.")
+            audit.log_event(
+                db, actor=actor, kind="persistence", action="write_through",
+                target=cid, detail=str(_wt.get("error", ""))[:200],
+                status="failed", duration_ms=timer.ms())
     if persist:
         save_message(db, cid, "assistant", reply)
         turn_memory.record(db, settings, cid, actor, actions)
