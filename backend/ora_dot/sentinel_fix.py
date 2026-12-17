@@ -632,6 +632,24 @@ class SentinelFixer:
             return retryable(f"sandbox failed: {exc}")
         result["sandbox"] = str(sandbox)
 
+        # G2 live proof 2026-12-17: RED ran before ANY edit, so on
+        # a CI-green repo the existing test always passed and no
+        # draft could ever be made. Regression-test edits land
+        # first (RED must fail on the unfixed code), code edits
+        # after RED (GREEN must pass). Diff patches keep the old
+        # order: their test hunks are not split out.
+        code_edits = None
+        if "diff" not in patch:
+            test_edits = [
+                e for e in patch["edits"]
+                if _safe_rel(e.get("path")).parts[:1] == ("tests",)]
+            code_edits = [
+                e for e in patch["edits"] if e not in test_edits]
+            try:
+                self._apply_edits(sandbox, test_edits)
+            except (PatchError, OSError, UnicodeDecodeError) as exc:
+                return retryable(f"patch apply failed: {exc}")
+
         red = self._run_test(sandbox, test_command)
         result["red"] = red
         if red["timed_out"]:
@@ -645,7 +663,7 @@ class SentinelFixer:
             if "diff" in patch:
                 self._apply_diff(sandbox, patch["diff"])
             else:
-                self._apply_edits(sandbox, patch["edits"])
+                self._apply_edits(sandbox, code_edits)
         except (PatchError, OSError, UnicodeDecodeError) as exc:
             return retryable(f"patch apply failed: {exc}")
         result["diff_lines"] = self._diff_lines(sandbox, rel_paths)
