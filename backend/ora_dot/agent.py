@@ -2687,8 +2687,18 @@ async def _run_chat_async_core(
     # Streaming = final (Teji video 2026-12-17 18:44): screen par
     # readable jawab dikha, final par dump ne use replace kar diya.
     # Final dump/empty ho to streamed readable jawab hi final hai.
-    reply = reply_quality.finalize_streamed_reply(
+    # Reply Integrity Lock v1 (Teji 2026-12-17 18:55): finalize
+    # sirf COMMIT hai. Final streamed draft ko replace kare (stale
+    # ya dump) to final discard, draft hi final + guard line,
+    # violation audit me record.
+    reply, _lock_info = reply_quality.commit_reply(
         run.partial_reply if run is not None else "", reply)
+    if _lock_info.get("violation") and persist:
+        audit.log_event(
+            db, actor=actor, kind="reply_quality",
+            action="integrity_lock_violation", target=cid,
+            detail=str(_lock_info["violation"]),
+            status="ok", duration_ms=timer.ms())
     reply, _loop_info = reply_quality.apply_reply_quality(reply)
     if _loop_info is not None and persist:
         audit.log_event(
