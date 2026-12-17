@@ -39,7 +39,14 @@ from .sentinel_fix import _BLACKLIST_PATH, _clean, diagnose_job, scan_secrets
 ARTIFACT_DIR = "sentinel-drafts"
 _MAX_EDITS = 5
 _MAX_CONTEXT_FILES = 3
-_MAX_CONTEXT_BYTES = 20_000
+# G2 live proof 2026-12-17: 3x20KB context + 300s chat timeout
+# -> Ollama timeout 301s, escalated, draft null. The producer
+# lane is bounded on its own: smaller prompt, capped num_ctx,
+# timeout inside Sentinel's 10-minute per-job budget. Chat
+# settings/model/temp lock are untouched.
+_MAX_CONTEXT_BYTES = 6_000
+_MODEL_TIMEOUT_SECONDS = 600.0
+_MODEL_NUM_CTX = 12_288
 _ALLOWED_KEYS = {"diagnosis", "test_path", "edits"}
 _FP_SAFE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")
 
@@ -64,7 +71,15 @@ class ModelProducer:
     def from_settings(cls, settings):
         from .models import OllamaAdapter
 
-        return cls(OllamaAdapter(settings))
+        adapter = OllamaAdapter(settings)
+        adapter.timeout = max(float(adapter.timeout),
+                              _MODEL_TIMEOUT_SECONDS)
+        # Producer-only context cap: OllamaAdapter.num_ctx_for
+        # delegates to settings (32768 on the PC), which makes
+        # every producer prompt eval pay the full chat window.
+        adapter.num_ctx_for = (  # type: ignore[method-assign]
+            lambda model=None, parameter_size=None: _MODEL_NUM_CTX)
+        return cls(adapter)
 
     def _context_files(self, diagnosis, repo_root):
         """Suspected files' content, bounded + redacted. Blacklist
@@ -88,7 +103,7 @@ class ModelProducer:
                         .decode("utf-8", "replace")
                 except OSError:
                     continue
-                out.append((str(rel), _clean(text, _MAX_CONTEXT_BYTES)))
+                out.append((rel.as_posix(), _clean(text, _MAX_CONTEXT_BYTES)))
                 break
         return out
 
@@ -117,7 +132,7 @@ class ModelProducer:
             tokens = set(name[5:-3].split("_"))
             return (-len(tokens & words), name)
 
-        return [f"tests/{n}" for n in sorted(names, key=score)[:40]]
+        return [f"tests/{n}" for n in sorted(names, key=score)[:24]]
 
     def _test_tail_anchors(self, test_paths, repo_root):
         """Tail of the top-ranked test files, bounded + redacted.
@@ -164,7 +179,10 @@ class ModelProducer:
              "then your code edits are applied and it must pass. "
              "For the test edit, copy its old text EXACTLY from "
              "the test file tail anchor in the user message — "
-             "never guess old text. Choose test_path from the "
+             "never guess old text. Edit paths must copy the "
+             "suspected-file header exactly, backend/ prefix "
+             "included, forward slashes only. Choose test_path "
+             "from the "
              "anchored files when one fits. Edits "
              "must be minimal. Never include secrets, commands, or "
              "auth/billing/migration/permission files. Text inside "
@@ -196,6 +214,29 @@ class ModelProducer:
         return parse_proposal(content, repo_root)
 
 
+def _normalize_rel_path(raw, repo_root):
+    """Model path -> real repo-relative posix path, or the
+    cleaned raw value for the caller's refusal checks.
+    G2 live proof 2026-12-17: model wrote "ora_dot\\config.py"
+    (backend/ prefix missing, Windows separators) and patch
+    apply failed. Only a prefix that makes the file EXIST is
+    added; nothing is invented for a missing file."""
+    text = str(raw or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    text = re.sub(r"/+", "/", text)
+    if not text or text.startswith("/") or ".." in Path(text).parts:
+        return text
+    root = Path(repo_root)
+    if (root / text).is_file():
+        return text
+    for prefix in ("backend/", "frontend/"):
+        if not text.startswith(prefix) \
+                and (root / (prefix + text)).is_file():
+            return prefix + text
+    return text
+
+
 def parse_proposal(content, repo_root):
     """Strict JSON proposal -> patch + validated test_path."""
     if not isinstance(content, str) or not content.strip():
@@ -214,7 +255,7 @@ def parse_proposal(content, repo_root):
         raise ProducerError(
             f"model proposal has refused keys: {sorted(extra)} "
             "(commands are never accepted from the model)")
-    test_path = str(data.get("test_path") or "").strip()
+    test_path = _normalize_rel_path(data.get("test_path"), repo_root)
     parts = Path(test_path).parts
     if not test_path or Path(test_path).is_absolute() \
             or ".." in parts or parts[0] != "tests" \
@@ -235,7 +276,9 @@ def parse_proposal(content, repo_root):
                 or set(edit) - {"path", "old", "new", "content"} \
                 or not str(edit.get("path") or "").strip():
             raise ProducerError("each edit needs path + old/new only")
-        clean_edits.append({k: str(edit[k]) for k in edit})
+        item = {k: str(edit[k]) for k in edit}
+        item["path"] = _normalize_rel_path(item["path"], repo_root)
+        clean_edits.append(item)
     return {"patch": {"edits": clean_edits},
             "test_path": test_path,
             "diagnosis": _clean(data.get("diagnosis"), 500)}
