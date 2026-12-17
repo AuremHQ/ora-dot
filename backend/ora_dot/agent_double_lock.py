@@ -121,6 +121,11 @@ def resolve_context(server_ctx: UserContext, claimed: Optional[dict] = None,
 OWNER_ONLY_PREFIXES = (
     "forge", "shell", "browser", "credential", "credentials",
     "vault", "desktop",
+    # GitHub tools read the OWNER's org/repos with the owner's
+    # token (and one changes visibility) — owner-only, always.
+    # MEMBER_ALLOWED_TOOLS already kept them out of a member's
+    # prompt; this closes Lock 2 (visible_tools/ToolGate) too.
+    "github",
 )
 
 

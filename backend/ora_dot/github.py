@@ -1,8 +1,14 @@
-"""GitHub client (T5-read + T5-write, dot-gaps gaps 1 and 5a).
+"""GitHub client (T5-read + T5-write + repo scan, dot-gaps 1/5a).
 
-Read: list the AuremHQ organisation's repositories and get one
-repo's visibility, from the GitHub API — never from a web search,
-never invented. Write (T5-write): change one repo's visibility
+Read: list the AuremHQ organisation's repositories, get one repo's
+visibility, and SCAN one repo (tree / file read / code search) —
+from the GitHub API, never from a web search, never invented. The
+scan is the Dec 16 link: Dot had no way to look inside a repo, so
+it asked for shell/clone. A public repo scans with NO token
+(anonymous API read); a private repo and code search need the
+token, and every no-access result carries ``setup_steps`` — the
+plain steps to give Dot org access, so Dot can answer that itself
+instead of refusing. Write (T5-write): change one repo's visibility
 (public <-> private), approval-gated in tools.py, confirming the
 current visibility with a read first so a no-op never sends a
 write. The token is read from ``Settings.github_token``
@@ -10,10 +16,10 @@ write. The token is read from ``Settings.github_token``
 takes an explicit token — the PAT from the vault (vault.py) —
 passed as ``token=`` so an env token can never stand in for it.
 Either way the token is sent only as a Bearer header; it never
-appears in a result, an audit detail, or a log line. The token
-does not exist yet — Teji creates a fine-grained PAT later and
-provides it when the write tool is ready to test; until then
-every call returns a plain "not connected" result.
+appears in a result, an audit detail, or a log line. With no token
+the org list / visibility / write calls return a plain
+"not connected" result (with setup steps); only the public-repo
+scan runs anonymous.
 
 Transport follows the Gmail pattern in this tree (gmail.py): the
 real transport is one httpx call per request, and tests inject a
@@ -22,7 +28,10 @@ network call in tests. Every method returns ``{"ok": ...}`` and
 never raises for a GitHub-side failure.
 """
 
+import base64
+import binascii
 import re
+from urllib.parse import quote, quote_plus
 
 import httpx
 
@@ -42,6 +51,78 @@ _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 def _valid_repo_name(name: str) -> bool:
     """One path segment, and not a traversal token."""
     return bool(_REPO_NAME_RE.match(name)) and name not in (".", "..")
+
+
+# How Teji gives Dot org access — carried in every no-access result
+# so Dot answers "org ke access kaisa du?" from the tool result
+# itself, in plain steps, instead of refusing or inventing a route.
+# The token value never travels through chat: it goes into the
+# credential card (request_credential) or the Secrets/vault UI.
+SETUP_STEPS = [
+    "GitHub par fine-grained token banao: "
+    "https://github.com/settings/personal-access-tokens/new",
+    "Resource owner me AuremHQ organisation chuno (apna personal "
+    "account nahi) — tabhi org ke private repos dikhenge",
+    "Repository access me sirf wo repos chuno jo Dot ko scan karne "
+    "hain (ya All repositories, tumhari marzi)",
+    "Permissions me Contents: Read-only do (scan ke liye bas yehi "
+    "chahiye; Metadata read apne aap aa jata hai)",
+    "Token generate karke Dot ko do: chat me request_credential "
+    "card khulega (service github, kind pat) ya Settings ke "
+    "Secrets/vault me github.com naam se save karo — token chat "
+    "me kabhi mat bhejo",
+    "Agar org approval maange to AuremHQ org owner se token "
+    "approve karwao, phir Dot se dobara scan karwao",
+]
+
+_SCAN_ACTIONS = ("tree", "file", "search")
+_MAX_ENTRIES = 200
+_MAX_MATCHES = 20
+_MAX_FILE_CHARS = 8000
+_MAX_FILE_BYTES = 200_000
+_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def _parse_repo_arg(repo: str, owner: str) -> tuple[str, str] | None:
+    """(owner, repo) from 'ora-dot', 'AuremHQ/ora-dot' or a pasted
+    github.com URL; None for anything else. The owner defaults to
+    the org (or the explicit owner arg) for a bare repo name."""
+    text = (repo or "").strip()
+    for prefix in ("https://github.com/", "http://github.com/",
+                   "github.com/"):
+        if text.lower().startswith(prefix):
+            text = text[len(prefix):]
+            break
+    text = text.strip("/")
+    if text.lower().endswith(".git"):
+        text = text[:-4]
+    parts = text.split("/")
+    if len(parts) == 1:
+        owner_name = (owner or "").strip() or ORG
+        repo_name = parts[0]
+    elif len(parts) == 2:
+        owner_name, repo_name = parts
+    else:
+        return None
+    if not _OWNER_RE.match(owner_name):
+        return None
+    if not _valid_repo_name(repo_name):
+        return None
+    return owner_name, repo_name
+
+
+def _valid_scan_path(path: str) -> bool:
+    """A repo-relative path: no leading slash, no '..' segment, no
+    backslash — it is quoted segment by segment before the request,
+    so it can never walk out of the repo."""
+    if not path or path.startswith("/") or "\\" in path:
+        return False
+    return all(seg not in ("", ".", "..") for seg in path.split("/"))
+
+
+def _valid_ref(ref: str) -> bool:
+    return bool(_REF_RE.match(ref)) and ".." not in ref
 
 _FAKE_TRANSPORT = None
 
@@ -119,26 +200,36 @@ class GitHubClient:
         token = (getattr(self._settings, "github_token", "") or "").strip()
         return token or None
 
-    def _headers(self, token: str) -> dict:
-        return {
+    def _headers(self, token: str | None) -> dict:
+        headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "Authorization": f"Bearer {token}",
         }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
 
     def _not_connected(self, what: str = "read") -> dict:
         return {"ok": False,
                 "error": "GitHub not connected — no token configured, "
-                         f"so the GitHub {what} tool cannot run",
-                "not_connected": True}
+                         f"so the GitHub {what} tool cannot run. "
+                         "Public repo scan bina token chal sakta hai; "
+                         "private repo / org access ke liye token do — "
+                         "steps setup_steps me hain, user ko wahi batao",
+                "not_connected": True,
+                "setup_steps": list(SETUP_STEPS)}
 
     def _request(self, method: str, url: str,
-                 payload: dict | None = None) -> dict:
+                 payload: dict | None = None,
+                 allow_anonymous: bool = False) -> dict:
         """One request: the (status, json) pair, or an ok:False dict.
         Never raises for a GitHub-side failure; never returns the
-        token."""
+        token. ``allow_anonymous`` (public-repo scan only): with no
+        token the request goes out with NO Authorization header —
+        GitHub serves public repos that way. Every other call keeps
+        the old rule: no token, no request, plain not-connected."""
         token = self._token()
-        if token is None:
+        if token is None and not allow_anonymous:
             return self._not_connected()
         try:
             status, data = self._transport.request(
@@ -151,34 +242,63 @@ class GitHubClient:
         if not isinstance(data, (dict, list)):
             data = {}
         if status == 200:
-            return {"ok": True, "data": data}
-        if status == 401:
+            return {"ok": True, "data": data,
+                    "authenticated": token is not None}
+        if status == 401 and token is not None:
             return {"ok": False, "auth_failed": True,
                     "error": "github token expire/invalid hai — GitHub "
                              "rejected it (401). Save a new token in the "
-                             "card; GitHub work is paused until then"}
-        if status == 403:
+                             "card; GitHub work is paused until then",
+                    "setup_steps": list(SETUP_STEPS)}
+        if status in (403, 429):
+            if token is None:
+                # No token to expire: anonymous rate limit, or a
+                # private repo. NOT auth_failed — nothing to pause.
+                return {"ok": False,
+                        "error": f"GitHub refused the anonymous read "
+                                 f"({status}) — bina token ki limit "
+                                 "khatam ho sakti hai, ya ye private "
+                                 "repo hai jo bina token nahi dikhta. "
+                                 "Token dene ke steps setup_steps me "
+                                 "hain, user ko wahi batao",
+                        "setup_steps": list(SETUP_STEPS)}
             return {"ok": False, "auth_failed": True,
                     "error": "github token expire/invalid hai ya "
                              "permission kam hai — GitHub refused access "
-                             "(403): the token cannot see this "
+                             f"({status}): the token cannot see this "
                              "organisation or repository; check the "
                              "token's scopes. GitHub work is paused until "
-                             "a new token is saved"}
+                             "a new token is saved",
+                    "setup_steps": list(SETUP_STEPS)}
         if status == 404:
+            if token is None:
+                return {"ok": False,
+                        "error": "GitHub: not found (404) — ye public "
+                                 "repo nahi mila, ya ye private repo "
+                                 "hai jo bina token dikhta hi nahi. "
+                                 "Private hai to token do — steps "
+                                 "setup_steps me hain, user ko wahi "
+                                 "batao",
+                        "setup_steps": list(SETUP_STEPS)}
             return {"ok": False,
                     "error": "GitHub: not found (404) — no such "
-                             "organisation or repository"}
-        message = str(data.get("message", "") or "")[:200]
+                             "organisation or repository, ya token ko "
+                             "is repo ka access nahi hai (token ke "
+                             "repos/scope check karo)",
+                    "setup_steps": list(SETUP_STEPS)}
+        message = ""
+        if isinstance(data, dict):
+            message = str(data.get("message", "") or "")[:200]
         detail = f": {message}" if message else ""
         return {"ok": False,
                 "error": f"GitHub request failed ({status}){detail}"}
 
-    def _get(self, url: str) -> dict:
+    def _get(self, url: str, allow_anonymous: bool = False) -> dict:
         """One GET: the (status, json) pair, or an ok:False dict.
         Never raises for a GitHub-side failure; never returns the
         token."""
-        return self._request("GET", url)
+        return self._request("GET", url,
+                             allow_anonymous=allow_anonymous)
 
     def list_repos(self) -> dict:
         """Every repository the token can see in the org, public +
@@ -217,6 +337,183 @@ class GitHubClient:
                     "error": "GitHub returned an unexpected answer "
                              "for this repository"}
         return {"ok": True, "repository": _repo_view(data)}
+
+    # --- repo scan (tree / file / search), read-only -----------------
+    # The missing Dec 16 link: look INSIDE a repo without shell or
+    # clone. Public repos scan anonymous (no token, no header);
+    # private repos use the env/vault token the read client already
+    # resolves; code search always needs a token (GitHub's rule).
+    # Repo content is DATA: tools.py marks it untrusted before the
+    # model sees it, and the audit detail stays content-free.
+
+    def scan_repo(self, repo: str, action: str = "tree",
+                  path: str = "", query: str = "", ref: str = "",
+                  owner: str = "") -> dict:
+        action = (action or "tree").strip().lower()
+        if action not in _SCAN_ACTIONS:
+            return {"ok": False,
+                    "error": "action must be 'tree', 'file' or 'search'"}
+        parsed = _parse_repo_arg(repo, owner)
+        if parsed is None:
+            return {"ok": False,
+                    "error": "repo ek naam hai, e.g. 'ora-dot', "
+                             "'AuremHQ/ora-dot' ya github.com ka link "
+                             "— usse zyada kuch nahi"}
+        owner_name, repo_name = parsed
+        path = (path or "").strip().rstrip("/")
+        if path and not _valid_scan_path(path):
+            return {"ok": False,
+                    "error": "path repo ke andar ka hai, e.g. "
+                             "'backend/ora_dot/tools.py' — '..' ya "
+                             "shuru me '/' nahi chalega"}
+        ref = (ref or "").strip()
+        if ref and not _valid_ref(ref):
+            return {"ok": False,
+                    "error": "ref ek branch ya commit hai, e.g. 'main'"}
+        if action == "search":
+            return self._scan_search(owner_name, repo_name, query)
+        if action == "file" and not path:
+            return {"ok": False,
+                    "error": "file action ke liye path do, e.g. "
+                             "'README.md' — pehle tree se naam dekho"}
+        return self._scan_contents(owner_name, repo_name, action,
+                                   path, ref)
+
+    def _contents_url(self, owner_name: str, repo_name: str,
+                      path: str, ref: str) -> str:
+        url = f"{API_BASE}/repos/{owner_name}/{repo_name}/contents"
+        if path:
+            url += "/" + "/".join(quote(seg, safe="")
+                                   for seg in path.split("/"))
+        if ref:
+            url += "?ref=" + quote(ref, safe="")
+        return url
+
+    def _scan_contents(self, owner_name: str, repo_name: str,
+                       action: str, path: str, ref: str) -> dict:
+        result = self._get(
+            self._contents_url(owner_name, repo_name, path, ref),
+            allow_anonymous=True)
+        if not result.get("ok"):
+            return result
+        data = result["data"]
+        base = {"ok": True, "repo": f"{owner_name}/{repo_name}",
+                "action": action, "path": path,
+                "authenticated": bool(result.get("authenticated"))}
+        if not base["authenticated"]:
+            base["note"] = ("public scan bina token hua hai — "
+                            "private repo ke liye token chahiye")
+        if action == "tree":
+            if isinstance(data, dict):
+                return {"ok": False,
+                        "error": f"'{path}' ek file hai, folder nahi "
+                                 "— action 'file' use karo"}
+            if not isinstance(data, list):
+                return {"ok": False,
+                        "error": "GitHub returned an unexpected answer "
+                                 "for this folder"}
+            entries = [{
+                "name": str(e.get("name", "")),
+                "path": str(e.get("path", "")),
+                "type": str(e.get("type", "")),
+                "size": int(e.get("size") or 0),
+                "html_url": str(e.get("html_url", "")),
+            } for e in data if isinstance(e, dict) and e.get("name")]
+            base["entries"] = entries[:_MAX_ENTRIES]
+            if len(entries) > _MAX_ENTRIES:
+                base["truncated"] = True
+                base["total_entries"] = len(entries)
+            return base
+        # action == "file"
+        if isinstance(data, list):
+            return {"ok": False,
+                    "error": f"'{path}' ek folder hai, file nahi — "
+                             "action 'tree' se andar ki files dekho"}
+        if not isinstance(data, dict) or data.get("type") != "file":
+            return {"ok": False,
+                    "error": "GitHub returned an unexpected answer "
+                             "for this file"}
+        size = int(data.get("size") or 0)
+        if size > _MAX_FILE_BYTES:
+            return {"ok": False,
+                    "error": f"file bahut badi hai ({size} bytes) — "
+                             "scan me nahi padhi jayegi; search se "
+                             "andar ka hissa dhoondho"}
+        raw = str(data.get("content") or "")
+        if data.get("encoding") != "base64" or not raw:
+            return {"ok": False,
+                    "error": "GitHub ne file ka content nahi diya "
+                             "(badi ya binary file ho sakti hai)"}
+        try:
+            blob = base64.b64decode(raw, validate=False)
+            text = blob.decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeDecodeError):
+            return {"ok": False,
+                    "error": "ye binary file hai, text nahi — scan "
+                             "sirf text files padhta hai"}
+        if "\x00" in text:
+            return {"ok": False,
+                    "error": "ye binary file hai, text nahi — scan "
+                             "sirf text files padhta hai"}
+        base["size"] = size
+        base["html_url"] = str(data.get("html_url", ""))
+        if len(text) > _MAX_FILE_CHARS:
+            base["content"] = text[:_MAX_FILE_CHARS]
+            base["truncated"] = True
+            base["total_chars"] = len(text)
+        else:
+            base["content"] = text
+        return base
+
+    def _scan_search(self, owner_name: str, repo_name: str,
+                     query: str) -> dict:
+        query = " ".join((query or "").split())
+        # A model-supplied repo:/org:/user: qualifier could widen
+        # the search past the one repo the user named — strip them,
+        # the repo qualifier below is the only scope.
+        query = re.sub(r"\b(repo|org|user):\S+", "", query).strip()
+        query = " ".join(query.split())
+        if not query:
+            return {"ok": False,
+                    "error": "search ke liye query do, e.g. "
+                             "'github_scan_repo'"}
+        if len(query) > 200:
+            return {"ok": False,
+                    "error": "search query bahut lambi hai (200 "
+                             "characters se kam rakho)"}
+        if self._token() is None:
+            return self._not_connected("code search")
+        q = quote_plus(f"{query} repo:{owner_name}/{repo_name}")
+        result = self._get(
+            f"{API_BASE}/search/code?q={q}&per_page={_MAX_MATCHES}")
+        if not result.get("ok"):
+            return result
+        data = result["data"]
+        if not isinstance(data, dict) or not isinstance(
+                data.get("items"), list):
+            return {"ok": False,
+                    "error": "GitHub returned an unexpected answer "
+                             "for this search"}
+        matches = []
+        for item in data["items"][:_MAX_MATCHES]:
+            if not isinstance(item, dict) or not item.get("path"):
+                continue
+            fragment = ""
+            for tm in item.get("text_matches") or []:
+                if isinstance(tm, dict) and tm.get("fragment"):
+                    fragment = str(tm["fragment"])[:300]
+                    break
+            matches.append({
+                "name": str(item.get("name", "")),
+                "path": str(item.get("path", "")),
+                "html_url": str(item.get("html_url", "")),
+                "fragment": fragment,
+            })
+        return {"ok": True, "repo": f"{owner_name}/{repo_name}",
+                "action": "search", "query": query,
+                "authenticated": True,
+                "total_count": int(data.get("total_count") or 0),
+                "matches": matches}
 
     def set_visibility(self, name: str, visibility: str) -> dict:
         """Change one repo's visibility (public <-> private).

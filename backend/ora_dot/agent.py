@@ -226,6 +226,11 @@ _TOOL_CAPABILITY_WORDS = {
                          "GitHub API",
     "github_get_repo": "read a GitHub repo's visibility from the "
                        "GitHub API",
+    "github_scan_repo": "scan inside a GitHub repo from the GitHub "
+                        "API — list a folder, read a file, search "
+                        "code — no shell or clone needed; a public "
+                        "repo scans with no token, a private repo "
+                        "needs the saved GitHub token",
     "github_set_repo_visibility": "change a GitHub repo's visibility "
                                   "(public or private) on GitHub — a "
                                   "change, so it opens an approval card "
@@ -530,18 +535,27 @@ def connected_services_text(settings: Settings, db: Database,
         github_write_ready = False
     if github_write_ready:
         github_line = ("GitHub: connected — list the AuremHQ "
-                       "organisation's repositories and read one "
-                       "repo's visibility, and change a repo's "
-                       "visibility (public or private) — every change "
-                       "needs your approval on a card first; the "
-                       "write token is the PAT in the vault")
+                       "organisation's repositories, read one "
+                       "repo's visibility, scan inside a repo "
+                       "(folder list, file read, code search), and "
+                       "change a repo's visibility (public or "
+                       "private) — every change needs your approval "
+                       "on a card first; the write token is the PAT "
+                       "in the vault")
     elif github_connected:
         github_line = ("GitHub: connected — read-only: list the "
-                       "AuremHQ organisation's repositories and read "
-                       "one repo's visibility, from the GitHub API")
+                       "AuremHQ organisation's repositories, read "
+                       "one repo's visibility, and scan inside a "
+                       "repo (folder list, file read, code search), "
+                       "from the GitHub API")
     else:
-        github_line = ("GitHub: not connected — no token configured, "
-                       "so the GitHub read tool cannot run")
+        github_line = ("GitHub: not connected — no token configured; "
+                       "a public repo can still be scanned (folder "
+                       "list, file read) with no token, but private "
+                       "repos, code search and the org list need a "
+                       "token — the scan/list tool result carries "
+                       "the exact steps to give org access, tell "
+                       "the user those steps instead of refusing")
     try:
         from . import mcp_servers
 
