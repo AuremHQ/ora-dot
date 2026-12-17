@@ -24,6 +24,25 @@ ASK_LINE = ("{service} ka token nahi diya — bina token ke jaari rakhun ya "
 SKIP_LINE = "{service} token missing — ye kaam skip"
 
 
+_CREATE = """
+CREATE TABLE IF NOT EXISTS credential_skip (
+    conversation_id TEXT NOT NULL,
+    service TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, service)
+)
+"""
+
+
+def _ensure(db) -> None:
+    """Belt over the v26 migration: a database whose recorded
+    migrations claim the table exists but does not have it (the
+    Dec 16 PC state) must never kill a reply again."""
+    db.execute(_CREATE)
+
+
 def service_for_tool(name: str, args: dict | None) -> str | None:
     if name == "request_credential":
         svc = (args or {}).get("service")
@@ -41,6 +60,7 @@ def skip_message(service: str) -> str:
 def is_skipped(db, conversation_id: str | None, service: str | None) -> bool:
     if not conversation_id or not service:
         return False
+    _ensure(db)
     row = db.query_one(
         "SELECT skipped FROM credential_skip "
         "WHERE conversation_id = ? AND service = ?",
@@ -61,6 +81,7 @@ def refusal_for(db, name: str, args: dict | None, gate) -> dict | None:
 
 def clear(db, service: str) -> None:
     """A token was saved for this service: lift every skip for it."""
+    _ensure(db)
     db.execute("DELETE FROM credential_skip WHERE service = ?", (service,))
 
 
@@ -91,6 +112,7 @@ def cancel(db, settings, conversation_id: str, service: str,
         if '"saved": true' in (row["state"] or ""):
             return {"ok": False, "error": "token already saved"}
     now = audit.now_iso()
+    _ensure(db)
     db.execute(
         "INSERT OR IGNORE INTO credential_skip "
         "(conversation_id, service, count, skipped, updated_at) "

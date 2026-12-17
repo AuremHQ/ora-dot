@@ -314,12 +314,23 @@ class Settings:
                 part.strip() for part in v.split(",") if part.strip())
         if v := _pick("ORA_DOT_NUM_CTX"):
             try:
+                parsed_ctx = int(v)
+            except ValueError:
+                parsed_ctx = None
+            # Dec 16 drift: local.env still pinned the old 12288
+            # wall (prompt 11,903 tokens against ctx 12,288, first
+            # token 72s/timeouts on Qwen4-35B, whose tier is 32768).
+            # That exact stale pin from local.env is ignored so the
+            # per-model tier applies; a real environment variable
+            # (Teji's live word) and any other local.env value are
+            # honoured exactly as before.
+            stale_pin = (parsed_ctx == 12288
+                         and "ORA_DOT_NUM_CTX" not in os.environ)
+            if parsed_ctx is not None and not stale_pin:
                 # Never below 1024: a smaller window cannot hold the
                 # system prompt + a useful slice of history.
-                s.num_ctx = max(1024, int(v))
+                s.num_ctx = max(1024, parsed_ctx)
                 s.num_ctx_explicit = True
-            except ValueError:
-                pass
         if v := _pick("ORA_DOT_MODEL_NUM_CTX"):
             try:
                 parsed = json.loads(v)

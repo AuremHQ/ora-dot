@@ -322,12 +322,42 @@ def clone_approval_action(message: str, *, workdir) -> dict | None:
             "owner": owner, "repo": repo, "destination": str(dest)}
 
 
+_FORGE_ACTIVE = {"queued", "running", "paused_yield"}
+# Explicit forge/job status intent ONLY (Dec 16 hijack): the forge
+# word and the status word must sit next to each other ("forge job
+# ka status", "job kitna hua", "status of the forge job"). A plan
+# that merely contains "update" ... "job" ... "update" far apart
+# is NOT a status question and must reach the model untouched.
+_FORGE_INTENT = re.compile(
+    r"(?i)\b(?:forge(?:\s+job)?|job|skill ban\w*)\b"
+    r"(?:\W+\w+){0,2}?\W+"
+    r"(?:status|progress|kitna|ho gaya|baki|chal raha)\b"
+    r"|\b(?:forge(?:\s+job)?|job)\s+(?:ka\s+|ki\s+)?update\b"
+    r"|\b(?:status|progress)\s+(?:of\s+)?(?:the\s+)?"
+    r"(?:forge|job)\b"
+    r"|\bkitna\b(?:\W+\w+){0,2}?\W+(?:forge|job)\b")
+_FORGE_ID = re.compile(r"(?i)\bforge-[0-9a-f]{6,}\b")
+
+
+def forge_status_intent(message: str) -> bool:
+    """True only for an explicit forge/job status question (or a
+    named forge job id with a status word)."""
+    text = _clip(message or "")
+    if _FORGE_INTENT.search(text):
+        return True
+    return bool(_FORGE_ID.search(text) and re.search(
+        r"(?i)\b(?:status|progress|kitna|update|kya hua|ho gaya|baki)\b",
+        text))
+
+
 def forge_status_line(message: str, jobs) -> str | None:
-    """'kitna laga/status' ka ek-line jawab, ETA jhooth bina."""
-    text = _clip(message).lower()
-    if not re.search(r"(?i)\b(?:forge|job|status|kitna laga|update)\b", text):
-        return None
-    if not re.search(r"(?i)\b(?:status|kitna|progress|update|ho gaya|baki)\b", text):
+    """'kitna laga/status' ka ek-line jawab, ETA jhooth bina.
+
+    Dec 16: sirf explicit intent par chalega, aur terminal job
+    (aborted_restart/failed/done) kabhi running progress bankar
+    kisi aur message ko hijack nahi karega — explicit poochhne par
+    uski asal haalat sach me batayega."""
+    if not forge_status_intent(message):
         return None
     rows = [j for j in (jobs or []) if isinstance(j, dict)]
     if not rows:
@@ -335,25 +365,33 @@ def forge_status_line(message: str, jobs) -> str | None:
                 "nahi hai, naya job shuru hoga to popup khud bata dega.")
     job = None
     for row in rows:
-        if str(row.get("id", "")) in message:
+        if row.get("id") and str(row["id"]) in message:
             job = row
             break
     if job is None:
-        active = [r for r in rows if r.get("status") in
-                  {"queued", "running", "paused_yield"}]
+        active = [r for r in rows
+                  if r.get("status") in _FORGE_ACTIVE]
+        # No active job: report the last job truthfully below —
+        # explicit intent was proven above, so this is an answer,
+        # never a hijack of an unrelated message.
         job = (active or rows)[-1]
+    status = str(job.get("status") or "")
+    stage = str(job.get("stage") or status or "running")
+    if status not in _FORGE_ACTIVE:
+        return (
+            f"Forge job {job.get('id', '')} chal nahi raha — "
+            f"status {status or 'unknown'} hai (stage {stage} par "
+            "ruka tha). Naya job shuru karna ho to bolo, main "
+            "shuru kar dunga.")
     percent = job.get("progress_percent")
     try:
         percent = max(0, min(100, int(round(float(percent)))))
     except (TypeError, ValueError):
-        percent = 100 if job.get("status") in {
-            "registered", "awaiting_opt_in", "failed"} else 5
-    stage = str(job.get("stage") or job.get("status") or "running")
+        percent = 5
     return (
         f"Forge job {job.get('id', '')} {stage} par hai, {percent}% "
         "ho gaya; pakka time estimate nahi hai, finish hote hi popup "
         "khud announce kar dega.")
-
 
 def docs_data_route(message: str) -> dict:
     """PDF/Excel data kaam Darja-2 forge skill se, direct install nahi."""

@@ -79,7 +79,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -1140,6 +1140,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_reminders_seen
                 "TEXT NOT NULL DEFAULT '[]'")
 
 
+    @staticmethod
+    def _migrate_v26(conn: sqlite3.Connection) -> None:
+        """Idempotent v26 migration: credential_skip table.
+
+        The table first landed inside _migrate_v16 AFTER live
+        databases had already recorded v16 (PC, Dec 16: migrations
+        to v25, vault tables present, credential_skip absent), so
+        those databases never got it and every credential-skip path
+        died with "no such table: credential_skip" and no reply.
+        A new version is the only route that reaches them:
+        CREATE TABLE IF NOT EXISTS, safe on fresh databases too
+        (where v16 already created it)."""
+        conn.executescript("""
+CREATE TABLE IF NOT EXISTS credential_skip (
+    conversation_id TEXT NOT NULL,
+    service TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, service)
+);
+""")
+
+
 # Ordered, idempotent schema migrations. Each entry is
 # (version, function) where function(conn) upgrades a database to
 # that version and is safe to run more than once — it checks before
@@ -1172,6 +1196,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_reminders_seen
 #   v23 is Phase 4 (connected apps: calendar_reminders seen-set).
 #   v24 is Phase 6 (voices + playbooks: bots.voice).
 #   v25 is per-bot custom skill files (bots.custom_skills_json).
+#   v26 is credential_skip (landed in v16 after live DBs
+#   had recorded v16, so it never reached them).
 MIGRATIONS = [
     (8, Database._migrate_v8),
     (9, Database._migrate_v9),
@@ -1191,6 +1217,7 @@ MIGRATIONS = [
     (23, Database._migrate_v23),
     (24, Database._migrate_v24),
     (25, Database._migrate_v25),
+    (26, Database._migrate_v26),
 ]
 
 
