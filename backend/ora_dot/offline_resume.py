@@ -303,13 +303,26 @@ class ResumeEngine:
     def __init__(self, queue: ResumeQueue,
                  executor: Callable[[dict], Awaitable[dict]],
                  is_online=None, audit_cb=None):
-        self.queue = queue
+        self._queue = queue
+        # App wiring me queue app.state.settings se dynamic resolve
+        # hoti hai (settings swap ho to purani data_dir nahi pakadti).
+        self._queue_resolver = None
         self.executor = executor
         self.is_online = is_online
         self.audit_cb = audit_cb
         self._online: bool | None = None
         self._draining = False
         self._running_ids: set[str] = set()
+
+    @property
+    def queue(self) -> ResumeQueue:
+        if self._queue_resolver is not None:
+            return self._queue_resolver()
+        return self._queue
+
+    @queue.setter
+    def queue(self, value) -> None:
+        self._queue = value
 
     def _audit(self, action, item, status="ok"):
         if self.audit_cb is None:
@@ -425,20 +438,33 @@ def queue_for(settings) -> ResumeQueue:
         settings=settings)
 
 
+def queue_for_app(app) -> ResumeQueue:
+    """App ki current settings wali queue (path-wise cached).
+    create_app ke baad settings swap ho jaye (tests) to bhi queue
+    sahi data_dir me rehti hai, purani jagah nahi likhti."""
+    settings = app.state.settings
+    path = Path(settings.data_dir) / "offline_resume_queue.json"
+    cache = getattr(app.state, "_offline_queues", None)
+    if cache is None:
+        cache = app.state._offline_queues = {}
+    if str(path) not in cache:
+        cache[str(path)] = ResumeQueue(path, settings=settings)
+    return cache[str(path)]
+
+
 def note_run_started(app, run) -> None:
     """Chat run shuru hote hi queue me likho (status running,
     attempts=1): restart/crash ho to yahi record resume karayega.
     Temporary aur member-scope runs kabhi nahi. Fail-open: queue ki
     dikkat chat ko nahi rokegi."""
-    queue = getattr(app.state, "offline_queue", None)
-    if queue is None or not getattr(run, "persist", True):
+    if not getattr(run, "persist", True):
         return
     if getattr(run, "mu_member_ctx", None):
         return
     if getattr(run, "offline_resume_id", None):
         return
-    with contextlib.suppress(OSError, ValueError):
-        queue.enqueue(task=run.message,
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        queue_for_app(app).enqueue(task=run.message,
                       conversation_id=run.conversation_id,
                       bot_id=run.bot_id, run_id=run.id,
                       skill=run.skill, actor=run.actor,
@@ -481,10 +507,10 @@ def note_run_terminal(app, run, result=None, error=None,
     """Original run khatam: done/cancelled -> queue done; Ollama
     offline fail -> wapas queued (online aate hi resume); baaki
     fail -> failed. Resume runs engine ke hain, yahan skip."""
-    queue = getattr(app.state, "offline_queue", None)
-    if queue is None or getattr(run, "offline_resume_id", None):
+    if getattr(run, "offline_resume_id", None):
         return
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        queue = queue_for_app(app)
         item = queue.get_by_run(run.id)
         if item is None or item["status"] in ("done", "failed"):
             return
@@ -572,6 +598,7 @@ def make_engine(app) -> ResumeEngine:
         queue, make_chat_executor(app),
         is_online=lambda: bool(app.state.adapter.is_available()),
         audit_cb=audit_cb)
+    engine._queue_resolver = lambda: queue_for_app(app)
     app.state.offline_engine = engine
     return engine
 

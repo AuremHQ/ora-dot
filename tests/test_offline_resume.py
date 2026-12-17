@@ -288,7 +288,7 @@ def test_chat_offline_fail_queues_then_online_resumes_in_chat(tmp_path):
     with client:
         flaky = Flaky()
         client.app.state.adapter = flaky
-        queue = client.app.state.offline_queue
+        queue = orr.queue_for_app(client.app)
         queue.retry_delay_s = 0
         r = client.post("/api/chat", headers=headers,
                         json={"message": "mujhe ek report chahiye"})
