@@ -52,7 +52,7 @@ _MISSING_CLAIM = re.compile(
     r"\bnahi\s+(?:dekh|scan|kar)\s+sakta\b|"
     r"\bdo not have\b[^.!?\n]{0,60}\b(?:tool|ability|capability|access)\b|"
     r"\bdon'?t have\b[^.!?\n]{0,60}\b(?:tool|ability|capability|access)\b|"
-    r"\bno (?:tool|ability|capability|access)\b|"
+    r"\bno (?:tool|ability|capability|access)\b(?!\s+result\b)|"
     r"\bcannot (?:see|scan|access|generate|play|manage|check)\b|"
     r"\bcan'?t (?:see|scan|access|generate|play|manage|check)\b)")
 _BROWSER_OFFER = re.compile(

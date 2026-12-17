@@ -661,14 +661,18 @@ class GoalRunner:
         if self._asker is not None:
             ans = self._asker(q)
         else:
+            # An answer that arrived before the question was fully
+            # registered is still the answer — never clear it away.
+            if not self._answer:
+                self._answer_ev.clear()
+                deadline = time.monotonic() + self.ask_timeout_s
+                while not self._stop.is_set():
+                    left = deadline - time.monotonic()
+                    if left <= 0 or self._answer_ev.wait(min(left, 0.1)):
+                        break
+            ans = self._answer
             self._answer = None
             self._answer_ev.clear()
-            deadline = time.monotonic() + self.ask_timeout_s
-            while not self._stop.is_set():
-                left = deadline - time.monotonic()
-                if left <= 0 or self._answer_ev.wait(min(left, 0.1)):
-                    break
-            ans = self._answer
         st["paused_reason"] = None
         return ans if ans else None
 

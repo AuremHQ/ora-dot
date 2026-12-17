@@ -273,6 +273,11 @@ def test_api_pairing_claim_flow(tmp_path):
     assert code not in str(
         audit.list_events(client.app.state.db, limit=5))
 
+    # The phone browser is on https://phone.tunnel.example — the
+    # Secure session cookie only round-trips over that scheme.
+    from fastapi.testclient import TestClient
+    client = TestClient(client.app,
+                        base_url="https://phone.tunnel.example")
     # The pairing page loads for the phone, code prefilled by the URL.
     r = client.get(f"/pair?code={code}", headers=PHONE_HOST)
     assert r.status_code == 200

@@ -127,7 +127,7 @@ def stub(tmp_path, monkeypatch):
     d = StubDriver()
     monkeypatch.setattr(browser, "get_driver", lambda settings, bot: d)
     # No DNS in CI sandboxes: the public-URL check is not under test here.
-    monkeypatch.setattr(browser, "_validate_public_url", lambda url: None)
+    monkeypatch.setattr(browser, "_validate_public_url", lambda url: url)
     s = Settings(data_dir=tmp_path, workdir=tmp_path)
     return d, Database(tmp_path / "t.sqlite3"), s
 

@@ -221,7 +221,7 @@ def test_download_that_lands_outside_the_downloads_folder_is_refused(
                     "bytes": 1}
 
     monkeypatch.setattr(browser, "get_driver", lambda settings, bot: Escaping())
-    monkeypatch.setattr(browser, "_validate_public_url", lambda u: None)
+    monkeypatch.setattr(browser, "_validate_public_url", lambda u: u)
     r = browser.download_file(db, s, "https://example.com/a.bin")
     assert r["ok"] is False
 

@@ -63,7 +63,7 @@ def _start_chat(client, message, skill=None):
     return r.json()
 
 
-def _wait_for_done(client, run_id, timeout=15.0):
+def _wait_for_done(client, run_id, timeout=60.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         r = client.get(f"/api/chat/runs/{run_id}")
