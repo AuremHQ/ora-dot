@@ -679,6 +679,12 @@ class SentinelFixer:
                    "SYSTEMROOT")}
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["ORA_DOT_SCHEDULER"] = "0"
+        # ora_dot lives under backend/, and the env whitelist
+        # above strips the host PYTHONPATH: without this the
+        # sandbox test dies at collection with ModuleNotFoundError
+        # 'ora_dot' even for a real import. Point it at the
+        # sandbox copy's backend/ only, never the host tree.
+        env["PYTHONPATH"] = str(Path(sandbox) / "backend")
         started = time.monotonic()
         try:
             proc = subprocess.run(
