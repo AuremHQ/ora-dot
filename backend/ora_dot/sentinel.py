@@ -25,7 +25,6 @@ import fnmatch
 import hashlib
 import inspect
 import json
-import logging
 import os
 import re
 import threading
@@ -33,15 +32,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .audit import redact
-
-logger = logging.getLogger(__name__)
 from .plugins_builtin.proofchain.verifier import (
     append_ledger,
     make_artifact_id,
 )
 
 ACTOR = "selffix-sentinel"
-CONFIRMATION_SOURCES = frozenset({"health", "ci", "test", "tool"})
+CONFIRMATION_SOURCES = frozenset({"health", "ci", "test", "tool", "config"})
 STATE_FILE = "sentinel-state.json"
 LEDGER_REL = Path("proofchain") / "ledger.jsonl"
 
@@ -251,8 +248,8 @@ class SentinelStore:
                 self.audit_log(**entry)
             else:
                 self.audit_log(entry)
-        except Exception:  # audit sink down must not crash observing
-            logger.exception("sentinel audit sink failed")
+        except Exception:
+            pass  # audit sink down must not crash observing
 
     def _ledger(self, claim, showed):
         """Append a PROOFCHAIN row, state WIRED (observe != proven)."""
@@ -270,8 +267,8 @@ class SentinelStore:
                           "ran": "sentinel observe-only ingest",
                           "showed": redact(str(showed))[:500]},
             })
-        except Exception:  # ledger down must not crash observing
-            logger.exception("sentinel ledger append failed")
+        except Exception:
+            pass
         return artifact_id
 
     # -- classification with the noise registry --

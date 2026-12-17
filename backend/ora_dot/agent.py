@@ -45,6 +45,7 @@ from . import (
     memory,
     notes,
     profile,
+    sentinel_hooks,
     sim,
     skills,
     takeover,
@@ -2185,6 +2186,13 @@ async def _run_chat_async_core(
                             target=cid, detail=reply, status="failed",
                             duration_ms=timer.ms())
             save_message(db, cid, "assistant", reply)
+            # Sentinel hooks: chat model failure never reaches the
+            # API exception handler (it returns a plain reply), so
+            # observe it here. Persist-gated: temporary chats leave
+            # no trace. Fail-open inside the hook.
+            sentinel_hooks.observe_runtime_error(
+                settings, db, component="chat",
+                title="Chat model unreachable", message=str(e))
         return {"reply": reply, "conversation_id": cid, "actions": actions,
                 "bot_id": bot_id, "bot_name": bot_name,
                 "skill": skill.name, "structured": None, "status": "failed",

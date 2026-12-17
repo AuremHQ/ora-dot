@@ -76,6 +76,7 @@ from .. import (
     reminders,
     scheduler,
     screenshots,
+    sentinel_hooks,
     sessions,
     service_catalog,
     shell_run,
@@ -127,7 +128,7 @@ health_router = APIRouter()
 def health(request: Request):
     adapter = _adapter(request)
     settings = _settings(request)
-    return {
+    payload = {
         "status": "ok",
         "app": "ora-dot",
         "model": settings.model,
@@ -143,6 +144,11 @@ def health(request: Request):
         "num_ctx": settings.num_ctx_for(settings.model),
         "num_gpu": settings.num_gpu,
     }
+    # Sentinel hooks: watchdog polls this every 2 min; the hook
+    # emits only on the ollama up->down transition and never
+    # changes the payload or breaks health. Fail-open inside.
+    sentinel_hooks.observe_health(request.app, payload)
+    return payload
 
 
 @health_router.get("/api/diagnostics")

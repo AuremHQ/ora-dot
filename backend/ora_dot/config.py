@@ -200,6 +200,13 @@ class Settings:
     # passphrase bina plain backup kabhi nahi banta.
     # Env: ORA_DOT_MU_BACKUP_DIR.
     mu_backup_dir: str = ""
+    # Sentinel hooks (Lane B wiring): automatic observe-only
+    # feeding of Sentinel S0 from exception handlers, logging,
+    # health, tool results, chat failures and startup config
+    # drift. Default OFF (new-flag rule); env
+    # ORA_DOT_SENTINEL_HOOKS=1 turns it on. The owner sentinel
+    # API (digest/pause/resume/events) is not gated by this.
+    sentinel_hooks_enabled: bool = False
 
     @staticmethod
     def _load_local_env(data_dir: Path) -> dict[str, str]:
@@ -337,6 +344,9 @@ class Settings:
             s.trusted_proxies = v.strip()
         if v := _pick("ORA_DOT_MU_BACKUP_DIR"):
             s.mu_backup_dir = v.strip()
+        if (v := _pick("ORA_DOT_SENTINEL_HOOKS")) is not None:
+            s.sentinel_hooks_enabled = v.strip().lower() not in (
+                "0", "false", "no", "off", "")
         if v := _pick("ORA_DOT_NUM_GPU"):
             try:
                 s.num_gpu = int(v)

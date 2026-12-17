@@ -44,17 +44,15 @@ to generic 422/500 bodies (exception text may carry a secret, so
 it is never returned or logged here).
 """
 
-import contextlib
 import json
 import re
-import sqlite3
-import threading
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import audit
+from . import audit, sentinel_hooks
+from .sentinel_hooks import _AuditAdapter  # noqa: F401  (re-export)
 from .access import request_auth_kind, request_user
 
 try:  # Lane A core, integrated by the coordinator.
@@ -78,7 +76,6 @@ _SECRET_SHAPE = re.compile(
     r"|\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|odd_[A-Za-z0-9_-]{10,}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b")
-_store_lock = threading.Lock()
 
 
 def scrub(value):
@@ -104,42 +101,6 @@ def scrub(value):
     return scrub(str(value))
 
 
-class _AuditAdapter:
-    """audit_log for the core: one real audit row per call,
-    whichever calling shape the core uses. Never raises into the
-    core — a missing DB simply drops the row (the ingest itself
-    is the core's record; this is the app-level trace)."""
-
-    def __init__(self, db, actor="sentinel"):
-        self._db = db
-        self._actor = actor
-
-    def __call__(self, *args, **kwargs):
-        if self._db is None:
-            return None
-        detail = kwargs.pop("detail", "")
-        if args:
-            detail = " ".join(str(a) for a in args) + (
-                f" {detail}" if detail else "")
-        with contextlib.suppress(sqlite3.Error, TypeError, ValueError):
-            return audit.log_event(
-                self._db,
-                actor=str(kwargs.pop("actor", self._actor)),
-                kind=str(kwargs.pop("kind", "sentinel")),
-                action=str(kwargs.pop("action", "event")),
-                target=str(kwargs.pop("target", "")),
-                detail=str(detail),
-                status=str(kwargs.pop("status", "ok")),
-            )
-        return None
-
-    # Aliases for whichever shape the core expects.
-    log_event = __call__
-    record = __call__
-    log = __call__
-    append = __call__
-
-
 def _require_owner(request: Request):
     """None = allowed; else the denial response. Member -> 404
     (no existence leak), unauthenticated -> 401."""
@@ -156,23 +117,21 @@ def _require_owner(request: Request):
 
 def _store(request: Request):
     """The injected/cached store, or build it once from settings.
-    Returns None when the core module is not integrated yet."""
+    Returns None when the core module is not integrated yet.
+    Delegates to sentinel_hooks' registry so the API and the
+    automatic hooks share ONE store object per data_dir (two
+    objects on one state file would overwrite each other)."""
     store = getattr(request.app.state, "sentinel_store", None)
     if store is not None:
         return store
     if SentinelStore is None:
         return None
-    with _store_lock:
-        store = getattr(request.app.state, "sentinel_store", None)
-        if store is None:
-            settings = getattr(request.app.state, "settings", None)
-            data_dir = (Path(settings.data_dir)
-                        if settings is not None else Path("data"))
-            db = getattr(request.app.state, "db", None)
-            store = SentinelStore(data_dir,
-                                  audit_log=_AuditAdapter(db))
-            request.app.state.sentinel_store = store
-    return store
+    settings = getattr(request.app.state, "settings", None)
+    data_dir = (Path(settings.data_dir)
+                if settings is not None else Path("data"))
+    db = getattr(request.app.state, "db", None)
+    return sentinel_hooks.get_or_create_store(
+        data_dir, db=db, app=request.app, store_cls=SentinelStore)
 
 
 def _unavailable():

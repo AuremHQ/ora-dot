@@ -12,23 +12,22 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import (
     browser,
-    error_shape,
     google_calendar,
     guard,
     models,
-    multiuser,
     pairing,
     scheduler,
     tokenizer,
     triggers,
 )
+from . import multiuser
 from .access import DeviceAuthMiddleware
+from .auth_shell import register_auth_shell_routes
 from .api import (
     approvals_router,
     audit_router,
@@ -75,7 +74,6 @@ from .api.desktop import desktop_router
 from .api.drop_inbox import drop_inbox_router
 from .api.files import files_router
 from .api.watched_folders import watched_router
-from .auth_shell import register_auth_shell_routes
 from .config import settings
 from .database import Database
 from .demo_invoices import router as demo_invoices_router
@@ -83,6 +81,7 @@ from .forge.api import router as forge_router
 from .models import OllamaAdapter
 from .pwa_icons import pwa_icons_router
 from .runs import RunRegistry
+from . import sentinel_hooks
 from .sentinel_api import sentinel_router
 from .skills import load_skills
 
@@ -121,6 +120,10 @@ def create_app() -> FastAPI:
         # never fatal to startup.
         with contextlib.suppress(sqlite3.Error, OSError):
             guard.redact_stored(app.state.db, app.state.settings)
+        # Sentinel hooks: one watchlist event if effective config
+        # differs from code defaults (allowlisted fields only).
+        # Fail-open inside the hook; flag-gated, default OFF.
+        sentinel_hooks.observe_startup_config(app)
         task = None
         poll_task = None
         calendar_task = None
@@ -182,10 +185,15 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="ORA dot", version="0.1.0", lifespan=lifespan)
     # CV-4: a 422 never echoes the request body (a posted secret).
-    app.add_exception_handler(RequestValidationError,
-                              error_shape.validation_error_handler)
+    # Sentinel hooks wrap that same handler (observe route+status
+    # only) and add unhandled-exception observation; response
+    # behaviour is unchanged and both are fail-open/flag-gated.
+    sentinel_hooks.install_exception_handlers(app)
     app.state.db = db
     app.state.settings = settings
+    # Sentinel hooks: WARNING+ ora_dot log records feed sentinel
+    # (no logging setup existed before; uvicorn keeps its own).
+    sentinel_hooks.install_logging_handler(settings, db)
     app.state.adapter = OllamaAdapter(settings)
     # P1: one identifiable run per chat turn, with Stop.
     app.state.runs = RunRegistry()
