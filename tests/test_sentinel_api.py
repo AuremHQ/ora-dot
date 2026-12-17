@@ -21,8 +21,8 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot import sentinel_api  # noqa: E402
-from ora_dot.access import DeviceAuthMiddleware, _member_allowed  # noqa: E402
+from ora_dot import sentinel_api
+from ora_dot.access import DeviceAuthMiddleware, _member_allowed
 
 SECRET = "sk-live-SENTINEL-SECRET-12345"
 PATHS = [("GET", "/api/sentinel/digest"),

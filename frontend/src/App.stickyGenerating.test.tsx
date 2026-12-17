@@ -158,7 +158,7 @@ describe("PWA install on home screen", () => {
     const manifest = JSON.parse(
       readFileSync(join(root, "public", "manifest.webmanifest"), "utf8"),
     );
-    expect(manifest.name).toContain("Dot");
+    expect(manifest.name).toBe("Ora");
     expect(manifest.display).toBe("standalone");
     expect(manifest.start_url).toBe("/");
     expect(manifest.icons.length).toBeGreaterThan(0);

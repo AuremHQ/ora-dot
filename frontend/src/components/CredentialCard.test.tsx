@@ -66,15 +66,16 @@ describe("CredentialCard", () => {
     expect(screen.getByRole("alert").textContent).toMatch(/type/i);
   });
 
-  it("failure: plain words, no raw server text, no secret, box kept for retry", async () => {
+  it("vault locked (423): unlock offered in-card, no raw server text, box kept", async () => {
     api.vault.cardCredential.mockRejectedValue(new Error(`HTTP 423 ${SECRET} traceback`));
     render(<CredentialCard service="github" kind="pat" />);
     type(/token or key/i, SECRET);
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/could not save/i);
-    expect(alert.textContent).not.toContain("traceback");
-    expect(document.body.textContent).not.toContain(SECRET);
+    // 423 is not a dead end: the card offers Windows Hello unlock
+    // right here and keeps the typed token for the retry.
+    expect(await screen.findByRole("button", { name: /unlock vault/i })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("traceback");
+    expect((screen.getByLabelText(/token or key/i) as HTMLInputElement).value).toBe(SECRET);
   });
 
   it("a double click saves once", async () => {

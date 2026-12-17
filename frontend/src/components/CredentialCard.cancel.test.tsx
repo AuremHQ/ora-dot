@@ -51,7 +51,7 @@ describe("CredentialCard cancel (CV-6)", () => {
     render(<CredentialCard service="github" kind="pat" onCancel={onCancel} />);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/could not record/i));
-    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save token" })).toBeTruthy();
   });
 
   it("a thrown cancel never shows the raw error text", async () => {
@@ -85,7 +85,7 @@ describe("CredentialCard cancel (CV-6)", () => {
     render(<CredentialCard service="github" kind="pat" cancelled={2} skipped onCancel={vi.fn()} />);
     expect(screen.queryByLabelText(/token or key/i)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/token or key/i), { target: { value: "github_pat_X0123456789" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save token" }));
     await waitFor(() => expect(screen.getByText(/Saved in your vault/i)).toBeTruthy());
   });
 });

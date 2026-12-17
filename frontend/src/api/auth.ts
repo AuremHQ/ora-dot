@@ -20,7 +20,7 @@ function csrf(): string {
   return m ? decodeURIComponent(m[1]) : "";
 }
 
-async function post(path: string, body: unknown): Promise<any> {
+async function post(path: string, body: unknown): Promise<Record<string, unknown>> {
   const r = await fetch(path, {
     method: "POST",
     headers: {
@@ -29,8 +29,8 @@ async function post(path: string, body: unknown): Promise<any> {
     },
     body: JSON.stringify(body),
   });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  const data: Record<string, unknown> = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.error === "string" ? data.error : `HTTP ${r.status}`);
   return data;
 }
 
