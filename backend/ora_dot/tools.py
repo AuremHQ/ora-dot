@@ -454,6 +454,22 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "vision_read_image",
+            "description": "Read an image on this PC (attached photo, camera capture, screenshot, document image). OCR first with the Windows built-in engine — no download — so text in the image comes back as text. A scene/photo description needs the local vision model; if that model is not on the PC the result says so honestly with its name and download size (nothing downloads without the user's GO). A read, no approval needed. Never guess what a photo shows — use this tool.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Exact image path, e.g. the saved attachment path from the user's message. Absolute, or relative to the workdir."},
+                    "hint": {"type": "string", "description": "Optional: screenshot/document/invoice for text, photo/scene for a description."},
+                    "question": {"type": "string", "description": "Optional question about the image (scene model only)."},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "media_video_trim",
             "description": "Trim a video clip: keep duration_seconds starting at start_seconds. Output lands in the local media folder. A change — the user approves the exact action on a card before it runs.",
             "parameters": {
@@ -1558,6 +1574,20 @@ def _media_image_resize(db: Database, settings: Settings, args: dict) -> dict:
         args.get("width"), args.get("height"))
 
 
+def _vision_read_image(db: Database, settings: Settings, args: dict) -> dict:
+    # Vision link (2026-12-16): OCR-first read, 0 GB download.
+    # Model missing par chat_link honest msg deta hai — yahan se
+    # kuch download/install kabhi nahi hota. Read hai, gate nahi
+    # (MUTATING_TOOLS me nahi hai); member lock ise waise bhi
+    # band rakhta hai (member = sirf web_search).
+    from .vision import chat_link
+
+    return chat_link.read_image(
+        settings, str(args.get("path", "")),
+        hint=str(args.get("hint") or "") or None,
+        question=str(args.get("question") or "") or None)
+
+
 def _media_video_trim(db: Database, settings: Settings, args: dict) -> dict:
     return media.trim_video(
         settings, str(args.get("path", "")),
@@ -1747,6 +1777,7 @@ _HANDLERS = {
     "create_trigger": _create_trigger,
     "media_banner": _media_banner,
     "media_image_resize": _media_image_resize,
+    "vision_read_image": _vision_read_image,
     "media_video_trim": _media_video_trim,
     "media_audio_trim": _media_audio_trim,
     "gmail_search": _gmail_search,

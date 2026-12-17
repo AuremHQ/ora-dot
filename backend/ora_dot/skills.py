@@ -76,6 +76,10 @@ KNOWN_TOOLS = {
     # T5-write (dot-gaps gap 5a): GitHub WRITE tool. A change — the
     # chat gate holds it for an approval card (gates.MUTATING_TOOLS).
     "github_set_repo_visibility",
+    # Vision link (2026-12-16): read an attached photo/screenshot —
+    # OCR first (Windows built-in, 0 GB), scene VLM only if the
+    # model is already on the PC. A read, never a download.
+    "vision_read_image",
 }
 FIELD_TYPES = {"string", "array", "number", "boolean"}
 # Browser-task signals (truthfulness fix, Nov 2026): phrases that
@@ -124,6 +128,11 @@ STARTER_SKILLS = [
     "code-review",
     "test-author",
     "document-summarize",
+    # Vision assistant (2026-12-16): photo/screenshot attach ho to
+    # yahi skill — keywords (photo, image, screenshot, tasveer, ocr)
+    # kisi aur skill ke shabd nahi churate. Registry me hona hi
+    # gap gate ko batata hai ki vision ability hai (forge loop band).
+    "vision-assistant",
     "document-draft",
     "document-compare",
     "research-public-web",

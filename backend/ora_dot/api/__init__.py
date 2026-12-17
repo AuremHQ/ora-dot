@@ -2551,6 +2551,40 @@ def upload_document_endpoint(body: DocumentUpload, request: Request):
     return result
 
 
+class ImageAttachmentUpload(BaseModel):
+    """POST /api/chat/image-attachment — chat image bytes, base64."""
+    filename: str
+    content_base64: str
+
+
+@chat_router.post("/api/chat/image-attachment")
+def chat_image_attachment_endpoint(body: ImageAttachmentUpload,
+                                   request: Request):
+    """Vision link (2026-12-16): attached/camera photo ke bytes PC
+    par <data_dir>/attachments/ me save hote hain, taaki
+    vision_read_image tool use padh sake. Pehle bytes browser se
+    bahar jate hi nahi the ("cannot see images yet"). Owner-only:
+    member turn owner ke PC par kuch save nahi karta (G1)."""
+    member_ctx = multiuser.member_ctx_for_request(request)
+    if member_ctx and member_ctx.get("role") != "owner":
+        return JSONResponse(
+            {"ok": False,
+             "error": "image attachments are owner-only on this Dot"},
+            status_code=403)
+    from ..vision import chat_link
+
+    result = chat_link.save_image_attachment(
+        _settings(request), body.filename, body.content_base64)
+    if result.get("ok"):
+        # Content-free audit: naam + size, kabhi image bytes nahi.
+        audit.log_event(
+            _db(request), actor=access.request_actor(request),
+            kind="chat", action="image_attachment",
+            target=result["name"],
+            detail=f"bytes={result['size']}", status="ok")
+    return result
+
+
 @documents_router.get("/api/documents/{doc_id}")
 def get_document(doc_id: int, request: Request):
     doc = documents.get_document(_db(request), doc_id)
