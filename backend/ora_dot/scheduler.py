@@ -489,11 +489,65 @@ def delete_task(db: Database, task_id: int) -> dict:
     return {"ok": True}
 
 
+# Missed-run catch-up grace (G4+G12): Dot band tha jab time aaya
+# (PC sleep / restart / deploy) to cron ka minute aur weekly ka din
+# hamesha ke liye kho jata tha. Ab wapas aane par ek baar chalega,
+# grace ke andar hi — purana miss flood nahi banega.
+_CATCHUP_GRACE = {"daily": timedelta(hours=24),
+                  "cron": timedelta(hours=24),
+                  "weekly": timedelta(days=7)}
+
+
+def _parse_ts(raw) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.astimezone()
+
+
+def _last_occurrence(kind: str, value: str,
+                     now: datetime) -> datetime | None:
+    """Sabse recent scheduled time jo <= now hai, ya None."""
+    if kind == "daily":
+        at = _parse_daily(value)
+        if at is None:
+            return None
+        occ = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
+        return occ if occ <= now else occ - timedelta(days=1)
+    if kind == "weekly":
+        parsed = _parse_weekly(value)
+        if parsed is None:
+            return None
+        weekday, at = parsed
+        days_back = (now.weekday() - weekday) % 7
+        occ = datetime.combine(now.date() - timedelta(days=days_back),
+                               at, tzinfo=now.tzinfo)
+        return occ if occ <= now else occ - timedelta(days=7)
+    if kind == "cron":
+        parsed = _cron_parse(value)
+        if parsed is None:
+            return None
+        candidate = now.replace(second=0, microsecond=0)
+        limit = now - _CATCHUP_GRACE["cron"]
+        while candidate >= limit:
+            if _cron_matches_parsed(parsed, candidate):
+                return candidate
+            candidate -= timedelta(minutes=1)
+        return None
+    return None
+
+
 def is_due(row, now: datetime | None = None) -> bool:
     """Is this task due right now? Disabled tasks are never due.
     Phase 2: only a time ('schedule') trigger is ever time-due —
     a Gmail or webhook trigger fires on its event, never from the
-    time loop, whatever its stored schedule columns say."""
+    time loop, whatever its stored schedule columns say.
+    G4+G12: daily/weekly/cron ka missed run grace ke andar ek baar
+    catch-up chalega (Dot band tha to kaam khoya nahi); baseline
+    last_run/created se pehle ka occurrence kabhi nahi chalega."""
     if not row["enabled"]:
         return False
     if _col(row, "trigger_kind", "schedule") != "schedule":
@@ -501,45 +555,23 @@ def is_due(row, now: datetime | None = None) -> bool:
     now = now or _now()
     if now.tzinfo is None:
         now = now.astimezone()
-    last = None
-    if row["last_run_at"]:
-        try:
-            last = datetime.fromisoformat(row["last_run_at"])
-            if last.tzinfo is None:
-                last = last.astimezone()
-        except ValueError:
-            last = None
+    last = _parse_ts(row["last_run_at"])
     kind = row["schedule_kind"]
-    if kind == "daily":
-        at = _parse_daily(row["schedule_value"])
-        if at is None:
+    if kind in _CATCHUP_GRACE:
+        occ = _last_occurrence(kind, row["schedule_value"], now)
+        if occ is None:
             return False
-        due_today = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
-        if now < due_today:
-            return False
-        return not (last is not None and last.date() >= now.date())
-    if kind == "weekly":
-        parsed = _parse_weekly(row["schedule_value"])
-        if parsed is None:
-            return False
-        weekday, at = parsed
-        if now.weekday() != weekday:
-            return False
-        due_today = datetime.combine(now.date(), at, tzinfo=now.tzinfo)
-        if now < due_today:
-            return False
-        return not (last is not None and last.date() >= now.date())
-    if kind == "cron":
-        if not _cron_matches(row["schedule_value"], now):
-            return False
-        # Once per matching minute — the loop polls every minute, and
-        # a run takes most of it, so this also stops a second sweep
-        # in the same minute from firing the same job twice.
-        if last is not None:
-            minute_start = now.replace(second=0, microsecond=0)
-            if last >= minute_start:
-                return False
-        return True
+        baseline = max([t for t in (last, _parse_ts(
+            _col(row, "created_at", None))) if t is not None],
+            default=None)
+        if baseline is None:
+            # Baseline unknown (purani/test row): sirf on-time chalega,
+            # catch-up ka daava bina saboot nahi.
+            if kind == "cron":
+                return occ == now.replace(second=0, microsecond=0)
+            return occ.date() == now.date()
+        return (occ > baseline
+                and now - occ <= _CATCHUP_GRACE[kind])
     if kind == "interval":
         try:
             minutes = int(row["schedule_value"])
@@ -557,7 +589,6 @@ def is_due(row, now: datetime | None = None) -> bool:
         # One time only: it has never run.
         return last is None
     return False
-
 
 def next_due(task, now: datetime | None = None) -> datetime | None:
     """When this task fires next — for the Triggers page calendar.
@@ -885,10 +916,11 @@ async def scheduler_loop(app, poll_seconds: int = 60) -> None:
                                 app.state.adapter, app.state.skills)
         except asyncio.CancelledError:
             raise
-        except (sqlite3.Error, IndexError, AttributeError):
+        except Exception:  # noqa: BLE001, S110 — loop kabhi marna nahi chahiye
             # A failed sweep must never kill the loop — the next
-            # minute tries again, and the failure is in the audit log
-            # via run_task. Nothing here may raise.
+            # minute tries again. Pehle sirf 3 exception type pakde
+            # jate the; koi aur error loop ko hamesha ke liye maar
+            # deta tha aur scheduler chup-chaap band ho jata tha.
             pass
         await asyncio.sleep(poll_seconds)
 
