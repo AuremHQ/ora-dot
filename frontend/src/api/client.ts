@@ -1605,6 +1605,23 @@ export const api = {
         temporary,
       }),
     }),
+  // Vision link (2026-12-16): attached/camera photo ke bytes PC par
+  // save hote hain; jawab ka path chat message ke marker me jata hai
+  // aur vision_read_image tool use padhta hai (OCR, no download).
+  chatImageUpload: async (file: File) => {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 0x8000) {
+      bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    }
+    return req<{ ok: boolean; path?: string; name?: string; size?: number; error?: string }>(
+      "/api/chat/image-attachment",
+      {
+        method: "POST",
+        body: JSON.stringify({ filename: file.name, content_base64: btoa(bin) }),
+      },
+    );
+  },
   chatRun: (run_id: string) => req<ChatRun>(`/api/chat/runs/${run_id}`),
   chatStop: (run_id: string) =>
     req<StopResult>(`/api/chat/runs/${run_id}/stop`, { method: "POST" }),

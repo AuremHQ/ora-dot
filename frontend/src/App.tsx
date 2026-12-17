@@ -114,14 +114,18 @@ const RUN_STEPS = ["Queued", "Reading documents", "Generating"];
  * pasted, or picked into the chat, shown as a preview chip above
  * the composer before send. destination "message" sends the file
  * with this turn only; "documents" saves it as a Document at send
- * (.txt/.md only — the Documents store takes text). Images are
- * thumbnails only: the text model cannot see image content yet,
- * and the turn says so plainly. */
+ * (.txt/.md only — the Documents store takes text). Images keep
+ * their File: at send the bytes upload to the PC
+ * (/api/chat/image-attachment) and the saved path rides in the
+ * message marker, so the vision_read_image tool can OCR the photo
+ * (Windows built-in, no download). Pehle bytes browser se bahar
+ * jate hi nahi the — wahi toota link tha (2026-12-16). */
 interface Attachment {
   name: string;
   size: number;
   kind: "text" | "image";
   content: string;
+  file?: File;
   thumbUrl?: string;
   width?: number;
   height?: number;
@@ -1887,17 +1891,36 @@ function AppMain() {
       return;
     }
     // "Just this message" files ride with this turn only: text
-    // contents are appended; images are only a note — the text
-    // model cannot see image content yet, and the turn says so.
+    // contents are appended; image bytes upload to the PC first
+    // and the saved path rides in the marker, so the
+    // vision_read_image tool reads the photo (OCR, no download).
+    // Upload fail ho to marker sach bolta hai — photo Dot tak
+    // nahi pahunchi, andaza nahi.
     let composed = text;
     if (inline.length > 0) {
-      const parts = inline.map((a) =>
-        a.kind === "image"
-          ? `[Attached image: ${a.name}` +
-            (a.width && a.height ? ` (${a.width}×${a.height}` : "") +
-            `, ${formatBytes(a.size)}) — the text model cannot see images yet]`
-          : `--- attached file: ${a.name} ---\n${a.content}`,
-      );
+      const parts: string[] = [];
+      for (const a of inline) {
+        if (a.kind !== "image") {
+          parts.push(`--- attached file: ${a.name} ---\n${a.content}`);
+          continue;
+        }
+        let savedPath = "";
+        if (a.file) {
+          try {
+            const r = await api.chatImageUpload(a.file);
+            if (r.ok && r.path) savedPath = r.path;
+          } catch {
+            savedPath = "";
+          }
+        }
+        parts.push(
+          savedPath
+            ? `[Attached image: ${a.name}` +
+              (a.width && a.height ? ` (${a.width}×${a.height}, ${formatBytes(a.size)})` : "") +
+              ` — saved on this PC at ${savedPath}. Use the vision_read_image tool on that exact path to read it.]`
+            : `[Attached image: ${a.name} — upload to this PC failed, so Dot cannot read this photo. Say so plainly; do not guess what it shows.]`,
+        );
+      }
       composed = [text, "[Attached files]", ...parts]
         .filter(Boolean)
         .join("\n\n");
@@ -2073,6 +2096,7 @@ function AppMain() {
               size: f.size,
               kind: "image",
               content: "",
+              file: f,
               thumbUrl,
               width: dims?.width,
               height: dims?.height,

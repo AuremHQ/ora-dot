@@ -191,9 +191,14 @@ CAMERA_RULE = (
     "photo into the chat as an attachment. "
     "Never say you have no camera access or ability. "
     "Camera (live feed) "
-    "and vision (understanding a photo) are different: for "
-    "whether you can understand an attached photo, answer from "
-    "the skill list, and never claim you saw a photo you did "
+    "and vision (understanding a photo) are different: an "
+    "attached photo is saved on this PC and read with the "
+    "vision_read_image tool — OCR text works with no download "
+    "(Windows built-in engine). A scene description needs the "
+    "local vision model; if the tool says that model is missing, "
+    "repeat that honestly (model name, download size, download "
+    "needs Teji's GO) and give the OCR text. Never say you have "
+    "no vision ability, and never claim you saw a photo you did "
     "not actually process."
 )
 
@@ -247,6 +252,11 @@ _TOOL_CAPABILITY_WORDS = {
     "schedule_task": "schedule a task to run later",
     "media_banner": "make a banner from an existing image",
     "media_image_resize": "resize an existing image",
+    "vision_read_image": "read an attached photo or screenshot "
+                         "(OCR text with the Windows built-in "
+                         "engine, no download; a scene description "
+                         "only when the local vision model is on "
+                         "the PC — otherwise it says so honestly)",
     "media_video_trim": "trim an existing video file",
     "media_audio_trim": "trim an existing audio file",
     "gmail_search": "search Gmail",
@@ -1532,6 +1542,19 @@ async def _run_chat_async_core(
                 "Documents in the store — use search_documents to find "
                 "one, read_file to read it:\n" + lines
             )
+    if not _member:
+        # Vision link (2026-12-16): attached image asal me tool tak
+        # pahunche — marker wali attachment yahin OCR se padh kar
+        # context me jati hai, model ke tool-call bharose nahi.
+        # Bina attachment ke block khali hai (prompt byte-identical).
+        # Member turn par kabhi nahi (G1: owner PC band hai).
+        with contextlib.suppress(Exception):
+            from .vision import chat_link as _vision_link
+
+            _vision_block = await asyncio.to_thread(
+                _vision_link.attachment_context, settings, message)
+            if _vision_block:
+                context_parts.append(_vision_block)
     if not _member and skill.name in ("notes-organize", "workspace-plan"):
         note_rows = notes.list_notes(db)[:30]
         if note_rows:
