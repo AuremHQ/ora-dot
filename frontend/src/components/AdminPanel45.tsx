@@ -4,6 +4,12 @@
 // it inherits the app theme exactly as-is.
 import { useEffect, useState } from "react";
 
+type BackupStatus = {
+  configured: boolean; backups: number; latest: string | null;
+  retention_days: number; last_error?: string; delete_semantics?: string;
+};
+type ChatMessage = { role: string; text: string };
+
 type AdminUser = {
   user_id: string; email: string; role: string; status: string;
   quota_bytes: number; used_bytes: number; active_sessions: number;
@@ -32,7 +38,7 @@ export default function AdminPanel45() {
   const [error, setError] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [notice, setNotice] = useState("");
-  const [backup, setBackup] = useState<any>(null);
+  const [backup, setBackup] = useState<BackupStatus | null>(null);
 
   const load = () =>
     fetch("/api/admin45/users")
@@ -64,7 +70,7 @@ export default function AdminPanel45() {
     act(() => post(`/api/admin45/users/${u.user_id}/chat`,
                    { reason, disclosure_ack: true })
               .then((d) => window.alert(
-                d.messages.map((m: any) => `${m.role}: ${m.text}`).join("\n")
+                d.messages.map((m: ChatMessage) => `${m.role}: ${m.text}`).join("\n")
                 || "(no messages)")),
         "Chat access recorded in audit log.");
   };

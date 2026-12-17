@@ -62,7 +62,7 @@ describe("credential secret through the real app (CV-4)", () => {
     const first = render(<App />);
     const box = (await screen.findByLabelText(/token or key/i)) as HTMLInputElement;
     fireEvent.change(box, { target: { value: SECRET } });
-    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save token/i }));
     await waitFor(() => expect(calls.some((c) => c.path === "/api/vault/card-credential")).toBe(true));
     await screen.findByText(/Token works/);
 
