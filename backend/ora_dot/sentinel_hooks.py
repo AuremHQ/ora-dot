@@ -433,6 +433,24 @@ def observe_tool_result(settings, db, name, result, audit_events=True):
         return None
 
 
+def observe_tool_rounds_exhausted(settings, db, *, tools_ran):
+    """Agent burned every tool round without answering (Dec 16
+    screenshot). This is a reproduced, tool-confirmed failure, so
+    it becomes a WAITING job — the draft-fix lane input — instead
+    of vanishing into a dead-end chat reply. Observe/draft only:
+    no code is touched here."""
+    return _emit(
+        {"error_class": "tool", "kind": "tool_rounds_exhausted",
+         "component": "agent",
+         "title": "Tool rounds exhausted before answer",
+         "message": (f"agent used all tool rounds "
+                     f"({tools_ran} tool call(s) ran) and still "
+                     f"had no answer; batch/continuation needed"),
+         "severity": "error", "source": "tool"},
+        settings=settings, db=db, reproduced=True,
+        confirmation_source="tool", dedupe_seconds=0)
+
+
 def observe_runtime_error(settings, db, *, component, title, message):
     return _emit(
         {"error_class": "runtime", "kind": "runtime_error",

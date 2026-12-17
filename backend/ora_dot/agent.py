@@ -2139,9 +2139,37 @@ async def _run_chat_async_core(
                     "you to approve each step before it runs."
                 )
             else:
-                reply = (claim_guard.summarize_actions(actions)
-                         + " — the tool rounds ran out before I could "
-                           "answer.")
+                # Dec 16 screenshot: rounds exhausted used to
+                # dead-end with "tool rounds ran out" and the work
+                # done so far was thrown away. Now: Sentinel gets a
+                # waiting job (draft-fix lane input) and the model
+                # gets ONE final no-tools synthesis call — findings
+                # so far, what remains, how to continue.
+                if persist:
+                    sentinel_hooks.observe_tool_rounds_exhausted(
+                        settings, db, tools_ran=len(actions))
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Tool rounds khatam ho gaye hain, ab koi tool "
+                        "nahi chalega. Upar ke tool results se abhi "
+                        "jawab do: (1) ab tak kya scan/check hua aur "
+                        "kya mila (bug list agar hai), (2) kya bacha "
+                        "hai, (3) aakhri line me likho ke continue "
+                        "bolne par bacha kaam wahi se aage badhega. "
+                        "Jo check nahi hua uska bug claim mat karo.")})
+                try:
+                    final = await _call_adapter(
+                        adapter, messages, [], run,
+                        model=chat_model, settings=settings)
+                    reply = (final.get("content", "") or "").strip()
+                except Exception:  # noqa: BLE001 — synthesis is best-effort
+                    reply = ""
+                if not reply:
+                    reply = (claim_guard.summarize_actions(actions)
+                             + " — itna kaam ho gaya hai, bacha kaam "
+                               "continue bolne par wahi se aage "
+                               "badhega.")
     except RunCancelled:
         # Lane A (1.15): the partial reply is kept, with the
         # cancellation marker — readable, but never a finished answer.
