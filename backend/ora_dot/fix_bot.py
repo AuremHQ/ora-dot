@@ -1,82 +1,318 @@
-"""Fix Bot event store (Lane 2 minimal compatible version).
+"""Fix Bot — instant catch (Dec 17).
 
-NOTE: Lane 1 owns the real fix bot; its fix_bot.py wins at merge.
-This in-memory bounded version exists only so the status API and
-the chat card work standalone in this tree. Same contract:
+Chain: tool/command error -> turant (instantly) a fix-bot event ->
+for PowerShell compound-command mangling, an auto-retry as simple
+commands with corrected quoting -> fixed / could_not_fix.
 
-  record(tool, title, step, status, detail) -> event dict
-  update(event_id, status=..., step=..., detail=...) -> event|None
-  recent(limit) -> [event, ...] newest first
-  clear() -> None (tests)
+Contract (other lanes depend on this):
+    record(event: dict) -> dict
+    recent(limit=20) -> list[dict]      (newest first)
+    update(event_id, **fields) -> dict | None
+    clear_for_tests() -> None
 
-Event: {id, ts, tool, title, step, status, detail}
-status in caught|fixing|retrying|fixed|could_not_fix|needs_approval
+Event fields: id, ts (epoch float), tool, title, step, status
+(caught|fixing|retrying|fixed|could_not_fix|needs_approval),
+detail (scrubbed via audit.redact + provider-token shapes,
+capped 500, no secrets).
+
+In-memory, bounded 50, thread-safe, FAIL-OPEN: nothing here ever
+raises into the tool path. Events are a live feed, not the audit
+log — the audit log stays the record of every action.
+
+Shell-mangling retry safety: a piece is auto-retried ONLY when
+guard.classify(shell_run.guard_text(piece as powershell)) == "read"
+for EVERY piece. One mutating/dangerous piece -> needs_approval,
+no retry at all; the approval gate is untouched. Max 1 retry
+round, max 5 pieces. On failure the ORIGINAL error is preserved.
 """
 
+import contextlib
+import re
 import threading
 import time
 import uuid
+from collections import deque
+
+from . import audit, guard, shell_run
 
 STATUSES = ("caught", "fixing", "retrying", "fixed",
             "could_not_fix", "needs_approval")
 MAX_EVENTS = 50
-_MAX_FIELD = 500
+MAX_PIECES = 5
+_DETAIL_CAP = 500
+
+# audit.redact covers key=value / Bearer / cookie shapes; a bare
+# provider key in free text needs these too (same set sentinel
+# hooks scrub with). Whole pair goes, key name included.
+_SECRET_SHAPE = re.compile(
+    r"(?i)(\b(?:key|token|secret|password|passwd)\s*[:=]\s*)\S+"
+    r"|\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}|odd_[A-Za-z0-9_-]{10,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b")
 
 _lock = threading.Lock()
-_events: list[dict] = []
+_events: deque = deque(maxlen=MAX_EVENTS)
 
 
-def _clean(value) -> str:
-    return str(value or "")[:_MAX_FIELD]
+def _scrub(value, cap=_DETAIL_CAP) -> str:
+    try:
+        text = _SECRET_SHAPE.sub("[REDACTED]",
+                                 audit.redact(str(value or "")))
+    except Exception:  # noqa: BLE001 — fail-open
+        text = str(value or "")
+    return text[:cap]
 
 
-def record(tool="", title="", step="", status="caught",
-           detail="", **_extra) -> dict:
+def _clean(event: dict) -> dict:
+    status = str(event.get("status") or "caught")
     if status not in STATUSES:
         status = "caught"
-    event = {
-        "id": uuid.uuid4().hex[:12],
-        "ts": time.time(),
-        "tool": _clean(tool),
-        "title": _clean(title),
-        "step": _clean(step),
-        "status": status,
-        "detail": _clean(detail),
-    }
-    with _lock:
-        _events.append(event)
-        del _events[:-MAX_EVENTS]
-    return dict(event)
-
-
-def update(event_id, status=None, step=None, detail=None,
-           title=None, **_extra):
-    with _lock:
-        for event in _events:
-            if event["id"] == event_id:
-                if status in STATUSES:
-                    event["status"] = status
-                if step is not None:
-                    event["step"] = _clean(step)
-                if detail is not None:
-                    event["detail"] = _clean(detail)
-                if title is not None:
-                    event["title"] = _clean(title)
-                event["ts"] = time.time()
-                return dict(event)
-    return None
-
-
-def recent(limit=10) -> list[dict]:
     try:
-        limit = max(0, min(int(limit), MAX_EVENTS))
+        ts = float(event.get("ts"))
     except (TypeError, ValueError):
-        limit = 10
+        ts = time.time()
+    return {
+        "id": str(event.get("id") or uuid.uuid4().hex[:12]),
+        "ts": ts,
+        "tool": _scrub(event.get("tool"), 80),
+        "title": _scrub(event.get("title"), 200),
+        "step": _scrub(event.get("step"), 80),
+        "status": status,
+        "detail": _scrub(event.get("detail")),
+    }
+
+
+def record(event=None, tool="", title="", step="",
+           status="caught", detail="", **_extra) -> dict:
+    """Record one fix-bot event instantly. Never raises.
+
+    Both contracts: record({...}) (instant catch) and
+    record(tool=..., title=..., step=..., status=..., detail=...)
+    (status-card API, merged in main via PR #266)."""
+    try:
+        if not isinstance(event, dict):
+            event = {"tool": event if isinstance(event, str) else tool,
+                     "title": title, "step": step,
+                     "status": status, "detail": detail}
+        clean = _clean(event)
+        with _lock:
+            _events.append(clean)
+        return dict(clean)
+    except Exception:  # noqa: BLE001 — fail-open, never break a tool
+        return {"id": "", "ts": time.time(), "tool": "", "title": "",
+                "step": "", "status": "caught", "detail": ""}
+
+
+def recent(limit: int = 20) -> list[dict]:
+    """Newest first, at most ``limit`` (clamped 0..50)."""
+    try:
+        n = max(0, min(int(limit), MAX_EVENTS))
+    except (TypeError, ValueError):
+        n = 20
     with _lock:
-        return [dict(e) for e in reversed(_events[-limit:])] \
-            if limit else []
+        return [dict(e) for e in list(_events)[-n:]][::-1] if n else []
 
 
-def clear() -> None:
+def update(event_id, **fields) -> dict | None:
+    """Update one event in place (id/ts are identity, kept).
+    Returns the updated copy, or None when unknown. Never raises."""
+    try:
+        with _lock:
+            for event in _events:
+                if event["id"] == str(event_id):
+                    merged = {**event, **fields,
+                              "id": event["id"], "ts": event["ts"]}
+                    event.update(_clean(merged))
+                    return dict(event)
+        return None
+    except Exception:  # noqa: BLE001 — fail-open
+        return None
+
+
+def clear_for_tests() -> None:
     with _lock:
         _events.clear()
+
+
+# Status-card API contract name (PR #266).
+clear = clear_for_tests
+
+
+# ---- instant catch: final tool result -----------------------------------
+
+def observe_tool_result(name, result, audit_events=True) -> dict | None:
+    """Catch a real tool failure the moment it lands. Decisions are
+    not errors: needs-approval / held / refused / paused are
+    skipped, exactly like sentinel hooks. ``audit_events=False``
+    (temporary chat) suppresses fix bot like the audit log. A
+    result already carrying a fix_bot event (shell retry outcome)
+    is not double-recorded. Never raises."""
+    try:
+        if not audit_events or not isinstance(result, dict):
+            return None
+        if result.get("ok") is not False:
+            return None
+        if (result.get("held_for_review") or result.get("refused_by")
+                or result.get("paused")):
+            return None
+        error = str(result.get("error") or result.get("output") or "")
+        if result.get("approval_id") and "needs approval" in error:
+            return None
+        if isinstance(result.get("fix_bot"), dict) \
+                and result["fix_bot"].get("id"):
+            return None
+        return record({
+            "tool": str(name), "title": f"Tool failed: {name}",
+            "step": "caught", "status": "caught",
+            "detail": error or f"tool {name} returned ok=False "
+                               "without an error message"})
+    except Exception:  # noqa: BLE001 — chat must never break
+        return None
+
+
+# ---- PowerShell compound mangling: detect, split, retry ------------------
+
+_MANGLING = re.compile(
+    r"was unexpected at this time|ParserError|Missing closing"
+    r"|Missing expression after|Missing argument in parameter list"
+    r"|The string is missing the terminator"
+    r"|Unexpected token .* in expression or statement",
+    re.IGNORECASE)
+
+
+def is_shell_mangling(result) -> bool:
+    """True when a shell result smells like quoting/compound
+    mangling (cmd.exe choking on PowerShell, ParserError, …),
+    not a plain command failure."""
+    if not isinstance(result, dict) or result.get("ok") is not False:
+        return False
+    text = " ".join(str(result.get(k) or "")
+                    for k in ("error", "output", "stderr"))
+    return bool(_MANGLING.search(text))
+
+
+def correct_quoting(piece: str) -> str:
+    """Unescape stray \\" (and \\') a model spliced into a plain
+    command — inside a PowerShell -Command argument they are
+    literal backslash-quote and break the parse."""
+    return str(piece or "").replace('\\"', '"').replace("\\'", "'")
+
+
+def split_simple_commands(command: str) -> list[str]:
+    """Split a compound command into simple commands on TOP-LEVEL
+    ``;``, ``&&``, ``||`` and ``|`` only — separators inside
+    quotes or ()/{} /[] nesting stay part of their piece."""
+    text = str(command or "")
+    parts: list[str] = []
+    buf: list[str] = []
+    quote = ""
+    depth = 0
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+            buf.append(ch)
+        elif ch in "({[":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")}]":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif depth == 0 and ch == ";":
+            _push(parts, buf)
+            buf = []
+        elif depth == 0 and ch in "&|" and text[i:i + 2] in ("&&", "||"):
+            _push(parts, buf)
+            buf = []
+            i += 1
+        elif depth == 0 and ch == "|":
+            _push(parts, buf)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    _push(parts, buf)
+    return parts
+
+
+def _push(parts: list[str], buf: list[str]) -> None:
+    piece = "".join(buf).strip()
+    if piece:
+        parts.append(piece)
+
+
+def retry_shell_mangling(settings, command, args, original) -> dict:
+    """One retry round for a mangled compound command: split into
+    simple commands, correct quoting, run each via PowerShell.
+    Read-only pieces ONLY (see module safety rule). Returns the
+    result to hand back — fixed (ok + fix_bot note), or the
+    ORIGINAL result untouched apart from the fix_bot note.
+    Never raises."""
+    args = args or {}
+    seed = {
+        "tool": "shell", "title": "Shell command mangled — fixing",
+        "step": "caught", "status": "caught",
+        "detail": str(original.get("error")
+                      or original.get("output") or "")}
+    # Temporary chat (audit suppressed): the retry may still run,
+    # but no fix-bot event is kept — same rule as the audit log.
+    event = _clean(seed) if audit.audit_suppressed() else record(seed)
+    try:
+        pieces = [correct_quoting(p)
+                  for p in split_simple_commands(command)]
+        if not pieces or len(pieces) > MAX_PIECES:
+            return _finish(original, event, "could_not_fix",
+                           f"{len(pieces)} simple commands "
+                           f"(max {MAX_PIECES}) — not retried")
+        for piece in pieces:
+            risk = guard.classify(shell_run.guard_text(
+                {"command": piece, "shell": "powershell"}))
+            if risk != "read":
+                return _finish(
+                    original, event, "needs_approval",
+                    f"retry piece is not read-only ({risk}) — "
+                    "approval needed, nothing retried")
+        update(event["id"], status="retrying", step="retry",
+               detail=f"retrying {len(pieces)} simple command(s) "
+                      "via PowerShell")
+        outputs = []
+        for piece in pieces:
+            r = shell_run.run(
+                settings, piece, cwd=args.get("cwd"),
+                timeout_s=args.get("timeout_s"), shell="powershell")
+            if not r.get("ok"):
+                return _finish(
+                    original, event, "could_not_fix",
+                    "retry piece failed: "
+                    + str(r.get("error") or r.get("output") or ""))
+            if r.get("output"):
+                outputs.append(str(r["output"]).rstrip("\n"))
+        fixed = {**original, "ok": True, "returncode": 0,
+                 "output": "\n".join(outputs)}
+        fixed.pop("error", None)
+        return _finish(fixed, event, "fixed",
+                       f"{len(pieces)} simple command(s) ran clean "
+                       "via PowerShell")
+    except Exception as e:  # noqa: BLE001 — fail-open to original
+        return _finish(original, event, "could_not_fix",
+                       f"fix bot retry error: {type(e).__name__}")
+
+
+def _finish(result, event, status, detail) -> dict:
+    updated = update(event["id"], status=status, step=status,
+                     detail=detail) or event
+    out = dict(result)
+    out["fix_bot"] = {"id": updated["id"], "status": status,
+                      "note": _scrub(detail, 200)}
+    with contextlib.suppress(Exception):
+        if status == "fixed":
+            out["fix_bot_note"] = (
+                "Fix bot: the compound command was mangled, so it "
+                "was split into simple commands and retried via "
+                "PowerShell — fixed.")
+    return out
