@@ -83,6 +83,7 @@ import StructuredAnswer, {
   sourcesFromActions,
 } from "./components/StructuredAnswer";
 import ForgeProgressPopup from "./components/ForgeProgressPopup";
+import FixBotCard from "./components/FixBotCard";
 import OnlineLight from "./components/OnlineLight";
 import CameraPopup from "./components/CameraPopup";
 import StudioPane from "./components/StudioPane";
@@ -4276,6 +4277,7 @@ function AppMain() {
       {/* Forge progress (Teji 2026-12-16): gap fill hote waqt
           top-middle compact popup, finish par vanish. */}
       <ForgeProgressPopup />
+      <FixBotCard />
       {/* Corner online light (Teji 2026-12-17): real /api/health
           heartbeat, green/yellow/red, hamesha corner me. */}
       <OnlineLight />

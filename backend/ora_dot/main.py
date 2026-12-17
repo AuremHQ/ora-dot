@@ -78,6 +78,7 @@ from .auth_shell import register_auth_shell_routes
 from .config import settings
 from .database import Database
 from .demo_invoices import router as demo_invoices_router
+from .fix_bot_api import fix_bot_router
 from .forge.api import router as forge_router
 from .models import OllamaAdapter
 from .pwa_icons import pwa_icons_router
@@ -277,6 +278,8 @@ def create_app() -> FastAPI:
     app.include_router(forge_router)
     # Sentinel S0: owner-only OBSERVE digest/events/pause/resume.
     app.include_router(sentinel_router)
+    # Fix Bot status card: owner-only GET /api/fix-bot/status.
+    app.include_router(fix_bot_router)
     # Teji's Dot logo as the PWA / home-screen PNG icons
     # (public paths in access.py; must precede the static mount).
     app.include_router(pwa_icons_router())
