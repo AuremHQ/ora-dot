@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import threading
 
-_ACTIVE = ("queued", "running", "paused_yield")
 _loops: dict[str, object] = {}
 _lock = threading.Lock()
 
@@ -58,19 +57,17 @@ def start_forge_for_gap(result, message: str, *, settings=None,
     """ABILITY_MISSING gap ke liye forge job submit karo.
 
     Returns job dict, ya None jab opt-out ho / loop na bane.
-    Duplicate: wahi ability ka active job pehle se ho to wahi
-    wapas — har turn naya job nahi."""
+    Duplicate ka faisla ForgeLoop ka gap-hash UNIQUE claim karta
+    hai (INSERT OR IGNORE) — yahan status() padh kar check karna
+    check-then-act race tha: 2 simultaneous message dono check
+    pass karke 2 job bana dete the (Fix5). Wahi ability ka
+    active job ho to submit wahi job wapas karta hai, audit
+    entry "forge_duplicate_skipped" ke saath."""
     if loop is None:
         if settings is None or adapter is None:
             return None
         loop = get_loop(settings, adapter)
-    status = loop.status()
-    if status.get("opt_out"):
+    if loop.status().get("opt_out"):
         return None
-    description = _description(result, message)
-    reason = result.reason
-    for job in status.get("jobs", []):
-        if (job.get("status") in _ACTIVE
-                and str(job.get("description", "")).startswith(reason)):
-            return job
-    return loop.submit(result.id, description, source="user")
+    return loop.submit(result.id, _description(result, message),
+                       source="user")

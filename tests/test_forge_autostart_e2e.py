@@ -53,32 +53,36 @@ def test_forbidden_never_starts_forge():
     assert started == []
 
 
-def test_bridge_dedupes_same_gap():
+def test_bridge_dedupes_same_gap(tmp_path):
+    # Fix5: dedupe ab bridge ke check-then-act me nahi, ForgeLoop
+    # ke gap-hash UNIQUE claim me hai — isliye asal loop, fake nahi.
+    import threading
+
     from ora_dot import forge_bridge
+    from ora_dot.forge.loop import ForgeLoop
+    from ora_dot.forge.registry import SkillRegistry
 
-    class FakeLoop:
-        def __init__(self):
-            self.jobs = []
-
-        def status(self):
-            return {"jobs": list(self.jobs), "opt_out": False}
-
-        def submit(self, gap_id, description, source="user",
-                   external_text=""):
-            job = {"id": f"forge-{len(self.jobs)}", "gap_id": gap_id,
-                   "description": description, "status": "queued"}
-            self.jobs.append(job)
-            return dict(job)
-
-    loop = FakeLoop()
-    r1 = gd.classify_gap("image dekho attach hai",
-                         reply="I cannot see images.", registry={})
-    r2 = gd.classify_gap("banao vision",
-                         reply="I cannot see images.", registry={})
-    j1 = forge_bridge.start_forge_for_gap(r1, "image dekho", loop=loop)
-    j2 = forge_bridge.start_forge_for_gap(r2, "banao", loop=loop)
-    assert j1["id"] == j2["id"]          # wahi job, duplicate nahi
-    assert len(loop.jobs) == 1
+    release = threading.Event()
+    loop = ForgeLoop(
+        SkillRegistry(tmp_path / "forge.sqlite3"),
+        tmp_path / "forge-state.json",
+        lambda prompt: (release.wait(timeout=10), {})[1])
+    try:
+        r1 = gd.classify_gap("image dekho attach hai",
+                             reply="I cannot see images.",
+                             registry={})
+        r2 = gd.classify_gap("banao vision",
+                             reply="I cannot see images.",
+                             registry={})
+        assert r1.id != r2.id    # har check ka naya uuid gap_id
+        j1 = forge_bridge.start_forge_for_gap(r1, "image dekho",
+                                              loop=loop)
+        j2 = forge_bridge.start_forge_for_gap(r2, "banao", loop=loop)
+        assert j1["id"] == j2["id"]      # wahi job, duplicate nahi
+        assert len(loop.status()["jobs"]) == 1
+    finally:
+        release.set()
+        loop.stop()
 
 
 def test_existing_vision_skills_recognised():
