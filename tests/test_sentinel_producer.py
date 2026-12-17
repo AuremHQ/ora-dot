@@ -355,3 +355,86 @@ def test_producer_fast_lane_small_model_chat_model_untouched():
     assert settings.model == "Qwen4-35B-A3B-abliterated"
     assert _MAX_CONTEXT_FILES <= 2
     assert _MAX_CONTEXT_BYTES <= 3000
+
+
+class ResidentModel(FakeModel):
+    """FakeModel + Ollama /api/ps residency shape."""
+
+    def __init__(self, replies, resident):
+        super().__init__(replies)
+        self.model = "qwen3:8b"
+        self._resident = resident
+
+    def ps(self):
+        return [{"name": name} for name in self._resident]
+
+
+def test_gate_defers_when_other_model_resident_fast_not_loaded(tmp_path):
+    # G2 live proof 2026-12-17 after #270: qwen3:8b tiny probe
+    # 180s timeout, ollama ps sirf Qwen4 31.27GB, RAM free
+    # 2.82/31.43GB; idle tick bhi 300.1s timeout, draft null.
+    # Producer must DEFER before claim (attempt burn nahi) jab
+    # dusra bada model resident hai aur fast model loaded nahi.
+    data, repo = _setup(tmp_path)
+    model = ResidentModel([GOOD], ["Qwen4-35B-A3B-abliterated"])
+    r = run_sentinel_once(SentinelFixer(data, repo),
+                          ModelProducer(model))
+    assert r["status"] == "deferred", r
+    assert r["draft_pr"] is None
+    assert "resident" in r["reason"]
+    assert model.calls == []
+    rec = _record(data)
+    assert rec.get("status", "waiting") == "waiting"
+    assert rec.get("attempts", 0) == 0
+
+
+def test_gate_defers_when_chat_queue_busy_even_if_fast_resident(tmp_path):
+    # Chat queue busy = producer Ollama ki single lane me chat ke
+    # peeche queue hoga (300s timeout proof). Claim se pehle
+    # defer, attempt burn nahi.
+    data, repo = _setup(tmp_path)
+    model = ResidentModel([GOOD], ["qwen3:8b"])
+    producer = ModelProducer(model, busy_check=lambda: True)
+    r = run_sentinel_once(SentinelFixer(data, repo), producer)
+    assert r["status"] == "deferred", r
+    assert "queue" in r["reason"]
+    assert model.calls == []
+    rec = _record(data)
+    assert rec.get("status", "waiting") == "waiting"
+    assert rec.get("attempts", 0) == 0
+
+
+def test_gate_idle_and_fast_resident_proceeds(tmp_path):
+    data, repo = _setup(tmp_path)
+    model = ResidentModel([GOOD], ["qwen3:8b"])
+    producer = ModelProducer(model, busy_check=lambda: False)
+    r = run_sentinel_once(SentinelFixer(data, repo), producer)
+    assert r["status"] == "draft_ready", r
+    assert len(model.calls) == 1
+
+
+def test_producer_num_predict_cap_and_keep_alive_chat_untouched():
+    # Output unbounded tha: slow CPU generation timeout tak ja
+    # sakti thi. Producer-only num_predict cap + chhota
+    # keep_alive (residency hold, RAM jald free); chat adapter
+    # payload me num_predict nahi, temp lock untouched.
+    from types import SimpleNamespace
+
+    from ora_dot.models import OllamaAdapter
+    from ora_dot.sentinel_producer import _MODEL_NUM_PREDICT
+    settings = SimpleNamespace(
+        ollama_url="http://127.0.0.1:11434",
+        model="Qwen4-35B-A3B-abliterated",
+        chat_timeout_seconds=300.0, num_ctx=32768, num_gpu=-1,
+        keep_alive="30m")
+    producer = ModelProducer.from_settings(settings)
+    assert 0 < _MODEL_NUM_PREDICT <= 1024
+    assert producer.adapter.num_predict == _MODEL_NUM_PREDICT
+    opts = producer.adapter._request_options()
+    assert opts["num_predict"] == _MODEL_NUM_PREDICT
+    assert opts["temperature"] == 0 and opts["top_p"] == 1.0
+    assert producer.adapter.keep_alive == "10m"
+    chat = OllamaAdapter(settings)
+    assert "num_predict" not in chat._request_options()
+    assert chat.keep_alive == "30m"
+    assert settings.model == "Qwen4-35B-A3B-abliterated"

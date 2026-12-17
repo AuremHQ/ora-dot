@@ -36,7 +36,7 @@ from .sentinel_producer import ModelProducer, run_sentinel_once
 
 DEFAULT_MAX_JOBS = 6
 _STOP_STATUSES = {"no_job", "paused", "disabled", "busy", "error",
-                  "waiting"}
+                  "waiting", "deferred"}
 _LOOP_TASK = None
 
 
@@ -107,7 +107,7 @@ class SentinelCaller:
         while len(results) < max_jobs:
             result = self.tick(trigger=trigger)
             if result["status"] in ("no_job", "paused", "disabled",
-                                    "busy"):
+                                    "busy", "deferred"):
                 return {"processed": len(results), "results": results,
                         "stopped": result["status"], "capped": False}
             results.append(result)
@@ -141,12 +141,20 @@ def build_caller(settings, db=None, repo_root=None):
 
 def get_or_create_caller(app):
     """One caller per app (app.state.sentinel_caller; tests and
-    the API inject there)."""
+    the API inject there). Chat queue-busy signal har baar
+    wire hota hai: app.state.runs.any_running() producer ke
+    idle gate tak — queue busy ho to Sentinel claim hi nahi
+    karta, attempt burn nahi hota."""
     caller = getattr(app.state, "sentinel_caller", None)
     if caller is None:
         caller = build_caller(app.state.settings,
                               db=getattr(app.state, "db", None))
         app.state.sentinel_caller = caller
+    runs = getattr(app.state, "runs", None)
+    producer = getattr(caller, "producer", None)
+    if runs is not None and producer is not None and \
+            callable(getattr(runs, "any_running", None)):
+        producer.busy_check = runs.any_running
     return caller
 
 

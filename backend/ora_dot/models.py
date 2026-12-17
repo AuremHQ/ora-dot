@@ -90,6 +90,10 @@ class OllamaAdapter:
         self.num_ctx = getattr(settings, "num_ctx", NUM_CTX)
         self.num_gpu = getattr(settings, "num_gpu", -1)
         self.keep_alive = getattr(settings, "keep_alive", KEEP_ALIVE)
+        # Producer-only output cap (sentinel fast lane sets it on
+        # its own adapter instance); chat default None = payload
+        # bilkul purana, temp lock untouched.
+        self.num_predict = None
 
     def verify_model(self, name: str | None = None) -> dict:
         """The integrity verdict for one model (see model_integrity)."""
@@ -120,6 +124,8 @@ class OllamaAdapter:
         """
         options = dict(SAMPLING_OPTIONS)
         options["num_ctx"] = self.num_ctx_for(model)
+        if getattr(self, "num_predict", None):
+            options["num_predict"] = int(self.num_predict)
         if self.num_gpu is not None and self.num_gpu >= 0:
             options["num_gpu"] = self.num_gpu
         return options

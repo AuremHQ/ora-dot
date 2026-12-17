@@ -52,6 +52,20 @@ _FAST_MODEL = "qwen3:8b"
 _MAX_CONTEXT_BYTES = 3_000
 _MODEL_TIMEOUT_SECONDS = 300.0
 _MODEL_NUM_CTX = 8_192
+# G2 live proof 2026-12-17 after #270: fast lane bhi 300.1s
+# timeout — qwen3:8b tiny probe 180s timeout, ollama ps sirf
+# Qwen4 31.27GB resident, RAM free 2.82/31.43GB, chat queue
+# busy. Producer Ollama ki single lane me chat ke peeche queue
+# hota hai ya bade resident model ke sath swap-thrash karta
+# hai, aur claim pehle ho chuka hota hai to attempt burn ho
+# jata hai. Isliye: (1) idle/residency gate claim se PEHLE —
+# queue busy ya dusra model resident + fast loaded nahi =
+# deferred, attempt 0 burn; (2) num_predict cap — output
+# unbounded generation timeout tak nahi ja sakti; (3) chhota
+# keep_alive — fast model residency hold bhi bounded, RAM
+# jald free. Chat model/settings/temp lock untouched.
+_MODEL_NUM_PREDICT = 1_024
+_MODEL_KEEP_ALIVE = "10m"
 _ALLOWED_KEYS = {"diagnosis", "test_path", "edits"}
 _FP_SAFE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")
 
@@ -69,8 +83,12 @@ class ModelProducer:
     """adapter: anything with chat(messages) -> {"content": str}
     (OllamaAdapter in production; model choice stays Teji's)."""
 
-    def __init__(self, adapter):
+    def __init__(self, adapter, busy_check=None):
         self.adapter = adapter
+        # Chat queue-busy signal (runs.any_running in
+        # production, wired by sentinel_caller); None = sirf
+        # residency gate.
+        self.busy_check = busy_check
 
     @classmethod
     def from_settings(cls, settings):
@@ -81,12 +99,50 @@ class ModelProducer:
         # settings.model (chat default) is never written.
         adapter.model = _FAST_MODEL
         adapter.timeout = _MODEL_TIMEOUT_SECONDS
+        adapter.num_predict = _MODEL_NUM_PREDICT
+        adapter.keep_alive = _MODEL_KEEP_ALIVE
         # Producer-only context cap: OllamaAdapter.num_ctx_for
         # delegates to settings (32768 on the PC), which makes
         # every producer prompt eval pay the full chat window.
         adapter.num_ctx_for = (  # type: ignore[method-assign]
             lambda model=None, parameter_size=None: _MODEL_NUM_CTX)
         return cls(adapter)
+
+    def gate(self):
+        """Idle/residency gate, claim se pehle. -> None (chal
+        sakta hai) ya defer reason. Deferred = kuch claim nahi,
+        attempt burn nahi; agla poll/manual tick retry karega.
+        ps() khali list = kuch resident nahi (ya Ollama down —
+        tab model call khud retryable fail hoga, purana raasta).
+        Check fail ho to defer (background lane fail-closed;
+        chat par koi asar nahi)."""
+        if self.busy_check is not None:
+            try:
+                busy = bool(self.busy_check())
+            except Exception as exc:  # noqa: BLE001
+                return (f"queue-busy check fail ({_clean(exc, 120)}); "
+                        "defer, attempt burn nahi")
+            if busy:
+                return ("chat queue busy hai — producer Ollama ki "
+                        "single lane me chat ke peeche queue hoga; "
+                        "idle window par retry, attempt burn nahi")
+        ps = getattr(self.adapter, "ps", None)
+        if not callable(ps):
+            return None
+        try:
+            resident = [str(m.get("name") or m.get("model") or "")
+                        for m in (ps() or []) if isinstance(m, dict)]
+        except Exception as exc:  # noqa: BLE001
+            return (f"residency check fail ({_clean(exc, 120)}); "
+                    "defer, attempt burn nahi")
+        resident = [name for name in resident if name]
+        fast = str(getattr(self.adapter, "model", "") or _FAST_MODEL)
+        if resident and fast not in resident:
+            return (f"residency gate: {', '.join(resident[:3])} "
+                    f"resident hai, {fast} loaded nahi — model "
+                    "swap/queue me attempt burn hoga; idle window "
+                    "(keep-alive expire) par retry")
+        return None
 
     def _context_files(self, diagnosis, repo_root):
         """Suspected files' content, bounded + redacted. Blacklist
@@ -351,6 +407,12 @@ def run_sentinel_once(fixer, producer, github_client=None,
                       worker_id="sentinel-producer"):
     """Claim -> (blacklist? escalate) -> model -> RED/GREEN gates
     -> artifact -> draft PR or exact blocker. Never merges."""
+    gate = getattr(producer, "gate", None)
+    if callable(gate):
+        reason = gate()
+        if reason:
+            return {"status": "deferred", "reason": reason,
+                    "draft_pr": None}
     job = fixer.claim_next(worker_id=worker_id)
     if job is None:
         return {"status": "no_job", "reason": "no waiting job",

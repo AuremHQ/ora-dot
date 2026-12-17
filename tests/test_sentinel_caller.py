@@ -332,3 +332,37 @@ def test_api_run_once_owner_only_and_scrubbed(tmp_path):
     assert secret not in r.text
     r = client.post("/api/sentinel/run-once", headers=as_role("member"))
     assert r.status_code == 404
+
+
+def test_sweep_stops_on_deferred_without_burning_jobs():
+    # Idle/residency gate deferred bole to sweep wahin ruke:
+    # agla job bhi wahi queue/residency dekhega, attempt burn
+    # karne ka koi fayda nahi.
+    calls = []
+
+    def runner(fixer, producer, github_client=None, worker_id=None):
+        calls.append(worker_id)
+        return {"status": "deferred", "reason": "queue busy",
+                "draft_pr": None}
+
+    caller = SentinelCaller(fixer=None, producer=None, runner=runner)
+    r = caller.sweep()
+    assert r["stopped"] == "deferred", r
+    assert r["processed"] == 0
+    assert len(calls) == 1
+
+
+def test_get_or_create_caller_wires_chat_queue_busy_check():
+    # Production wiring: app.state.runs.any_running() hi chat
+    # queue-busy signal hai; caller ke producer gate tak pahunche.
+    from ora_dot.sentinel_caller import get_or_create_caller
+
+    producer = ModelProducer(FakeModel([]))
+    caller = SentinelCaller(fixer=None, producer=producer)
+    app = SimpleNamespace(state=SimpleNamespace(
+        sentinel_caller=caller,
+        runs=SimpleNamespace(any_running=lambda: True)))
+    got = get_or_create_caller(app)
+    assert got is caller
+    assert producer.busy_check is not None
+    assert producer.busy_check() is True
