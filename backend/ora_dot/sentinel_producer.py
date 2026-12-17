@@ -23,8 +23,9 @@ Hard rules:
   GitHub write-scope failure keeps status draft_ready + the
   artifact; scope milte hi ``open_draft_from_artifact`` opens
   the draft without re-running the model or re-patching.
-- Model lane is the existing OllamaAdapter (settings model,
-  temp lock untouched); tests inject a fake with the same
+- Model lane is the existing OllamaAdapter pinned to the
+  fast qwen3:8b lane (chat model/temp lock untouched);
+  tests inject a fake with the same
   ``chat(messages) -> {"content": ...}`` shape.
 """
 
@@ -38,15 +39,19 @@ from .sentinel_fix import _BLACKLIST_PATH, _clean, diagnose_job, scan_secrets
 
 ARTIFACT_DIR = "sentinel-drafts"
 _MAX_EDITS = 5
-_MAX_CONTEXT_FILES = 3
-# G2 live proof 2026-12-17: 3x20KB context + 300s chat timeout
-# -> Ollama timeout 301s, escalated, draft null. The producer
-# lane is bounded on its own: smaller prompt, capped num_ctx,
-# timeout inside Sentinel's 10-minute per-job budget. Chat
-# settings/model/temp lock are untouched.
-_MAX_CONTEXT_BYTES = 6_000
-_MODEL_TIMEOUT_SECONDS = 600.0
-_MODEL_NUM_CTX = 12_288
+_MAX_CONTEXT_FILES = 2
+# G2 live proof 2026-12-17: Qwen4-35B producer ticks took
+# 190-301s and timed out, draft null. The producer lane is
+# its own FAST lane: small qwen3:8b model, smaller prompt,
+# capped num_ctx, timeout inside Sentinel's 10-minute
+# per-job budget. Chat settings/model/temp lock untouched —
+# Teji's Qwen4 chat pick stays; only this background lane
+# runs small, and RED/GREEN gates (not model size) decide
+# whether a patch ships.
+_FAST_MODEL = "qwen3:8b"
+_MAX_CONTEXT_BYTES = 3_000
+_MODEL_TIMEOUT_SECONDS = 300.0
+_MODEL_NUM_CTX = 8_192
 _ALLOWED_KEYS = {"diagnosis", "test_path", "edits"}
 _FP_SAFE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")
 
@@ -72,8 +77,10 @@ class ModelProducer:
         from .models import OllamaAdapter
 
         adapter = OllamaAdapter(settings)
-        adapter.timeout = max(float(adapter.timeout),
-                              _MODEL_TIMEOUT_SECONDS)
+        # Fast lane model on THIS adapter instance only;
+        # settings.model (chat default) is never written.
+        adapter.model = _FAST_MODEL
+        adapter.timeout = _MODEL_TIMEOUT_SECONDS
         # Producer-only context cap: OllamaAdapter.num_ctx_for
         # delegates to settings (32768 on the PC), which makes
         # every producer prompt eval pay the full chat window.
@@ -132,7 +139,7 @@ class ModelProducer:
             tokens = set(name[5:-3].split("_"))
             return (-len(tokens & words), name)
 
-        return [f"tests/{n}" for n in sorted(names, key=score)[:24]]
+        return [f"tests/{n}" for n in sorted(names, key=score)[:12]]
 
     def _test_tail_anchors(self, test_paths, repo_root):
         """Tail of the top-ranked test files, bounded + redacted.

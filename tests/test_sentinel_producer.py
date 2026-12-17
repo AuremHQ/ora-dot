@@ -325,6 +325,33 @@ def test_producer_model_lane_timeout_and_context_bounded():
         chat_timeout_seconds=300.0, num_ctx=32768, num_gpu=-1,
         keep_alive="30m")
     producer = ModelProducer.from_settings(settings)
-    assert producer.adapter.timeout == _MODEL_TIMEOUT_SECONDS >= 600
-    assert producer.adapter.num_ctx_for() == _MODEL_NUM_CTX <= 12288
+    assert producer.adapter.timeout == _MODEL_TIMEOUT_SECONDS <= 300
+    assert producer.adapter.num_ctx_for() == _MODEL_NUM_CTX <= 8192
     assert settings.chat_timeout_seconds == 300.0
+
+
+def test_producer_fast_lane_small_model_chat_model_untouched():
+    # G2 speed: Qwen4-35B producer tick 190-301s, timeouts.
+    # Producer lane runs the small qwen3:8b with a smaller
+    # context; the chat/default model (Teji's Qwen4 pick) and
+    # settings stay exactly as they were. RED/GREEN gates, not
+    # model size, decide whether a patch ships.
+    from types import SimpleNamespace
+
+    from ora_dot.sentinel_producer import (
+        _FAST_MODEL,
+        _MAX_CONTEXT_BYTES,
+        _MAX_CONTEXT_FILES,
+        ModelProducer,
+    )
+    settings = SimpleNamespace(
+        ollama_url="http://127.0.0.1:11434",
+        model="Qwen4-35B-A3B-abliterated",
+        chat_timeout_seconds=300.0, num_ctx=32768, num_gpu=-1,
+        keep_alive="30m")
+    producer = ModelProducer.from_settings(settings)
+    assert _FAST_MODEL == "qwen3:8b"
+    assert producer.adapter.model == "qwen3:8b"
+    assert settings.model == "Qwen4-35B-A3B-abliterated"
+    assert _MAX_CONTEXT_FILES <= 2
+    assert _MAX_CONTEXT_BYTES <= 3000
