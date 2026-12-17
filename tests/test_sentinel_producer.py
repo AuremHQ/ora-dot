@@ -286,3 +286,45 @@ def test_prompt_gives_test_file_tail_anchor(tmp_path):
     # the exact tail of the top-ranked test file is in the prompt
     tail = (repo / "tests" / "test_calc.py").read_text()[-200:]
     assert tail.strip()[-60:] in prompt
+
+
+def test_edit_path_backend_prefix_and_backslash_normalized(tmp_path):
+    # G2 live proof 2026-12-17 tick after #267: model edit path
+    # "ora_dot\config.py" (backend/ prefix missing, Windows
+    # separators) -> patch apply failed, escalated, draft 0.
+    from ora_dot.sentinel_producer import parse_proposal
+    _data, repo = _setup(tmp_path)
+    (repo / "backend" / "ora_dot").mkdir(parents=True)
+    (repo / "backend" / "ora_dot" / "config.py").write_text("X = 1\n")
+    reply = json.dumps({
+        "diagnosis": "x",
+        "test_path": "tests\\test_calc.py",
+        "edits": [{"path": "ora_dot\\config.py", "old": "X = 1",
+                   "new": "X = 2"},
+                  {"path": "./backend/ora_dot/config.py",
+                   "old": "X = 2", "new": "X = 3"}]})
+    proposal = parse_proposal(reply, repo)
+    assert proposal["test_path"] == "tests/test_calc.py"
+    paths = [e["path"] for e in proposal["patch"]["edits"]]
+    assert paths == ["backend/ora_dot/config.py"] * 2
+
+
+def test_producer_model_lane_timeout_and_context_bounded():
+    # G2 live proof 2026-12-17: tick attempt2 Ollama timeout
+    # 300s, escalated, draft null. Producer lane gets its own
+    # bounded context + longer timeout; chat settings untouched.
+    from types import SimpleNamespace
+
+    from ora_dot.sentinel_producer import (
+        _MODEL_NUM_CTX,
+        _MODEL_TIMEOUT_SECONDS,
+        ModelProducer,
+    )
+    settings = SimpleNamespace(
+        ollama_url="http://127.0.0.1:11434", model="qwen4-test",
+        chat_timeout_seconds=300.0, num_ctx=32768, num_gpu=-1,
+        keep_alive="30m")
+    producer = ModelProducer.from_settings(settings)
+    assert producer.adapter.timeout == _MODEL_TIMEOUT_SECONDS >= 600
+    assert producer.adapter.num_ctx_for() == _MODEL_NUM_CTX <= 12288
+    assert settings.chat_timeout_seconds == 300.0
