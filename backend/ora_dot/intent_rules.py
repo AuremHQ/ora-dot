@@ -110,7 +110,32 @@ def is_file_task(message: str) -> bool:
     return bool(_FILE_WORDS.search(text) or has_local_target(text))
 
 
+_CODE_REPO_RE = re.compile(
+    r"(?i)\b(?:repo|repository|codebase)\b[^.\n]{0,80}"
+    r"\b(?:scan|check|review|audit|clone|read|dekho|padho|samjho)\b"
+    r"|\b(?:scan|check|review|audit|clone)\b[^.\n]{0,80}"
+    r"\b(?:repo|repository|codebase|github|gitlab)\b"
+    r"|\b(?:github|gitlab)\b[^.\n]{0,80}"
+    r"\b(?:repo|code|clone|scan|commit|branch|pull request)\b")
+_EXPLICIT_BROWSER_RE = re.compile(
+    r"(?i)\b(?:browser|website|web page|webpage|login|sign in)\b")
+
+
+def is_code_or_repo_task(message: str) -> bool:
+    """Repo/code kaam shell + GitHub tools ka hai, Browser Agent ka
+    nahi (Teji S1, 2026-12-16). GitHub URL scan/clone bhi code task
+    hai; sirf saaf browser/login/website ask web task banta hai."""
+    text = _clip(message)
+    if is_file_task(text):
+        return True
+    if not _CODE_REPO_RE.search(text):
+        return False
+    return not _EXPLICIT_BROWSER_RE.search(text)
+
+
 def route_override(message: str) -> str | None:
+    if is_code_or_repo_task(message):
+        return None
     return web_route(message) or note_route(message)
 
 

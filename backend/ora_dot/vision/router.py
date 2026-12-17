@@ -1,10 +1,11 @@
-"""Vision router: text image -> OCR, scene image -> VLM (Darja 1).
+"""Vision router: OCR first, VLM second, forge last (Teji S2).
 
-Explicit hint wins. Auto mode probes OCR first (free, instant): dense
-recognized text means a document/screenshot, so OCR result is the
-answer; sparse/no text means a scene, so it falls through to the VLM.
-If OCR has no engine, auto mode goes straight to the VLM path (which
-itself returns a download card when the model is missing).
+Har image par pehle OCR probe chalta hai (free, local): dense text
+mila to wahi jawab hai. Sparse/no text ya scene question par VLM
+describe karta hai. OCR engine na ho to VLM/download-card route;
+VLM model na ho to download card — kuch download nahi hota bina
+approval ke. Forge is router ka kaam nahi; caller sirf tab forge
+karta hai jab dono route asal me fail hon.
 """
 from pathlib import Path
 
@@ -22,7 +23,8 @@ DENSE_WORDS = 12
 
 
 def classify(image_path, hint=None) -> str:
-    """Return 'ocr', 'vlm' or 'auto'."""
+    """Return 'ocr', 'vlm' or 'auto' — hint sirf tie-break hai,
+    OCR probe phir bhi pehle chalta hai."""
     h = (hint or "").strip().lower()
     if h in _TEXT_HINTS:
         return "ocr"
@@ -41,12 +43,21 @@ def route(image_path, hint=None, question=None, ocr_fn=None,
     ocr_fn = ocr_fn or _ocr.read_text
     vlm_fn = vlm_fn or (lambda p, q=None: _vlm.describe(p, question=q))
     kind = classify(image_path, hint)
-    if kind == "ocr":
-        return {"route": "ocr", **ocr_fn(image_path)}
-    if kind == "vlm":
-        return {"route": "vlm", **vlm_fn(image_path, question)}
+    # OCR FIRST — har route par. Photo par bhi pehle text probe,
+    # taaki screenshot/photo naam galat ho to bhi text na chhoote.
     probe = ocr_fn(image_path)
-    if probe.get("status") == "ok" and \
-            len(probe.get("text", "").split()) >= DENSE_WORDS:
+    ocr_text = str(probe.get("text") or "") if isinstance(probe, dict) else ""
+    dense = (probe.get("status") == "ok"
+             and len(ocr_text.split()) >= DENSE_WORDS)
+    if kind == "ocr" or dense:
         return {"route": "ocr", **probe}
-    return {"route": "vlm", **vlm_fn(image_path, question)}
+    # Sparse text / scene: VLM second. OCR text saath rakho taaki
+    # model ko dono saboot milen aur audit route saaf dikhe.
+    result = vlm_fn(image_path, question)
+    out = {"route": "vlm", **result}
+    if ocr_text:
+        out["ocr_text"] = ocr_text
+        out["ocr_engine"] = probe.get("engine", "")
+    if probe.get("status") == "engine_missing":
+        out["ocr_status"] = "engine_missing"
+    return out

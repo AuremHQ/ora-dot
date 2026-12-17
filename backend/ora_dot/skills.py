@@ -85,7 +85,7 @@ FIELD_TYPES = {"string", "array", "number", "boolean"}
 # research-public-web tie-break below).
 BROWSER_TASK_SIGNALS = (
     "do it for me", "you do it", "can you do it", "do it in the browser",
-    "log in", "login", "sign in", "github", "create a repository",
+    "log in", "login", "sign in", "create a repository",
     "new repository", "create a repo", "show me", "card",
     "kar do", "bana do", "bnana hai", "mere liye", "open it for me",
     "browse for me", "browser agent",
@@ -390,7 +390,12 @@ def match_skill(
     # Phase 11b: a file/folder request is never a browser job, even
     # when a loose keyword ("show me") scored for browser-agent.
     if (best is not None and best.name == "browser-agent"
-            and intent_rules.is_file_task(message) and fallback is not None):
+            and (intent_rules.is_file_task(message)
+                 or intent_rules.is_code_or_repo_task(message))
+            and fallback is not None):
+        # Repo/code scan shell + GitHub tools ka kaam hai; browser
+        # skill ke paas shell hi nahi, isliye wahan bhejna S1 wala
+        # jhootha "tools nahi" banata tha.
         return fallback
     if best is not None:
         return best
