@@ -21,7 +21,6 @@ Yahan ke rules deterministic hain, model ke mood par nahi:
 from __future__ import annotations
 
 import re
-import shlex
 from pathlib import Path
 
 from . import intent_rules
@@ -290,8 +289,36 @@ def clone_approval_action(message: str, *, workdir) -> dict | None:
         return None
     dest = Path(workdir) / repo
     url = f"https://github.com/{owner}/{repo}.git"
-    command = "git clone --depth 1 " + shlex.quote(url) + " " + shlex.quote(str(dest))
-    return {"tool": "shell", "args": {"command": command},
+    # Folder pehle se hai to clone/overwrite kabhi nahi — scan wahi
+    # se hoga. Khali folder me git clone chal sakta hai, wo theek hai.
+    try:
+        if dest.is_dir() and any(dest.iterdir()):
+            return {"tool": "shell", "args": {}, "existing": True,
+                    "owner": owner, "repo": repo,
+                    "destination": str(dest)}
+        if dest.exists() and not dest.is_dir():
+            return {"tool": "shell", "args": {},
+                    "error": (f"{dest} par pehle se ek file hai, "
+                              "clone wahan nahi ho sakta aur file "
+                              "overwrite nahi ki jayegi."),
+                    "owner": owner, "repo": repo,
+                    "destination": str(dest)}
+    except OSError:
+        pass
+    # Quoting shell ke hisaab se: POSIX shlex.quote single-quote
+    # deta hai, par shell "auto" Windows par cmd.exe hai jo
+    # single-quote ko quote nahi manta — quote path ka hissa ban
+    # gaya tha (live: could not create leading directories of
+    # "'C:\\Users\\tejis\\ora-dot'": Invalid argument). Isliye
+    # command PowerShell literal quoting ke saath aur shell
+    # explicitly powershell — dono hamesha saath chalenge.
+    def _ps_literal(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    command = ("git clone --depth 1 " + _ps_literal(url)
+               + " " + _ps_literal(str(dest)))
+    return {"tool": "shell",
+            "args": {"command": command, "shell": "powershell"},
             "owner": owner, "repo": repo, "destination": str(dest)}
 
 
