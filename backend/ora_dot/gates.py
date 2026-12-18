@@ -114,6 +114,10 @@ NEVER_AUTO_RUN = {
     # public, external change — Teji's decision is an approval card
     # every time, no auto-run in any autonomy mode.
     "github_set_repo_visibility",
+    # Lane 4 (2026-12-18): creating a GitHub repo is a public,
+    # external change — approval card every time, no auto-run
+    # in any autonomy mode, same rule as visibility above.
+    "github_create_repo",
 }
 
 # Tools that only read: they run at once inside a user request or a
@@ -162,6 +166,11 @@ MUTATING_TOOLS = {
     # first, exactly like gmail_send. Not grantable (not in
     # GRANTABLE_TOOLS), so no standing grant can ever cover it.
     "github_set_repo_visibility",
+    # Lane 4 (2026-12-18): creating a repo in the AuremHQ org —
+    # a chat call opens an approval card naming the exact repo
+    # + visibility first. Not grantable (not in GRANTABLE_TOOLS),
+    # so no standing grant can ever cover it.
+    "github_create_repo",
 }
 
 DELETE_TOOLS = {"delete_file"}
@@ -986,6 +995,17 @@ def describe_tool_call(tool: str, args: dict,
                 ("You asked Dot to change this repo's visibility on "
                  "GitHub. It runs only when you approve this exact "
                  "change."),
+                [], "change")
+    if tool == "github_create_repo":
+        # The card names the exact new repo + visibility (private
+        # unless the call says public) — Teji approves that exact
+        # creation, never a vague "make a repo".
+        visibility = args.get("visibility") or "private"
+        return ((f"Create GitHub repository "
+                 f"'AuremHQ/{args.get('repo', '')}' ({visibility})"),
+                ("You asked Dot to create this repository on "
+                 "GitHub. It is created only when you approve "
+                 "this exact name and visibility."),
                 [], "change")
     if tool.startswith("mcp__"):
         # MCP tools are opaque: the card names the server + tool +
