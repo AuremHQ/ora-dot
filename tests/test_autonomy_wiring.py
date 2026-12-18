@@ -78,3 +78,75 @@ def test_frontend_single_autonomy_namespace():
     settings = (root / "components" / "SettingsPane.tsx").read_text(encoding="utf-8")
     assert "autonomyPack" not in client and "autonomyPack" not in settings
     assert "api.autonomy.pack" in settings
+
+
+def test_run_deploy_vault_token_join_live(db, tmp_path):
+    """Vault join: token_provider na do, sirf data_dir do — canary ko
+    desktop token header me mile, ledger/digest/result me kabhi nahi.
+    Transport fake hai, par token asli access.py wala hai (tmp data_dir)."""
+    from ora_dot import access
+    from ora_dot.autonomy_deploy import HttpResponse
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    seen = []
+
+    def transport(method, path, headers):
+        seen.append((path, dict(headers)))
+        body = "ora-dot" if path == "/" else "{}"
+        return HttpResponse(200, body)
+
+    r = wiring.run_deploy(db, tmp_path, name="dot", rollback_tag="v1",
+                          deploy=lambda: None, revert=lambda: None,
+                          data_dir=data_dir, transport=transport)
+    assert r.status == "deployed", r.digest
+    token = access.get_or_create_desktop_token(data_dir)
+    assert token
+    assert seen, "canary chala hi nahi"
+    for _path, headers in seen:
+        assert headers.get("Authorization") == f"Bearer {token}"
+    ledger_text = (tmp_path / wiring.LEDGER_NAME).read_text(encoding="utf-8")
+    assert token not in ledger_text
+    assert token not in json.dumps(r.digest)
+    assert token not in json.dumps(wiring.daily_digest(db, tmp_path))
+
+
+def test_desktop_token_provider_fresh_after_rotation(tmp_path):
+    """Provider har call par fresh token padhe — rotation ke baad purana
+    token canary me na jaye."""
+    from ora_dot import access
+
+    provider = wiring.desktop_token_provider(tmp_path)
+    first = provider()
+    assert first and provider() == first
+    assert access.rotate_desktop_token(tmp_path) is True
+    second = provider()
+    assert second and second != first
+
+
+def test_loopback_transport_http_error_is_response_not_crash():
+    """401 = response (ALIVE signal), exception nahi; refused = OSError
+    (DEAD signal) — canary ka two-signal contract."""
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b"no")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        t = wiring.loopback_transport(port=srv.server_address[1], timeout=5)
+        resp = t("GET", "/api/health", {})
+        assert resp.status == 401
+    finally:
+        srv.shutdown()
+    dead = wiring.loopback_transport(port=srv.server_address[1], timeout=2)
+    with pytest.raises(OSError):
+        dead("GET", "/api/health", {})

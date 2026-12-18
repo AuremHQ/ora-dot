@@ -15,6 +15,8 @@ Secrets kahin store/log nahi hote.
 from __future__ import annotations
 
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from . import autonomy
@@ -24,6 +26,7 @@ from .autonomy_deploy import (
     DeployConfig,
     DeployLane,
     DeployPlan,
+    HttpResponse,
 )
 from .autonomy_merge import LaneConfig, MergeLedger
 from .autonomy_save import ARTIFACT_KINDS, PERSONAL_KINDS, AutoSaveLane
@@ -76,19 +79,65 @@ def save_tool_artifact(db, root, task_id: str, name: str,
     return {"saved": True, "gated": False, "entry": entry}
 
 
+def desktop_token_provider(data_dir):
+    """Vault join: canary token = per-install desktop token.
+
+    Har call par access.py se fresh padhta hai (rotation ke baad
+    purana token kabhi nahi jata). Token sirf return hota hai —
+    yahan store/log nahi hota; canary use sirf Authorization
+    header me dalta hai.
+    """
+    from . import access
+
+    root = Path(data_dir)
+    return lambda: access.get_or_create_desktop_token(root)
+
+
+def loopback_transport(port: int = 8898, timeout: float = 10.0):
+    """Canary ka asal HTTP transport: sirf 127.0.0.1, timeout ke saath.
+
+    HTTP error status (401/5xx) response hai, exception nahi —
+    canary use ALIVE/DEAD signal me badalta hai. Refused/timeout
+    OSError uthata hai = DEAD signal (two-signal contract).
+    """
+    def transport(method, path, headers):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", method=method,
+            headers=dict(headers or {}))
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return HttpResponse(
+                    resp.status,
+                    resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            return HttpResponse(
+                e.code, e.read().decode("utf-8", "replace"))
+        except urllib.error.URLError as e:
+            raise OSError(str(e.reason)) from e
+
+    return transport
+
+
 def run_deploy(db, root, *, name: str, rollback_tag: str, deploy,
                revert, token_provider=None, transport=None,
-               steps=()):
+               steps=(), data_dir=None, port: int = 8898):
     """A4 caller: config A0 se, token broker callable se.
 
     Flag OFF par deploy/canary kuch nahi chalta. Token sirf canary
     ke Authorization header me jata hai — digest/ledger me nahi.
+    token_provider na mile to data_dir se desktop-token provider
+    banta hai; transport na mile to loopback transport — dono
+    bina diye canary kabhi PASS nahi kar sakta tha (L2 401).
     """
     root = Path(root)
     s = autonomy.get_settings(db)
     config = DeployConfig(
         enabled=bool(s["lanes_enabled"]) and not s["kill_switch"],
         mode=s["mode"])
+    if token_provider is None and data_dir is not None:
+        token_provider = desktop_token_provider(data_dir)
+    if transport is None:
+        transport = loopback_transport(port=port)
     canary = Canary(transport, token_provider=token_provider)
     breaker = CircuitBreaker(root / "autonomy-breaker.json")
     lane = DeployLane(config, canary, breaker,
