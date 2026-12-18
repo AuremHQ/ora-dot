@@ -423,9 +423,12 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
     db: Database = app.state.db
     settings: Settings = app.state.settings
     adapter: OllamaAdapter = app.state.adapter
-    run.status = "running"
     try:
         async with registry.slot():
+            # F5 busy/queue sach: slot milne se pehle run "queued"
+            # hi hai — pehle status slot se pehle "running" ho jata
+            # tha, isliye queue wala run bhi running dikhta tha.
+            run.status = "running"
             # Phase 1: the bot dict is resolved at run start, so a
             # bot edited between queueing and running is read fresh;
             # a bot deleted meanwhile falls back to the main bot.
@@ -586,6 +589,29 @@ async def chat(body: ChatRequest, request: Request):
     offline_resume.note_run_started(request.app, run)
     registry.start(run, _execute_run(request.app, run))
     return run.public()
+
+
+@chat_router.get("/api/chat/runs")
+async def list_run_state(request: Request):
+    """F5 BUSY/QUEUE sach: abhi ka asli run/queue state, ek nazar me.
+
+    `busy` true hai jab koi run running ya queued hai; counts asli
+    statuses se bante hain (slot wala running, intezaar wala queued —
+    ek waqt me ek hi run chalta hai, parallel ka jhooth nahi). Har
+    entry existing run.public() shape hi hai, koi duplicate shape
+    nahi banaya. Member sirf apne runs dekhta hai — wahi
+    run_visible deewar jo single-run endpoint par hai."""
+    registry: RunRegistry = request.app.state.runs
+    active = [r for r in registry.active_runs()
+              if multiuser.run_visible(request, r)]
+    running = sum(1 for r in active if r.status == "running")
+    queued = sum(1 for r in active if r.status == "queued")
+    return {
+        "busy": bool(active),
+        "running_count": running,
+        "queued_count": queued,
+        "runs": [r.public() for r in active],
+    }
 
 
 @chat_router.get("/api/chat/runs/{run_id}")
@@ -3271,6 +3297,9 @@ async def _execute_agent_run(app, run_id: int, first_message: str,
     adapter: OllamaAdapter = app.state.adapter
     try:
         async with registry.slot():
+            # F5: browser-agent run bhi slot milne par hi "running"
+            # hai; usse pehle sach "queued" hai.
+            chat_run.status = "running"
             drive_kwargs = {"chat_run": chat_run}
             if bot_id is not None:
                 drive_kwargs["bot_id"] = bot_id
