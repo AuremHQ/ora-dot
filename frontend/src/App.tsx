@@ -213,6 +213,31 @@ function AppMain() {
   // cancel no celebration, the dock closes at once (old flow).
   const [celebrating, setCelebrating] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  // Second chat window (Teji 2026-12-18 11:45): window tabs above
+  // the thread. Each window is its own conversation with its own
+  // draft, model and running task; switching saves the current
+  // window's state and restores the other exactly as it was. The
+  // first window keeps the default (big) model; a new window
+  // defaults to the fast CPU model so BOTH windows generate at
+  // once — no queue (proven on Teji's PC: a GPU co-load evicts
+  // the big model, a CPU-only fast model stays loaded next to it).
+  type WindowSnap = {
+    conversationId: string | null;
+    chat: ChatMessage[];
+    input: string;
+    readOnly: boolean;
+    running: ChatRun | null;
+    runPrompt: string;
+    model: string | null;
+  };
+  const [windowTabs, setWindowTabs] = useState<{ id: number }[]>([{ id: 1 }]);
+  const [activeWindowId, setActiveWindowId] = useState(1);
+  const [windowModel, setWindowModel] = useState<string | null>(null);
+  const [windowStatus, setWindowStatus] = useState<
+    Record<number, "working" | "done">
+  >({});
+  const windowSnapsRef = useRef(new Map<number, WindowSnap>());
+  const nextWindowIdRef = useRef(2);
   // Phase 1 (bot roster): the named bots in the sidebar and which
   // one is active. The active id lives in localStorage (a pointer,
   // like the conversation id); the roster itself comes from the
@@ -270,7 +295,7 @@ function AppMain() {
   // terminal state already printed its reply. A poll slower than
   // the 700 ms interval overlaps the next one, and two in-flight
   // polls can both see "done" — only the first may append.
-  const handledRunRef = useRef<string | null>(null);
+  const handledRunRef = useRef<Set<string>>(new Set());
   // Part E spec 8: the prompt of the running turn, so a failure
   // card can Retry it without retyping; and the failure count per
   // prompt, so the second failure changes the offer.
@@ -578,6 +603,97 @@ function AppMain() {
     setConversationId(null);
     setReadOnly(false);
   }
+
+  // --- Second chat window helpers ---
+  const FAST_WINDOW_MODELS = [
+    "qwen3:4b-instruct",
+    "qwen3:4b",
+    "qwen3:1.7b",
+    "qwen2.5-coder:3b",
+  ];
+  function fastWindowModel(): string | null {
+    const names = installedModels.map((m) => m.name);
+    return FAST_WINDOW_MODELS.find((n) => names.includes(n)) ?? null;
+  }
+  function snapshotWindow(): WindowSnap {
+    return {
+      conversationId,
+      chat,
+      input,
+      readOnly,
+      running,
+      runPrompt: runPromptRef.current,
+      model: windowModel,
+    };
+  }
+  function applyWindow(snap: WindowSnap | null, model: string | null) {
+    setConversationId(snap?.conversationId ?? null);
+    setChat(snap?.chat ?? []);
+    setInput(snap?.input ?? "");
+    setReadOnly(snap?.readOnly ?? false);
+    setRunning(snap?.running ?? null);
+    runPromptRef.current = snap?.runPrompt ?? "";
+    setWindowModel(snap ? snap.model : model);
+    setReplyQuote(null);
+    setLiveText("");
+    setLiveTrace([]);
+    setSection("chat");
+  }
+  function switchWindow(id: number) {
+    if (id === activeWindowId) return;
+    windowSnapsRef.current.set(activeWindowId, snapshotWindow());
+    setWindowStatus((st) => ({
+      ...st,
+      [activeWindowId]: running ? "working" : st[activeWindowId],
+      [id]: undefined as never,
+    }));
+    applyWindow(windowSnapsRef.current.get(id) ?? null, null);
+    setActiveWindowId(id);
+  }
+  function openNewWindow() {
+    const id = nextWindowIdRef.current++;
+    windowSnapsRef.current.set(activeWindowId, snapshotWindow());
+    if (running) {
+      setWindowStatus((st) => ({ ...st, [activeWindowId]: "working" }));
+    }
+    setWindowTabs((t) => [...t, { id }]);
+    applyWindow(null, fastWindowModel());
+    setActiveWindowId(id);
+  }
+  function closeWindow(id: number) {
+    if (id === activeWindowId || windowTabs.length <= 1) return;
+    windowSnapsRef.current.delete(id);
+    setWindowTabs((t) => t.filter((w) => w.id !== id));
+  }
+  // Inactive windows: light poll so the tab can say Working/Done
+  // truthfully. The reply itself appends when the user returns
+  // (the restored run poll owns the terminal transition).
+  useEffect(() => {
+    const t = setInterval(() => {
+      for (const [wid, snap] of windowSnapsRef.current) {
+        if (wid === activeWindowId || !snap.running) continue;
+        const rid = snap.running.run_id;
+        api
+          .chatRun(rid)
+          .then((s) => {
+            const cur = windowSnapsRef.current.get(wid);
+            if (!cur || cur.running?.run_id !== rid) return;
+            cur.running = s;
+            const terminal =
+              s.status === "done" ||
+              s.status === "error" ||
+              s.status === "cancelled";
+            setWindowStatus((st) =>
+              st[wid] === (terminal ? "done" : "working")
+                ? st
+                : { ...st, [wid]: terminal ? "done" : "working" },
+            );
+          })
+          .catch(() => undefined);
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [activeWindowId]);
 
   const loadAudit = useCallback(() => {
     api.audit(50).then((r) => setAudit(r.events)).catch(() => {});
@@ -1044,12 +1160,12 @@ function AppMain() {
     const t = setInterval(async () => {
       try {
         const s = await api.chatRun(runningId);
-        if (handledRunRef.current === runningId) return;
+        if (handledRunRef.current.has(runningId)) return;
         setRunning(s);
         if (s.status === "done" || s.status === "error" || s.status === "cancelled") {
           // Exactly once: an overlapping poll that also sees the
           // terminal state returns above instead of appending again.
-          handledRunRef.current = runningId;
+          handledRunRef.current.add(runningId);
           clearInterval(t);
           setLiveText("");
           setLiveTrace([]);
@@ -1210,7 +1326,7 @@ function AppMain() {
           void resumeYieldedGoal();
         }
       } catch (e) {
-        if (handledRunRef.current === runningId) return;
+        if (handledRunRef.current.has(runningId)) return;
         clearInterval(t);
         setError(friendlyError(e));
         setRunning(null);
@@ -1916,6 +2032,10 @@ function AppMain() {
         activeBotId,
         imageAttachments,
         replyTo,
+        // Picking the main model again means "main model" — no
+        // CPU-only reload of the big model.
+        windowModel && windowModel !== health?.model ? windowModel : null,
+        windowModel && windowModel !== health?.model ? 0 : null,
       );
       // A temporary chat has no stored conversation — its throwaway
       // id is never kept.
@@ -3191,6 +3311,79 @@ function AppMain() {
                 flexWrap: "wrap",
               }}
             >
+              <span
+                role="tablist"
+                aria-label="Chat windows"
+                style={{ display: "flex", gap: 6, flexWrap: "wrap", maxWidth: "100%" }}
+              >
+                {windowTabs.map((w) => {
+                  const st =
+                    w.id === activeWindowId
+                      ? running
+                        ? "working"
+                        : undefined
+                      : windowStatus[w.id];
+                  return (
+                    <span key={w.id} style={{ display: "inline-flex", gap: 2 }}>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={w.id === activeWindowId}
+                        className="btn btn-sm"
+                        onClick={() => switchWindow(w.id)}
+                        aria-label={`Window ${w.id}${st === "working" ? " — working" : st === "done" ? " — done" : ""}`}
+                        title={
+                          st === "working"
+                            ? "This window is still working"
+                            : st === "done"
+                              ? "This window finished — tap to see the answer"
+                              : `Window ${w.id}`
+                        }
+                      >
+                        Window {w.id}
+                        {st === "working" ? " ●" : st === "done" ? " ✓" : ""}
+                      </button>
+                      {w.id !== activeWindowId && windowTabs.length > 1 && st !== "working" && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => closeWindow(w.id)}
+                          aria-label={`Close window ${w.id}`}
+                          title={`Close window ${w.id}`}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={openNewWindow}
+                  title="Open a second chat window — the first window keeps working"
+                >
+                  + New window
+                </button>
+                {installedModels.length > 0 && (
+                  <select
+                    aria-label="Window model"
+                    title="Model for this window. A different model than the other window runs at the same time, on CPU, so nothing queues."
+                    value={windowModel ?? ""}
+                    onChange={(e) => setWindowModel(e.target.value || null)}
+                    style={{ maxWidth: "min(220px, 60vw)" }}
+                  >
+                    <option value="">
+                      Main model{health?.model ? ` (${health.model})` : ""}
+                    </option>
+                    {installedModels.map((m) => (
+                      <option key={m.name} value={m.name}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </span>
               <button
                 type="button"
                 className="btn"

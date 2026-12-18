@@ -383,6 +383,14 @@ class ChatRequest(BaseModel):
     # turn is tagged with the bot. Old per-bot threads are read-only
     # here. Without it, everything works exactly as before.
     speaker: str | None = None
+    # Second chat window (Teji 2026-12-18): the model THIS window
+    # answers with. None = the default model. A named model must be
+    # installed (validated like the global picker — never a silent
+    # swap). num_gpu rides with it: 0 = CPU only, so the second
+    # window's fast model stays loaded next to the big main model
+    # and both windows generate at once instead of queueing.
+    model: str | None = None
+    num_gpu: int | None = None
     # Temporary (incognito) chat: the turn runs, but nothing is
     # stored — no conversation, no messages, no audit events for it.
     temporary: bool = False
@@ -475,7 +483,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
     settings: Settings = app.state.settings
     adapter: OllamaAdapter = app.state.adapter
     try:
-        async with registry.slot():
+        async with registry.slot(getattr(run, "model", None) or settings.model):
             # F5 busy/queue sach: slot milne se pehle run "queued"
             # hi hai — pehle status slot se pehle "running" ho jata
             # tha, isliye queue wala run bhi running dikhta tha.
@@ -484,8 +492,23 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
             # bot edited between queueing and running is read fresh;
             # a bot deleted meanwhile falls back to the main bot.
             bot = bots.get_bot(db, run.bot_id) if run.bot_id else None
+            # Second window: this turn's own model/num_gpu ride a
+            # CLONE of the adapter — the shared adapter's fields are
+            # never mutated, so a parallel run in the other window
+            # keeps its own model and GPU layers.
+            run_adapter = adapter
+            if getattr(run, "model", None) or getattr(run, "num_gpu", None) is not None:
+                import copy as _copy
+                run_adapter = _copy.copy(adapter)
+                if run.model:
+                    run_adapter.model = run.model
+                    bot = {**(bot or {}), "model": run.model}
+                if run.num_gpu is not None:
+                    run_adapter.num_gpu = run.num_gpu
+                    if run.num_gpu == 0:
+                        run_adapter.num_thread = 6
             result = await agent.run_chat_async(
-                db, settings, adapter, run.message, run.conversation_id,
+                db, settings, run_adapter, run.message, run.conversation_id,
                 skill_name=run.skill,
                 skill_registry=app.state.skills,
                 actor=run.actor, run=run,
@@ -620,6 +643,17 @@ async def chat(body: ChatRequest, request: Request):
         bot_id, error = _resolve_chat_bot(db, conversation_id, body.bot_id)
         if error is not None:
             return JSONResponse({"error": error}, status_code=400)
+    window_model = (body.model or "").strip() or None
+    if window_model is not None:
+        match, error, status = _resolve_installed_chat_model(
+            _adapter(request), window_model)
+        if match is None:
+            return JSONResponse({"error": error}, status_code=status)
+        window_model = match
+    if body.num_gpu is not None and not (0 <= body.num_gpu <= 999):
+        return JSONResponse(
+            {"error": "num_gpu must be between 0 and 999"},
+            status_code=400)
     registry: RunRegistry = request.app.state.runs
     run = registry.create(
         message=message,
@@ -629,6 +663,8 @@ async def chat(body: ChatRequest, request: Request):
         persist=not body.temporary,
         bot_id=bot_id,
     )
+    run.model = window_model
+    run.num_gpu = body.num_gpu
     actor = access.request_user(request)
     if actor is not None:
         run.mu_user_id = str(actor["id"])
@@ -3419,7 +3455,7 @@ async def _execute_agent_run(app, run_id: int, first_message: str,
     settings: Settings = app.state.settings
     adapter: OllamaAdapter = app.state.adapter
     try:
-        async with registry.slot():
+        async with registry.slot(settings.model):
             # F5: browser-agent run bhi slot milne par hi "running"
             # hai; usse pehle sach "queued" hai.
             chat_run.status = "running"
