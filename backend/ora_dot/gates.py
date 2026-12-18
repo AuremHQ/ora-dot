@@ -286,6 +286,10 @@ def record_auto_run(db: Database, settings, tool: str, args: dict,
         undo_until = _iso(_now() + timedelta(seconds=UNDO_WINDOW_SECONDS))
     safe_result = dict(result) if isinstance(result, dict) else {"ok": False}
     safe_result.pop("value", None)
+    # Shell V2 S4 fixture 9: stored state is masked HERE too, not
+    # only by the executor — a secret in a result never lands in
+    # result_json, whatever produced the result.
+    safe_result = guard.mask_result(settings, safe_result)
     db.execute(
         "INSERT INTO approvals (kind, tool, args_json, what, why, "
         "files_json, status, confirmations, confirmations_required, "
@@ -1085,6 +1089,8 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
     # the selector for credential fills (see browser_agent).
     safe_result = dict(result) if isinstance(result, dict) else {"ok": False}
     safe_result.pop("value", None)
+    # Shell V2 S4 fixture 9: mask before storing (see record_auto_run).
+    safe_result = guard.mask_result(settings, safe_result)
     db.execute(
         "UPDATE approvals SET confirmations = ?, status = 'executed', "
         "decided_at = ?, executed_at = ?, undo_until = ?, "
@@ -1122,7 +1128,7 @@ def approve(db: Database, settings, approval_id: int, actor: str = "user",
                             action="standing-grant", target=row["tool"],
                             detail=f"kind={kind}", status="ok")
     return {"ok": True, "approval": get_approval(db, approval_id, settings),
-            "result": result, "grant_created": grant_created}
+            "result": safe_result, "grant_created": grant_created}
 
 
 def reject(db: Database, approval_id: int, actor: str = "user",
