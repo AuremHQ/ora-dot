@@ -1,11 +1,3 @@
-import {
-  fetchWithRetry,
-  GATEWAY_STATUSES,
-  OFFLINE_MESSAGE,
-  SERVER_MESSAGE,
-  UPDATE_MESSAGE,
-} from "./connection";
-
 /** A service a chat turn found not connected (taken from the turn's own
  * Gmail or GitHub tool result). The UI renders one button that opens
  * the pane where it is connected. */
@@ -1580,104 +1572,71 @@ function csrfHeaders(): Record<string, string> {
 // kabhi na dikhe — ye saaf wajah wala error jaye (Teji screenshot
 // 2026-12-16: Settings me naya token add karte hi wahi raw line).
 export class DotServerDownError extends Error {
-  constructor(message: string = OFFLINE_MESSAGE) {
-    super(message);
+  constructor() {
+    super(
+      "Dot server tak baat nahi pahunchi — Dot band hai ya restart " +
+        "ho raha hai. Kuch second ruk kar dobara try karo; jo likha " +
+        "tha wo box me hi hai, gaya nahi.",
+    );
     this.name = "DotServerDownError";
   }
 }
 
 /** Kisi bhi pakde gaye error ko user ke samajhne wali ek line me
- * badlo. Raw TypeError / "HTTP 502 on /api/..." / stack kabhi
- * nahi; server ki apni saaf wajah (4xx detail) waisi hi rahe. */
+ * badlo. Server-down aur HTTP wajah saaf dikhe, raw TypeError kabhi
+ * nahi. */
 export function friendlyError(e: unknown): string {
   if (e instanceof DotServerDownError) return e.message;
-  const raw = e instanceof Error ? e.message : "";
-  const http = raw.match(/^HTTP (\d{3})(?: on \S+)?(?::\s*([\s\S]*))?$/);
-  if (http) {
-    const code = Number(http[1]);
-    const detail = (http[2] ?? "").trim();
-    if (GATEWAY_STATUSES.has(code)) return UPDATE_MESSAGE;
-    if (code >= 500) return SERVER_MESSAGE;
-    if (detail && !detail.startsWith("{") && !detail.startsWith("[")) return detail;
-    if (code === 401) return "Login khatam ho gaya hai — dobara login karo.";
-    return "Ye kaam nahi ho paya — dobara try karo.";
-  }
-  if (e instanceof TypeError) return OFFLINE_MESSAGE;
-  if (raw === OFFLINE_MESSAGE || raw === UPDATE_MESSAGE) return raw;
+  if (e instanceof Error && e.message.startsWith("HTTP ")) return e.message;
+  if (e instanceof TypeError) return new DotServerDownError().message;
   return "Kuch gadbad ho gayi — dobara try karo.";
 }
 
-// Ek hi request double-tap / double-render se do baar na jaye:
-// jab tak pehli chal rahi hai, waisi hi dusri request wahi jawab
-// share karti hai. Khatam hote hi entry hat jati hai, to jaan-
-// boojh kar dobara bhejna (sequential) bilkul allowed hai. Ye
-// POST duplicate rokta hai bina auto-retry kiye.
-const inFlight = new Map<string, Promise<unknown>>();
-
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
-  const body = typeof init?.body === "string" ? init.body : "";
-  const key = `${method} ${path} ${body}`;
-  // Sirf likhne wali request dedupe — GET poll overlap jaan-boojh
-  // kar allowed hai (reply-once guard App me hai, test usi ko
-  // overlapping polls se prove karta hai).
-  const dedupe = method !== "GET" && method !== "HEAD";
-  const existing = dedupe ? inFlight.get(key) : undefined;
-  if (existing) return existing as Promise<T>;
-  const run = (async (): Promise<T> => {
-    let r: Response;
+  // Sirf idempotent GET/HEAD retry hon — server restart window
+  // (deploy/watchdog) me list/refresh khud theek ho jaye. POST/PUT/
+  // DELETE retry NAHI: vault create plain INSERT hai, andha retry
+  // duplicate row bana sakta hai; user ko saaf wajah milegi aur wo
+  // khud dobara dabayega.
+  const retryable = method === "GET" || method === "HEAD";
+  const attempts = retryable ? 3 : 1;
+  let r: Response | undefined;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      // GET/HEAD: timeout + retry/backoff (connection.ts). POST
-      // ek hi baar jata hai — andha retry duplicate bana sakta hai.
-      // Lambi POST (backup/voice/model) ko zyada time milta hai.
-      const longPost =
-        method !== "GET" &&
-        (/^\/api\/(backup|voice)\//.test(path) || path === "/api/models/select");
-      r = await fetchWithRetry(
-        path,
-        {
-          ...init,
-          headers: {
-            "Content-Type": "application/json",
-            ...(method !== "GET" && method !== "HEAD" ? csrfHeaders() : {}),
-            ...((init?.headers as Record<string, string>) ?? {}),
-          },
+      r = await fetch(path, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          ...(method !== "GET" && method !== "HEAD" ? csrfHeaders() : {}),
+          ...((init?.headers as Record<string, string>) ?? {}),
         },
-        longPost ? 300_000 : undefined,
-      );
+      });
+      break;
     } catch (e) {
-      if (e instanceof Error && e.name === "AbortError" && init?.signal?.aborted) throw e;
-      throw new DotServerDownError();
+      if (e instanceof Error && e.name === "AbortError") throw e;
+      if (attempt >= attempts) throw new DotServerDownError();
+      await new Promise((resolve) => setTimeout(resolve, 800 * attempt));
     }
-    if (!r.ok) {
-      // The server's plain error sentence, when it sent one — a bare
-      // "HTTP 403" tells the user nothing; "Windows Hello check
-      // needed…" tells them what to do next. FastAPI validation
-      // errors carry detail as a list — stringify those (lane K).
-      // friendlyError() isey user ke liye saaf line me badalta hai;
-      // 502/503/504 (PC band/update) par Hinglish update line.
-      if (GATEWAY_STATUSES.has(r.status)) {
-        throw new DotServerDownError(UPDATE_MESSAGE);
-      }
-      let msg = `HTTP ${r.status} on ${path}`;
-      try {
-        const data = (await r.clone().json()) as Record<string, unknown>;
-        const detail = data.error ?? data.detail;
-        if (typeof detail === "string" && detail) msg += `: ${detail}`;
-        else if (detail) msg += `: ${JSON.stringify(detail)}`;
-      } catch {
-        // No JSON body — keep the HTTP fallback.
-      }
-      throw new Error(msg);
-    }
-    return r.json() as Promise<T>;
-  })();
-  if (dedupe) inFlight.set(key, run);
-  try {
-    return await run;
-  } finally {
-    if (dedupe && inFlight.get(key) === run) inFlight.delete(key);
   }
+  if (!r) throw new DotServerDownError();
+  if (!r.ok) {
+    // The server's plain error sentence, when it sent one — a bare
+    // "HTTP 403" tells the user nothing; "Windows Hello check
+    // needed…" tells them what to do next. FastAPI validation
+    // errors carry detail as a list — stringify those (lane K).
+    let msg = `HTTP ${r.status} on ${path}`;
+    try {
+      const data = (await r.clone().json()) as Record<string, unknown>;
+      const detail = data.error ?? data.detail;
+      if (typeof detail === "string" && detail) msg += `: ${detail}`;
+      else if (detail) msg += `: ${JSON.stringify(detail)}`;
+    } catch {
+      // No JSON body — keep the HTTP fallback.
+    }
+    throw new Error(msg);
+  }
+  return r.json() as Promise<T>;
 }
 
 export const api = {
@@ -1698,11 +1657,15 @@ export const api = {
   // through chatRun() once the run is done. botId is the roster bot
   // the turn runs as (Phase 1); an existing conversation's bot wins
   // over it, and an unknown id is a 400.
-  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null, image_attachments: ChatImageAttachment[] = []) =>
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null, image_attachments: ChatImageAttachment[] = [], reply_to?: { message_id: number | null; snippet: string } | null) =>
     req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
+        // Reply-quote (Teji, 2026-12-17 23:07): quoted response ka
+        // reference backend tak — server verify karke agent context
+        // me dalta hai. Bina quote ke field jata hi nahi.
+        reply_to: reply_to || undefined,
         conversation_id,
         skill: skill || undefined,
         bot_id: speaker ? undefined : botId || undefined,
