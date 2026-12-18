@@ -885,7 +885,7 @@ export default function ProfilePane({
         ) : wipeConfirming ? (
           <>
             <p className="hint" style={{ marginTop: 6 }}>
-              <b>Pakka delete kar dun?</b> This cannot be undone. There
+              <b>Really delete it?</b> This cannot be undone. There
               is no copy, no undo, no recovery.
             </p>
             <div className="row">

@@ -124,7 +124,7 @@ def build_approval_card(manifest_data, code: str, previous_code: str = "",
     diff = make_code_diff(previous_code or "", code or "")
     blockers = []
     if requires_teji_go(manifest["risk_class"]) and not diff:
-        blockers.append("code diff missing — diff ke bina approve nahi (P2)")
+        blockers.append("code diff missing — no approval without a diff (P2)")
     for label, check in (("scan", scan), ("test", test), ("lint", lint)):
         if not _check_ok(check):
             blockers.append(f"{label} not pass")
@@ -157,7 +157,7 @@ def approve(card: dict, approver: str) -> dict:
                                            ["card not approvable"]))
     if card.get("requires_teji_go") and approver != "teji":
         raise ApprovalError(
-            "Darja 2/3 = Teji GO hamesha (P9); "
+            "Darja 2/3 always needs Teji's GO (P9); "
             f"{approver!r} cannot approve")
     return {**card, "approved": True, "approved_by": approver}
 
@@ -165,7 +165,7 @@ def approve(card: dict, approver: str) -> dict:
 def register_approved(registry, card: dict) -> dict:
     """Register only an approved card; unapproved registers nothing."""
     if not card.get("approved"):
-        raise ApprovalError("skill not approved — register nahi hogi")
+        raise ApprovalError("skill not approved — it will not be registered")
     entry = registry.register(card["manifest"])
     for kind, check in (("scan", card["scan_report"]),
                         ("test", card["test_output"]),

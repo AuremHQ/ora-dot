@@ -17,7 +17,7 @@ describe("Day/Night switcher (Teji 2026-12-18)", () => {
   });
   afterEach(() => cleanup());
 
-  it("switch render hota hai, click par theme badalta + persist, dobara click wapas", async () => {
+  it("switch renders, click changes theme + persists, second click reverts", async () => {
     render(<App />);
     const sw = await screen.findByRole("switch", {
       name: /switch to light theme/i,
@@ -37,7 +37,7 @@ describe("Day/Night switcher (Teji 2026-12-18)", () => {
     expect(sw.getAttribute("aria-checked")).toBe("false");
   });
 
-  it("saved light choice par switch day state me khulta hai", async () => {
+  it("with a saved light choice the switch opens in day state", async () => {
     window.localStorage.setItem("ora-dot-theme", "light");
     render(<App />);
     const sw = await screen.findByRole("switch", {
@@ -47,7 +47,7 @@ describe("Day/Night switcher (Teji 2026-12-18)", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });
 
-  it("CSS: pill/knob animation + reduced-motion band", () => {
+  it("CSS: pill/knob animation + reduced-motion off", () => {
     const css = readFileSync("src/styles.css", "utf8");
     expect(css).toContain(".daynight-switch");
     expect(css).toContain(".daynight-knob");

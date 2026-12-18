@@ -159,7 +159,7 @@ def restore_test(data: bytes, passphrase: str) -> dict:
             integrity = conn.execute(
                 "PRAGMA integrity_check").fetchone()[0]
         except sqlite3.Error as e:
-            raise Backup45Error(f"restored db khul nahi raha: {e}") from e
+            raise Backup45Error(f"restored db will not open: {e}") from e
         tables = [r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
             " ORDER BY name")]

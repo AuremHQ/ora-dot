@@ -1,27 +1,27 @@
-// Lane C (phone link): dot.auremcto.com phone par slow/disconnect
-// ho to raw "TypeError: Failed to fetch" / "HTTP 502" kabhi na
-// dikhe. Yahan ek hi jagah hai: connection status (indicator ke
-// liye), timeout, aur sirf idempotent GET/HEAD ka bounded retry
-// backoff ke saath. POST/PUT/DELETE auto-retry NAHI hote —
-// duplicate message/row ban sakta hai; double-tap client.ts ke
-// in-flight dedupe se rukta hai. Colours untouched: ye sirf
-// status text deta hai, pill purani classes use karti hai.
+// Lane C (phone link): when dot.auremcto.com is slow/disconnected
+// on the phone, a raw "TypeError: Failed to fetch" / "HTTP 502"
+// must never show. This is the one place for it: connection status
+// (for the indicator), timeout, and bounded retry with backoff for
+// idempotent GET/HEAD only. POST/PUT/DELETE are NOT auto-retried —
+// a duplicate message/row could be created; double-taps are stopped
+// by client.ts's in-flight dedupe. Colours untouched: this only
+// provides status text, the pill uses the old classes.
 
 export type ConnectionStatus = "online" | "slow" | "reconnecting" | "offline";
 
 export const OFFLINE_MESSAGE =
-  "Dot server tak baat nahi pahunchi — Dot band hai ya restart " +
-  "ho raha hai. Kuch second ruk kar dobara try karo; jo likha " +
-  "tha wo box me hi hai, gaya nahi.";
+  "Could not reach the Dot server — Dot is off or restarting. " +
+  "Wait a few seconds and try again; what you typed is still " +
+  "in the box, it is not lost.";
 
 export const UPDATE_MESSAGE =
-  "Dot se jawab nahi aaya — PC band hai ya Dot update/restart " +
-  "ho raha hai. Thodi der me khud jud jayega; page band mat karo, " +
-  "jo likha tha wo gaya nahi.";
+  "No reply from Dot — the PC is off or Dot is updating/" +
+  "restarting. It will reconnect on its own in a little while; " +
+  "do not close the page, what you typed is not lost.";
 
 export const SERVER_MESSAGE =
-  "Dot server me kuch gadbad ho gayi — thodi der ruk kar dobara " +
-  "try karo. Jo likha tha wo gaya nahi.";
+  "Something went wrong in the Dot server — wait a little and " +
+  "try again. What you typed is not lost.";
 
 let status: ConnectionStatus =
   typeof navigator !== "undefined" && navigator.onLine === false
@@ -64,12 +64,12 @@ function sleep(ms: number): Promise<void> {
 
 /**
  * fetch + timeout + (GET/HEAD only) retry/backoff.
- * - Caller ka AbortSignal hamesha jeet-ta hai, status nahi badalta.
- * - Timeout/network/502/503/504/429 par GET dobara try hota hai
- *   (kul 4 attempts); beech me status "reconnecting".
- * - Final fail par status "offline" aur asal error throw hota hai;
- *   caller use friendly Hinglish me badalta hai.
- * - Success par "online" (4s se zyada laga to "slow").
+ * - The caller's AbortSignal always wins, the status does not change.
+ * - On timeout/network/502/503/504/429 a GET is tried again
+ *   (4 attempts in all); in between the status is "reconnecting".
+ * - On final failure the status is "offline" and the real error is
+ *   thrown; the caller turns it into friendly English.
+ * - On success "online" ("slow" if it took over 4s).
  */
 export async function fetchWithRetry(
   path: string,
@@ -110,8 +110,8 @@ export async function fetchWithRetry(
       return r;
     } catch (e) {
       if (caller?.aborted) throw e;
-      // Timeout bhi yahin aata hai (AbortError bina caller ke) —
-      // wo bhi "jawab nahi aaya" hai, retry ke layak (GET par).
+      // A timeout also lands here (AbortError without a caller) —
+      // that is also "no reply", worth a retry (on GET).
       lastError = e;
       if (attempt >= attempts) break;
     } finally {

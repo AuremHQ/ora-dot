@@ -29,63 +29,63 @@ CATEGORIES = (
 _INFO = {
     MANIFEST_VIOLATION: {
         "retryable": False, "cooldown_hours": 0,
-        "user_action": "skill ka manifest theek karna hoga; "
-                       "Dot khud dobara likhega ya rukega",
+        "user_action": "the skill manifest must be fixed; "
+                       "Dot will rewrite it itself or stop",
     },
     INJECTION_BLOCKED: {
         "retryable": False, "cooldown_hours": 0,
-        "user_action": "kuch nahi — bahar ke content ka instruction "
-                       "roka gaya; apna task apne shabdon me bolo",
+        "user_action": "nothing — an instruction in outside content was "
+                       "blocked; state your task in your own words",
     },
     SCAN_FAILED: {
         "retryable": True, "cooldown_hours": 0,
-        "user_action": "kuch nahi — skill ka code safety scan me ruka, "
-                       "register nahi hua",
+        "user_action": "nothing — the skill code was stopped by the safety scan and "
+                       "was not registered",
     },
     PROBE_FAILED: {
         "retryable": True, "cooldown_hours": 0,
-        "user_action": "kuch nahi — skill chalte waqt manifest se "
-                       "bahar gayi, register nahi hui",
+        "user_action": "nothing — while running, the skill went outside its manifest and "
+                       "was not registered",
     },
     TEST_FAILED: {
         "retryable": True, "cooldown_hours": 0,
-        "user_action": "kuch nahi — skill ke test fail hue, "
-                       "forge dobara koshish karega",
+        "user_action": "nothing — the skill tests failed; "
+                       "the forge will try again",
     },
     TIMEOUT: {
         "retryable": True, "cooldown_hours": 0,
-        "user_action": "dobara try karo; baar-baar ho to skill "
-                       "bhaari hai, report karo",
+        "user_action": "try again; if it keeps happening the skill is "
+                       "heavy — report it",
     },
     BUDGET_EXHAUSTED: {
         "retryable": False, "cooldown_hours": 24,
         "user_action": "forge budget (25 calls / 15 min / 500 MB) "
-                       "khatm; 3 lagatar fail par 24h cooldown",
+                       "exhausted; 3 failures in a row means a 24h cooldown",
     },
     MODEL_UNAVAILABLE: {
         "retryable": True, "cooldown_hours": 0,
-        "user_action": "Ollama/model band hai — chalu karke dobara "
-                       "bolo, forge wahi se resume hoga",
+        "user_action": "Ollama/model is off — start it and ask again; "
+                       "the forge will resume from there",
     },
     TRIGGER_COLLISION: {
         "retryable": False, "cooldown_hours": 0,
-        "user_action": "nayi skill purani skill ka trigger chura "
-                       "rahi thi; alag naam/trigger chahiye",
+        "user_action": "the new skill was stealing an existing skill's trigger; "
+                       "a different name/trigger is needed",
     },
     DEPENDENCY_BLOCKED: {
         "retryable": False, "cooldown_hours": 0,
-        "user_action": "dependency whitelist se bahar hai; download "
-                       "card par approval chahiye hoga",
+        "user_action": "the dependency is outside the whitelist; approval on the download "
+                       "card will be needed",
     },
     RUNTIME_ESCAPE: {
         "retryable": False, "cooldown_hours": 0,
-        "user_action": "skill ne manifest se bahar jaane ki koshish "
-                       "ki — band kar di gayi, report dekho",
+        "user_action": "the skill tried to go outside its manifest — "
+                       "it was disabled; see the report",
     },
     UNKNOWN: {
         "retryable": True, "cooldown_hours": 0,
-        "user_action": "wajah saaf nahi — ledger/report dekho, "
-                       "dobara try banta hai",
+        "user_action": "the reason is not clear — see the ledger/report; "
+                       "a retry is reasonable",
     },
 }
 

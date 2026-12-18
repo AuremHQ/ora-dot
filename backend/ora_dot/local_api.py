@@ -77,7 +77,7 @@ def delete_webhook(db: Database, webhook_id: int, *,
     if not (confirm and confirm_again):
         return {"ok": False,
                 "error": "deleting a webhook needs two confirmations — "
-                         "confirm once, then confirm again ('pakka?')"}
+                         "confirm once, then confirm again ('are you sure?')"}
     row = db.query_one("SELECT * FROM local_webhooks WHERE id = ?",
                        (webhook_id,))
     if row is None:

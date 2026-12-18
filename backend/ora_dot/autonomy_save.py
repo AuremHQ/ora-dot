@@ -49,7 +49,7 @@ class LanePausedError(Exception):
 def _safe_name(name: str) -> str:
     cleaned = _SAFE.sub("-", Path(name).name).strip("-.")
     if not cleaned:
-        raise ValueError("artifact name khaali hai")
+        raise ValueError("artifact name is empty")
     return cleaned
 
 
@@ -87,14 +87,14 @@ class AutoSaveLane:
     ) -> dict:
         if kind in PERSONAL_KINDS:
             raise PersonalDataGatedError(
-                f"{kind} personal data hai — auto-save banned, approval flow chalega"
+                f"{kind} is personal data — auto-save banned, the approval flow applies"
             )
         if kind == "chat_reply":
-            raise ChatOnlyError("chat reply chat-only hai, auto-save nahi hoga")
+            raise ChatOnlyError("chat replies are chat-only and will not be auto-saved")
         if kind not in ARTIFACT_KINDS:
             raise ValueError(f"unknown artifact kind: {kind}")
         if self._kill_switch():
-            raise LanePausedError("sab auto band hai (kill-switch)")
+            raise LanePausedError("all auto lanes are off (kill-switch)")
 
         data = content.encode("utf-8") if isinstance(content, str) else bytes(content)
         task_dir = self.root / "tasks" / _safe_name(task_id)
@@ -132,7 +132,7 @@ class AutoSaveLane:
         for entry in reversed(self.ledger_entries()):
             if entry.get("artifact_id") == artifact_id and entry.get("op") == "auto-save":
                 return entry
-        raise KeyError(f"artifact nahi mila: {artifact_id}")
+        raise KeyError(f"artifact not found: {artifact_id}")
 
     def undo(self, artifact_id: str, *, dry_run: bool = False) -> dict:
         entry = self._find(artifact_id)
@@ -140,7 +140,7 @@ class AutoSaveLane:
         snap = Path(entry["snapshot_ref"]) if entry["snapshot_ref"] else None
         # dry-run verify: undo mumkin hai ya nahi, file chhuye bina
         if snap is not None and not snap.exists():
-            return {"ok": False, "verified": False, "reason": "snapshot gayab hai"}
+            return {"ok": False, "verified": False, "reason": "snapshot is missing"}
         if dry_run:
             return {"ok": True, "verified": True, "dry_run": True,
                     "would_restore": str(snap) if snap else "delete"}
@@ -182,6 +182,6 @@ class AutoSaveLane:
                 snap.unlink()
                 lines.append(
                     f"prune: snapshot {snap.name} hard-delete "
-                    f"(soft-undo window khatam, age {age.days}d)"
+                    f"(soft-undo window ended, age {age.days}d)"
                 )
         return lines

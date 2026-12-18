@@ -1,10 +1,9 @@
-// Day/Night switcher (Teji, 2026-12-18): reel jaisa animated
-// switch — pill track, knob sun (day) se moon (night) me
-// morph/slide hota hai, stars/clouds ki chhoti detail ke saath.
-// Asal theme App ka existing system badalta hai (data-theme +
-// localStorage "ora-dot-theme"); ye sirf uska switch hai.
-// aria-checked = light (day) on. Keyboard: button hai, Enter/Space
-// native chalta hai.
+// Day/Night switcher (Teji, 2026-12-18): an animated switch like
+// the reel — pill track, the knob morphs/slides from sun (day) to
+// moon (night), with small stars/clouds detail. The real theme is
+// changed by App's existing system (data-theme + localStorage
+// "ora-dot-theme"); this is only its switch. aria-checked = light
+// (day) on. Keyboard: it is a button, Enter/Space work natively.
 export default function DayNightSwitch({
   theme,
   onToggle,

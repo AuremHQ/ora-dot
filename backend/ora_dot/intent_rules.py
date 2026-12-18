@@ -214,7 +214,7 @@ def ambiguous_question(message: str, prev_assistant: str = "") -> str | None:
     if _HAS_THING.search(_clip(prev_assistant)[:3000]):
         return None
     if _HINGLISH.search(text):
-        return "Kaunsi cheez? File, folder ya link ka naam bata do."
+        return "Which one? Tell me the file, folder or link."
     return "Which one? Tell me the file, folder or link."
 
 

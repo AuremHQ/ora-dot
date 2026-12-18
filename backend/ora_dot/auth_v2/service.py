@@ -322,8 +322,8 @@ class AuthService:
             if clash is not None and (row is None
                                       or clash["id"] != row["id"]):
                 raise ValidationError(
-                    "ye naam kisi aur user ka hai — owner ka purana "
-                    "naam use karo ya alag naam chuno")
+                    "that name belongs to another user — use the owner's old "
+                    "name or choose a different name")
             if row is None:
                 cur = conn.execute(
                     "INSERT INTO auth_v2_users (name, name_norm,"

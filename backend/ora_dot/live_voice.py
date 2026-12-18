@@ -221,9 +221,10 @@ def engines_available() -> bool:
 # on whole words of the transcript, never substrings ("bas" must not
 # fire inside "basically" — the spike's false-trigger lesson).
 INTERRUPT_WORDS = frozenset({
-    "ruko", "ruk", "bas", "stop", "chup",
+    "ruko", "ruk", "bas", "stop", "chup", "wait", "halt",
 })
-INTERRUPT_PHRASES = ("hey dot", "ek minute", "ruko zara")
+INTERRUPT_PHRASES = ("hey dot", "ek minute", "ruko zara",
+                     "one minute", "wait a moment", "hold on")
 
 
 def contains_interrupt_word(transcript: str) -> bool:

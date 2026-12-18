@@ -524,10 +524,10 @@ def merge_mu_notes_into_notes(conn: sqlite3.Connection,
     unhe hatana alag GO ka kaam hai."""
     existing = _table_names(conn)
     if "mu_notes" not in existing:
-        return {"merged": 0, "skipped": "mu_notes table nahi hai"}
+        return {"merged": 0, "skipped": "there is no mu_notes table"}
     if "notes" not in existing or "user_id" not in _columns(conn, "notes"):
         raise MigrationError(
-            "notes.user_id nahi hai — pehle migrate_add_user_id chalao")
+            "notes.user_id does not exist — run migrate_add_user_id first")
     backup = backup_database(conn, backup_path)
     before = conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
     try:

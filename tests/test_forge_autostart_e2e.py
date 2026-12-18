@@ -39,7 +39,7 @@ def test_gap_gate_starts_forge_and_reports_job():
     assert result.category == gd.ABILITY_MISSING
     assert started and started[0][0] == result.id
     assert "forge-abc123" in reply
-    assert "shuru" in reply.lower()
+    assert "forge has started" in reply.lower()
 
 
 def test_forbidden_never_starts_forge():
@@ -102,7 +102,7 @@ def test_bridge_opt_out_starts_nothing():
             return {"jobs": [], "opt_out": True}
 
         def submit(self, *a, **k):  # pragma: no cover - must not run
-            raise AssertionError("opt-out par forge nahi")
+            raise AssertionError("opt-out: no forge")
 
     r = gd.classify_gap("image dekho attach hai",
                         reply="I cannot see images.", registry={})

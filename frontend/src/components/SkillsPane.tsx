@@ -44,7 +44,7 @@ export default function SkillsPane() {
   // The install the user is being asked to approve (path + label).
   const [pendingInstall, setPendingInstall] = useState<{ path: string; label: string } | null>(null);
   const [installResult, setInstallResult] = useState("");
-  // The plugin the user confirmed once for uninstall ("pakka?" step).
+  // The plugin the user confirmed once for uninstall ("are you sure?" step).
   const [pendingUninstall, setPendingUninstall] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
 
@@ -271,7 +271,7 @@ export default function SkillsPane() {
                   disabled={busy !== ""}
                   onClick={() => uninstall(p.name)}
                 >
-                  Pakka delete kar dun?
+                  Really delete it?
                 </button>
                 <button className="ghost" onClick={() => setPendingUninstall(null)}>
                   Cancel

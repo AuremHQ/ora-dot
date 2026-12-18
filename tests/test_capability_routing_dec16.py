@@ -230,9 +230,9 @@ def test_forge_gap_sentence_never_asks_if_update_wanted():
     )
     assert result is not None
     assert "update chahiye" not in reply.lower()
-    assert "maangne par" not in reply.lower()
+    assert "do you want an update" not in reply.lower()
     assert "35%" in reply
-    assert "khud bata" in reply.lower() or "announce" in reply.lower()
+    assert "popup will say so itself" in reply.lower()
 
 
 def test_forge_status_question_gets_one_honest_line():
@@ -389,7 +389,7 @@ def test_agent_s1_reply_has_no_browser_offer_or_false_no(tmp_path):
     assert "browser agent" not in reply
     assert "tools nahi" not in reply
     assert "ijazat" not in reply
-    # F3 channel separation: checked line body me nahi, audit me hai.
+    # F3 channel separation: checked line not in body, it is in audit.
     assert "checked:" not in reply
     details = [r["detail"] or "" for r in
                db.query("SELECT detail FROM audit_events")]

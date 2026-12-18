@@ -13,7 +13,7 @@
 //   must be a chat-capable model Ollama has installed (the server
 //   refuses embedding-only models the same way the global picker
 //   does). No abliterated / Dot Raw model is ever listed here.
-// - Delete needs two clicks ("Delete" arms, "Pakka delete?"
+// - Delete needs two clicks ("Delete" arms, "Really delete?"
 //   confirms) and never deletes the bot's chats — the server moves
 //   them to the main bot. The main bot cannot be deleted.
 
@@ -189,21 +189,21 @@ export default function BotRoster({
     setSkillNote("");
     if (!/\.(md|txt|json)$/i.test(file.name)) {
       setSkillNote(
-        "Sirf .md, .txt ya .json skill file chalegi — code file run nahi hoti.",
+        "Only a .md, .txt or .json skill file works — code files are not run.",
       );
       return;
     }
     if (draft.custom_skills.length >= 5) {
-      setSkillNote("Ek bot par zyada se zyada 5 custom skills.");
+      setSkillNote("At most 5 custom skills on one bot.");
       return;
     }
     const content = await file.text();
     if (!content.trim()) {
-      setSkillNote("File khali hai.");
+      setSkillNote("The file is empty.");
       return;
     }
     if (content.length > 20000) {
-      setSkillNote("File bahut badi hai — 20,000 characters tak chalegi.");
+      setSkillNote("The file is too big — up to 20,000 characters works.");
       return;
     }
     const name = file.name
@@ -213,11 +213,11 @@ export default function BotRoster({
       .replace(/^-+|-+$/g, "")
       .slice(0, 64);
     if (!name) {
-      setSkillNote("File ka naam slug jaisa hona chahiye, jaise proofchain.md");
+      setSkillNote("The file name must be slug-like, e.g. proofchain.md");
       return;
     }
     if (draft.custom_skills.some((c) => c.name === name)) {
-      setSkillNote(`'${name}' pehle se is bot par hai — pehle use hatao.`);
+      setSkillNote(`'${name}' is already on this bot — remove it first.`);
       return;
     }
     setDraft((d) => ({
@@ -228,7 +228,7 @@ export default function BotRoster({
       ],
     }));
     setSkillNote(
-      `'${name}' add ho gaya — Save par SkillSpector scan hoga, phir sirf is bot par lagega.`,
+      `'${name}' added — on Save a SkillSpector scan runs, then it applies to this bot only.`,
     );
   }
 
@@ -582,13 +582,13 @@ export default function BotRoster({
           </fieldset>
           <fieldset className="bot-skills">
             <legend>
-              Apni skill / plugin file — sirf is bot ke liye
+              Your skill / plugin file — for this bot only
             </legend>
             <p className="playbook-note">
-              .md / .txt / .json file add karo. Ye sirf is bot ke
-              har jawab me lagegi, dusre bots ko nahi milegi. Code
-              run nahi hoga — file instructions ke roop me lagegi.
-              Save par SkillSpector scan hoga.
+              Add a .md / .txt / .json file. It applies to every
+              answer from this bot only; other bots do not get it.
+              Code is not run — the file applies as instructions.
+              On Save a SkillSpector scan runs.
             </p>
             {draft.custom_skills.map((c) => (
               <div key={c.name} className="bot-skill">
@@ -601,7 +601,7 @@ export default function BotRoster({
                   aria-label={`Remove skill ${c.name}`}
                   onClick={() => removeSkillFile(c.name)}
                 >
-                  Hatao
+                  Remove
                 </button>
               </div>
             ))}
@@ -658,7 +658,7 @@ export default function BotRoster({
                 disabled={saving}
                 onClick={() => void remove(editing as string)}
               >
-                {deleteArm === editing ? "Pakka delete?" : "Delete"}
+                {deleteArm === editing ? "Really delete?" : "Delete"}
               </button>
             )}
           </div>

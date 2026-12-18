@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 /** Forged-skill code-diff approval card (Self-Ability F4, P2/P9).
- * Darja 2/3 skill: description + asal code diff + scan + test + lint.
- * Diff ke bina Approve button band rehta hai — description-only
- * approve kabhi nahi. Existing classes only, colours untouched. */
+ * Tier 2/3 skill: description + the real code diff + scan + test
+ * + lint. Without a diff the Approve button stays disabled — never
+ * a description-only approve. Existing classes only, colours
+ * untouched. */
 export interface ForgedSkillCard {
   name: string;
   version: string;
@@ -31,11 +32,11 @@ export default function ForgedSkillApprovalCard({
     <article className="approval" aria-label="Forged skill approval">
       <div className="approval-head">
         <h4 className="approval-action">
-          Nayi skill: {card.name} v{card.version}
+          New skill: {card.name} v{card.version}
         </h4>
-        <span className="tag">Darja {card.darja}</span>
+        <span className="tag">Tier {card.darja}</span>
         {card.requires_teji_go && (
-          <span className="tag undo-tag">Teji GO zaroori</span>
+          <span className="tag undo-tag">Teji's GO required</span>
         )}
       </div>
       <p className="note">{card.description}</p>
@@ -51,7 +52,7 @@ export default function ForgedSkillApprovalCard({
           </pre>
         </details>
       ) : (
-        <p className="note">Code diff nahi hai — approve nahi ho sakta.</p>
+        <p className="note">No code diff — this cannot be approved.</p>
       )}
       {card.blockers.length > 0 && (
         <p className="note">{card.blockers.join(" · ")}</p>
@@ -66,7 +67,7 @@ export default function ForgedSkillApprovalCard({
           Approve
         </button>
         <button type="button" className="btn" onClick={onDeny}>
-          Nahi
+          No
         </button>
       </div>
     </article>
@@ -74,9 +75,9 @@ export default function ForgedSkillApprovalCard({
 }
 
 
-/** Pending Darja 2 cards section (wiring): backend pending queue se
- * cards laakar screen par dikhati hai. Approve = Teji GO (P9),
- * Nahi = deny, card hat jati hai, register kuch nahi hota.
+/** Pending Tier 2 cards section (wiring): brings cards from the
+ * backend pending queue and shows them on screen. Approve = Teji's
+ * GO (P9), No = deny, the card goes away, nothing is registered.
  * Existing classes only, colours untouched. */
 export function ForgedSkillApprovalCards() {
   const [items, setItems] = useState<
@@ -93,7 +94,7 @@ export function ForgedSkillApprovalCards() {
         setLoaded(true);
       })
       .catch(() => {
-        setError("Pending approval cards load nahi hue.");
+        setError("The pending approval cards could not be loaded.");
         setLoaded(true);
       });
   }, []);
@@ -111,23 +112,23 @@ export function ForgedSkillApprovalCards() {
       .then(async (r) => {
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
-          setError(d.error ?? `${action} nahi hua.`);
+          setError(d.error ?? `${action} failed.`);
         }
         refresh();
       })
-      .catch(() => setError(`${action} nahi hua.`));
+      .catch(() => setError(`${action} failed.`));
   };
 
   return (
     <div className="pane">
       <h2>Skill approval pending</h2>
       <p className="hint">
-        Darja 2/3 skill yahan rukti hai — code diff dekh kar hi
-        Approve karo, bina diff approve nahi hoga.
+        Tier 2/3 skills wait here — approve only after reading the
+        code diff; without a diff there is no approval.
       </p>
       {error && <p className="error">{error}</p>}
       {loaded && items.length === 0 && (
-        <p className="hint">Koi Darja 2 skill approval pending nahi hai.</p>
+        <p className="hint">No Tier 2 skill approvals are pending.</p>
       )}
       {items.map((item) => (
         <ForgedSkillApprovalCard

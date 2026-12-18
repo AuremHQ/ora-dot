@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
-/** Capability summary card (Self-Ability F5, D9): "tu kya kar sakta
- * hai" — enabled forged skills, naya badge (P19) aur galat flag
- * button ke saath. Existing classes only, colours untouched. */
+/** Capability summary card (Self-Ability F5, D9): "what can you
+ * do" — enabled forged skills, a new badge (P19) and a wrong-flag
+ * button. Existing classes only, colours untouched. */
 interface CapabilitySkill {
   name: string;
   version: string;
@@ -28,7 +28,7 @@ export default function CapabilitySummaryCard() {
         setLoaded(true);
       })
       .catch(() => {
-        setError("Capability list load nahi hui.");
+        setError("The capability list could not be loaded.");
         setLoaded(true);
       });
   }, []);
@@ -42,27 +42,27 @@ export default function CapabilitySummaryCard() {
       body: JSON.stringify({ ok: false, text: "galat" }),
     })
       .then(() => refresh())
-      .catch(() => setError(`Flag nahi laga ${name} par.`));
+      .catch(() => setError(`Could not flag ${name}.`));
   };
 
   return (
     <article className="approval" aria-label="Capability summary">
-      <h4>Main kya kar sakta hun</h4>
+      <h4>What I can do</h4>
       <p className="note">
-        Ye skills maine khud banayi hain. Galat lage to flag karo — baar
-        baar galat hui to band karne ki report aayegi.
+        I built these skills myself. If one looks wrong, flag it —
+        if it keeps being wrong, a report to disable it will follow.
       </p>
       {error && <p className="note">{error}</p>}
       {loaded && skills.length === 0 && (
-        <p className="note">Abhi koi forged skill nahi hai.</p>
+        <p className="note">No forged skills yet.</p>
       )}
       {skills.map((s) => (
         <div className="card" key={s.name}>
           <div className="row">
             <strong>{s.name}</strong>
             <span className="skill-tag">v{s.version}</span>
-            <span className="skill-tag">Darja {s.darja}</span>
-            {s.is_new && <span className="skill-tag">naya</span>}
+            <span className="skill-tag">Tier {s.darja}</span>
+            {s.is_new && <span className="skill-tag">new</span>}
           </div>
           <p className="hint">{s.description}</p>
           <p className="hint">
@@ -74,13 +74,13 @@ export default function CapabilitySummaryCard() {
               className="ghost"
               onClick={() => flagWrong(s.name)}
             >
-              Galat hai
+              This is wrong
             </button>
           </div>
         </div>
       ))}
       {disabled > 0 && (
-        <p className="note">{disabled} skill band (disabled) hai.</p>
+        <p className="note">{disabled} skill(s) disabled.</p>
       )}
     </article>
   );

@@ -75,11 +75,11 @@ def main(argv=None) -> int:
         if args.command == "bootstrap-owner":
             status = svc.owner_status()
             if status["owner_exists"]:
-                print("owner pehle se hai "
+                print("an owner already exists "
                       f"({status['owner']['name']}, id "
-                      f"{status['owner']['id']}) — bootstrap nahi "
-                      "chalega. Password bhool gaye ho to "
-                      "recover-owner chalao.", file=sys.stderr)
+                      f"{status['owner']['id']}) — bootstrap "
+                      "will not run. If you forgot the password, run "
+                      "recover-owner.", file=sys.stderr)
                 return 1
             name = args.name or input("Owner name: ").strip()
             password = _ask_password()
@@ -87,17 +87,17 @@ def main(argv=None) -> int:
                 return 2
             user = svc.bootstrap_owner(name, password)
             print(f"owner ready: {user['name']} (id {user['id']}). "
-                  "Ab invite banao: create-invite ya admin panel.")
+                  "Now create an invite: create-invite or the admin panel.")
             return 0
         if args.command == "recover-owner":
             status = svc.owner_status()
             if status["owner_exists"]:
-                print(f"Maujooda owner: {status['owner']['name']} "
+                print(f"Existing owner: {status['owner']['name']} "
                       f"(id {status['owner']['id']}). Password "
-                      "badlega aur owner ke SAARE session band "
-                      "ho jayenge.")
-                if input("Pakka? type RECOVER: ").strip() != "RECOVER":
-                    print("ruk gaye, kuch nahi badla", file=sys.stderr)
+                      "will change and ALL owner sessions will be revoked."
+                      "")
+                if input("Are you sure? type RECOVER: ").strip() != "RECOVER":
+                    print("stopped; nothing changed", file=sys.stderr)
                     return 2
             name = args.name or input("Owner name: ").strip()
             password = _ask_password()
@@ -113,7 +113,7 @@ def main(argv=None) -> int:
             invite = svc.create_invite(owners[0]["id"])
             print(invite["token"])
             print(f"one-time, expires {invite['expires_at']}. "
-                  "Link: <public_url>/invite#token=<upar wala token>",
+                  "Link: <public_url>/invite#token=<token above>",
                   file=sys.stderr)
             return 0
     except (AuthError, ValidationError) as e:

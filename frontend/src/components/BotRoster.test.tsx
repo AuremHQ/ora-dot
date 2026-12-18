@@ -144,8 +144,8 @@ describe("BotRoster", () => {
     fireEvent.click(screen.getByLabelText("Edit Researcher"));
     fireEvent.click(screen.getByText("Delete"));
     expect(onRemove).not.toHaveBeenCalled();
-    expect(screen.getByText("Pakka delete?")).toBeTruthy();
-    fireEvent.click(screen.getByText("Pakka delete?"));
+    expect(screen.getByText("Really delete?")).toBeTruthy();
+    fireEvent.click(screen.getByText("Really delete?"));
     expect(onRemove).toHaveBeenCalledWith("researcher");
     // The main bot has no delete button at all.
     fireEvent.click(screen.getByLabelText("Edit Dot"));
@@ -220,7 +220,7 @@ describe("BotRoster", () => {
       "Skill or plugin file for this bot",
     );
     const file = new File(
-      ["# PROOFCHAIN\nHar claim ka proof do."],
+      ["# PROOFCHAIN\nGive proof for every claim."],
       "PROOFCHAIN.md",
       { type: "text/markdown" },
     );

@@ -99,8 +99,8 @@ def rollback(registry, name: str) -> dict:
             (name, current["version"])).fetchall()
     if not rows:
         raise RegistryError(
-            f"skill {name!r} ka purana version nahi hai — "
-            "rollback mumkin nahi")
+            f"skill {name!r} has no older version — "
+            "rollback is not possible")
     previous = json.loads(rows[0][1])
     return registry.update_manifest(previous)
 

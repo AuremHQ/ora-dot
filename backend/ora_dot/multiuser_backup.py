@@ -73,12 +73,12 @@ def read_passphrase(data_dir) -> str | None:
 def set_passphrase(data_dir, passphrase: str, rotate: bool = False) -> Path:
     if not passphrase or len(passphrase) < PASSPHRASE_MIN:
         raise BackupConfigError(
-            f"passphrase kam-se-kam {PASSPHRASE_MIN} character")
+            f"passphrase must be at least {PASSPHRASE_MIN} characters")
     path = passphrase_path(data_dir)
     if path.exists() and not rotate:
         raise BackupConfigError(
-            "passphrase pehle se set hai — badalna hai to --rotate "
-            "(purane backups purani passphrase se hi khulenge)")
+            "a passphrase is already set — use --rotate to change it "
+            "(old backups will still open only with the old passphrase)")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(PASSPHRASE_FILE + ".tmp")
     fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
@@ -110,8 +110,8 @@ def _restrict_passphrase_file(path: Path) -> None:
     if not user:
         path.unlink(missing_ok=True)
         raise BackupConfigError(
-            "Windows username nahi mila — passphrase file ACL "
-            "restrict nahi ho sakti, file nahi rakhi")
+            "Windows username not found — the passphrase file ACL "
+            "cannot be restricted, so the file was not kept")
     r = subprocess.run(
         ["icacls", str(path), "/inheritance:r",
          "/grant:r", f"{user}:F"],
@@ -119,7 +119,7 @@ def _restrict_passphrase_file(path: Path) -> None:
     if r.returncode != 0:
         path.unlink(missing_ok=True)
         raise BackupConfigError(
-            "passphrase file ACL restrict fail — file nahi rakhi: "
+            "passphrase file ACL restriction failed — file not kept: "
             + (r.stderr or r.stdout).strip()[:200])
 
 
@@ -149,10 +149,10 @@ def backup_status(data_dir, backup_dir) -> dict:
         "latest_bytes": latest.stat().st_size if latest else None,
         "retention_days": backup45.RETENTION_DAYS,
         "delete_semantics": (
-            "User delete = live data turant gaya; purane encrypted "
-            "backups me uska data zyada-se-zyada 30 din reh sakta "
-            "hai, phir retention se saaf. Restore par deleted user "
-            "wapas nahi aata (tombstone)."),
+            "User delete = live data is gone at once; in old encrypted "
+            "backups their data may remain for at most 30 days, "
+            "then retention clears it. On restore, a deleted user "
+            "does not come back (tombstone)."),
     }
 
 
@@ -161,7 +161,7 @@ def run_backup_now(db_path, data_dir, backup_dir, tombstones=None,
     passphrase = read_passphrase(data_dir)
     if passphrase is None:
         raise BackupConfigError(
-            "backup passphrase set nahi hai — PC par chalao: "
+            "backup passphrase is not set — run on the PC: "
             "python -m ora_dot.multiuser_backup --data-dir <data_dir> "
             "set-passphrase")
     return backup45.run_daily_if_due(
@@ -177,11 +177,11 @@ def restore_backup(backup_file, data_dir, dest_dir, tombstones=None,
     live = Path(data_dir).resolve()
     if dest == live or dest in live.parents:
         raise BackupConfigError(
-            "restore live data_dir me nahi hota — alag staging "
-            "folder do, verify karo, phir Dot band karke haath se swap")
+            "restore does not happen into the live data_dir — give a separate staging "
+            "folder, verify it, then stop Dot and swap by hand")
     passphrase = passphrase or read_passphrase(data_dir)
     if passphrase is None:
-        raise BackupConfigError("passphrase nahi mila")
+        raise BackupConfigError("passphrase not found")
     data = Path(backup_file).read_bytes()
 
     def apply_tombstones(restored_db, tombs):
@@ -272,20 +272,20 @@ def main(argv=None) -> int:
     try:
         if args.command == "set-passphrase":
             if args.rotate:
-                print("WARNING: purane backups PURANI passphrase se hi "
-                      "khulenge. Nayi passphrase password manager me "
-                      "likh lo — bhool gaye to backup nahi khulega.")
-                if input("Aage badhein? type ROTATE: ").strip() != "ROTATE":
-                    print("ruk gaye", file=sys.stderr)
+                print("WARNING: old backups will open only with the OLD passphrase. "
+                      "Write the new passphrase in your password manager — "
+                      "if you forget it, the backup will not open.")
+                if input("Continue? type ROTATE: ").strip() != "ROTATE":
+                    print("stopped", file=sys.stderr)
                     return 2
             first = getpass.getpass("Backup passphrase (12+ chars): ")
             second = getpass.getpass("Repeat passphrase: ")
             if first != second:
-                print("passphrase match nahi hua", file=sys.stderr)
+                print("passphrases do not match", file=sys.stderr)
                 return 2
             set_passphrase(data_dir, first, rotate=args.rotate)
-            print("passphrase set hai (0600 file, sirf is PC par). "
-                  "Password manager me bhi likh lo.")
+            print("passphrase is set (0600 file, only on this PC). "
+                  "Write it in your password manager too.")
             return 0
         if args.command == "status":
             import json
@@ -308,8 +308,8 @@ def main(argv=None) -> int:
         if args.command == "restore":
             out = restore_backup(args.file, data_dir, args.to)
             print(f"staging restore OK: {out}")
-            print("Live swap: Dot band karo, staging db ko data_dir "
-                  "me haath se rakho, Dot chalao, verify karo.")
+            print("Live swap: stop Dot, put the staging db into data_dir "
+                  "by hand, start Dot, and verify.")
             return 0
     except (BackupConfigError, Backup45Error, OSError) as e:
         print(f"FAIL: {e}", file=sys.stderr)

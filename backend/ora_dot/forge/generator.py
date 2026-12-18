@@ -55,7 +55,7 @@ def make_ollama_generator(adapter):
                 content = content[4:].strip()
         files = json.loads(content)   # kharab JSON = generator_error
         if not isinstance(files, dict):
-            raise ValueError("model ne files JSON object nahi diya")
+            raise ValueError("the model did not return a files JSON object")
         return {str(k): str(v) for k, v in files.items()}
 
     return generate

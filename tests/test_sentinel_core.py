@@ -222,13 +222,13 @@ def test_pause_blocks_job_resume_restores(tmp_path):
     assert r["disposition"] == "job"
 
 
-def test_digest_sections_hinglish_observe_only(tmp_path):
+def test_digest_sections_english_observe_only(tmp_path):
     s = _store(tmp_path)
     s.ingest(BUG, reproduced=True, confirmation_source="ci")
     s.ingest({"message": "network timeout"})
     s.ingest({"message": "billing wrong"})
     d = s.digest()
-    assert d["fixed"] == []  # observe only — kuch fix nahi kiya
+    assert d["fixed"] == []  # observe only — nothing fixed
     assert len(d["waiting"]) == 1
     assert len(d["observed"]) == 1
     assert len(d["escalated"]) == 1
@@ -237,7 +237,7 @@ def test_digest_sections_hinglish_observe_only(tmp_path):
     text = d["text"].lower()
     for word in ("fix", "waiting", "escalated", "observed", "budget"):
         assert word in text
-    assert "nahi" in text  # clean Hinglish
+    assert "fixed nothing" in text  # plain English digest
 
 
 def test_ingest_rejects_non_dict(tmp_path):

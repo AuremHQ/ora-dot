@@ -160,7 +160,7 @@ def preflight(db_path) -> dict:
     """Read-only. Raises MigrationError on anything unsafe."""
     db_path = Path(db_path)
     if not db_path.exists():
-        raise MigrationError(f"database nahi mili: {db_path}")
+        raise MigrationError(f"database not found: {db_path}")
     conn = _connect(db_path)
     try:
         integrity = _integrity(conn)
@@ -169,10 +169,10 @@ def preflight(db_path) -> dict:
         owner = _owner(conn)
         if owner is None:
             raise MigrationError(
-                "auth_v2 owner nahi hai — pehle G6 bootstrap chalao: "
+                "there is no auth_v2 owner — run the G6 bootstrap first: "
                 "python -m ora_dot.auth_v2.cli --db <db> bootstrap-owner")
         if owner["status"] != "active":
-            raise MigrationError("owner suspended hai — pehle theek karo")
+            raise MigrationError("the owner is suspended — fix that first")
         existing = _tables(conn)
         present = [t for t in REAL_USER_TABLES if t in existing]
         missing = [t for t in REAL_USER_TABLES if t not in existing]
@@ -209,7 +209,7 @@ def _probe_no_writer(conn) -> None:
         conn.execute("ROLLBACK")
     except sqlite3.OperationalError as e:
         raise _refuse(
-            f"database locked hai, koi writer zinda hai ({e})") from e
+            f"database is locked; a writer is alive ({e})") from e
     finally:
         conn.execute("PRAGMA busy_timeout=5000")
 
@@ -222,7 +222,7 @@ def _resolve_host_port(host, port):
         port = int(raw) if raw else DEFAULT_PORT
     port = int(port)
     if not 1 <= port <= 65535:
-        raise MigrationError(f"galat port: {port}")
+        raise MigrationError(f"bad port: {port}")
     # 0.0.0.0 par bind hota hai, probe hamesha loopback par.
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     return probe_host, port
@@ -230,9 +230,9 @@ def _resolve_host_port(host, port):
 
 def _refuse(reason: str) -> MigrationError:
     return MigrationError(
-        f"REFUSE: {reason} — migration nahi chalega. Dot poori tarah "
-        "band karo (health jawab na de, port khaali ho), phir dobara "
-        "chalao. DB ko haath nahi laga.")
+        f"REFUSE: {reason} — the migration will not run. Stop Dot completely "
+        "(health must not answer, the port must be free), then run it again. "
+        "The DB was not touched.")
 
 
 def _pid_alive(pid) -> bool:
@@ -288,7 +288,7 @@ def dot_stopped_guard(db_path, host=None, port=None):
     probe_host, port = _resolve_host_port(host, port)
     dot_lock = db_path.parent / DOT_LOCKFILE_NAME
     if dot_lock.exists():
-        raise _refuse(f"Dot lockfile maujood hai: {dot_lock}")
+        raise _refuse(f"Dot lockfile is present: {dot_lock}")
     # 1) health probe — http.client seedha, proxy env beech me nahi.
     status = None
     conn = http.client.HTTPConnection(probe_host, port, timeout=2)
@@ -301,8 +301,8 @@ def dot_stopped_guard(db_path, host=None, port=None):
         conn.close()
     if status is not None:
         raise _refuse(
-            f"Dot live hai — health {status} "
-            f"http://{probe_host}:{port}/api/health par")
+            f"Dot is live — health {status} "
+            f"http://{probe_host}:{port}/api/health")
     # 2) port bind, poori migration tak pakda.
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):   # Windows steal band
@@ -314,8 +314,8 @@ def dot_stopped_guard(db_path, host=None, port=None):
     except OSError as e:
         sock.close()
         raise _refuse(
-            f"port {port} pakda hua hai ({e}) — Dot ya dusra "
-            "process zinda hai") from e
+            f"port {port} is already taken ({e} ) — Dot or another "
+            "process is alive") from e
     # 3) lockfile, stale (mara pid) reclaim karke resume.
     lock_path = db_path.parent / LOCKFILE_NAME
     fd = None
@@ -335,15 +335,14 @@ def dot_stopped_guard(db_path, host=None, port=None):
                     pid = None
                 if _pid_alive(pid):
                     raise _refuse(
-                        f"lockfile {lock_path} pid {pid} ke paas hai "
-                        "— dusri migration chal rahi hai ya Dot band "
-                        "nahi hua")
+                        f"lockfile {lock_path} pid {pid} "
+                        "— another migration is running or Dot has not stopped")
                 # Mara pid = aadhi tooti migration. Stale lock hata
                 # kar resume; O_EXCL dobara race sambhal lega.
                 with contextlib.suppress(FileNotFoundError):
                     lock_path.unlink()
         if fd is None:
-            raise _refuse(f"lockfile {lock_path} nahi mila")
+            raise _refuse(f"lockfile {lock_path} not found")
         os.write(fd, json.dumps({
             "pid": os.getpid(), "db": str(db_path),
             "started_at": datetime.now(UTC).isoformat(),
@@ -391,7 +390,7 @@ def _migrate_one_transaction(conn, plan, owner_id, fail_hook=None):
         conn.execute("BEGIN IMMEDIATE")
     except sqlite3.OperationalError as e:
         raise _refuse(
-            f"database locked hai, koi writer zinda hai ({e})") from e
+            f"database is locked; a writer is alive ({e})") from e
     try:
         existing = _tables(conn)
         migrated, skipped = [], []
@@ -412,11 +411,11 @@ def _migrate_one_transaction(conn, plan, owner_id, fail_hook=None):
         if fail_hook is not None:
             fail_hook("after_user_id")
         # mu_notes -> notes merge, usi transaction me.
-        merge = {"merged": 0, "skipped": "mu_notes table nahi hai"}
+        merge = {"merged": 0, "skipped": "there is no mu_notes table"}
         if "mu_notes" in existing:
             if "notes" not in existing:
                 raise MigrationError(
-                    "notes table nahi hai — merge nahi ho sakta")
+                    "there is no notes table — the merge cannot happen")
             notes_before = conn.execute(
                 "SELECT COUNT(*) FROM notes").fetchone()[0]
             conn.execute(
@@ -493,8 +492,8 @@ def apply_migration(db_path, backup_dir, confirm_owner_id,
         owner_id = str(plan["owner"]["id"])
         if str(confirm_owner_id) != owner_id:
             raise MigrationError(
-                f"--confirm-owner-id {owner_id} hona chahiye "
-                f"(plan me owner dekho), mila: {confirm_owner_id!r}")
+                f"--confirm-owner-id {owner_id} is required "
+                f"(see the owner in the plan), got: {confirm_owner_id!r}")
         backup_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         master_backup = backup_dir / f"g2-pre-migration-{stamp}.sqlite3"
@@ -506,14 +505,14 @@ def apply_migration(db_path, backup_dir, confirm_owner_id,
             bconn = _connect(master_backup)
             try:
                 if _integrity(bconn) != "ok":
-                    raise MigrationError("backup integrity fail — ruk gaye")
+                    raise MigrationError("backup integrity failed — stopped")
                 backup_counts = row_counts(bconn, plan["tables_present"])
             finally:
                 bconn.close()
             if backup_counts != plan["row_counts"]:
                 raise MigrationError(
                     f"backup row counts mismatch: {backup_counts} vs "
-                    f"{plan['row_counts']} — migration shuru nahi hua")
+                    f"{plan['row_counts']} — the migration did not start")
             manifest = {
                 "kind": "g2-pre-migration-backup", "created_at": stamp,
                 "db": str(db_path), "backup": str(master_backup),
@@ -580,7 +579,7 @@ def verify(db_path) -> dict:
         nulls = {}
         for table in present:
             if "user_id" not in _columns(conn, table):
-                problems.append(f"{table}: user_id column nahi hai")
+                problems.append(f"{table}: no user_id column")
                 continue
             n = conn.execute(
                 f"SELECT COUNT(*) FROM {table} WHERE user_id IS NULL"
@@ -635,7 +634,7 @@ def _atomic_restore(db_path: Path, backup_path: Path) -> None:
                     time.sleep(0.2)
         if last is not None:
             raise _refuse(
-                f"DB file khuli/locked hai, restore nahi hua ({last})"
+                f"DB file is open/locked; the restore did not happen ({last})"
             ) from last
     finally:
         with contextlib.suppress(FileNotFoundError, PermissionError):
@@ -656,21 +655,21 @@ def _atomic_restore(db_path: Path, backup_path: Path) -> None:
                 time.sleep(0.2)
         if last is not None:
             raise MigrationError(
-                f"restore ho gaya par {sidecar} locked hai ({last}) — "
-                "Dot band karke ye sidecar haath se hatao, warna "
-                "purana WAL restore par replay ho jayega")
+                f"restore finished but {sidecar} is locked ({last}) — "
+                "stop Dot and remove this sidecar by hand, otherwise "
+                "the old WAL will replay on restore")
 
 
 def rollback(db_path, backup_path, confirm, host=None, port=None) -> dict:
     if confirm != "ROLLBACK":
-        raise MigrationError("--confirm ROLLBACK lazmi hai")
+        raise MigrationError("--confirm ROLLBACK is required")
     db_path, backup_path = Path(db_path), Path(backup_path)
     if not backup_path.exists():
-        raise MigrationError(f"backup nahi mili: {backup_path}")
+        raise MigrationError(f"backup not found: {backup_path}")
     bconn = _connect(backup_path)
     try:
         if _integrity(bconn) != "ok":
-            raise MigrationError("backup integrity fail — rollback nahi")
+            raise MigrationError("backup integrity failed — no rollback")
     finally:
         bconn.close()
     with dot_stopped_guard(db_path, host=host, port=port):
@@ -687,7 +686,7 @@ def rollback(db_path, backup_path, confirm, host=None, port=None) -> dict:
                 "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
             if busy:
                 raise _refuse(
-                    "WAL checkpoint busy hai — koi reader/writer zinda hai")
+                    "WAL checkpoint is busy — a reader/writer is alive")
         finally:
             conn.close()
         _atomic_restore(db_path, backup_path)
@@ -695,7 +694,7 @@ def rollback(db_path, backup_path, confirm, host=None, port=None) -> dict:
         try:
             if _integrity(check) != "ok":
                 raise MigrationError(
-                    "restore ke baad integrity fail — safety backup: "
+                    "integrity failed after restore — safety backup: "
                     f"{safety}")
         finally:
             check.close()
@@ -710,9 +709,9 @@ def main(argv=None) -> int:
                         help="Dot host (default env/127.0.0.1)")
     parser.add_argument("--port", type=int, default=None,
                         help="Dot port (default env/8898); guard "
-                             "isi port par health/bind check karta hai")
+                             "the guard health/bind-checks this port")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("plan", help="dry-run, kuch likha nahi jata")
+    sub.add_parser("plan", help="dry-run, nothing is written")
     ap = sub.add_parser("apply", help="backup + migrate + merge + verify")
     ap.add_argument("--backup-dir", required=True)
     ap.add_argument("--confirm-owner-id", required=True)

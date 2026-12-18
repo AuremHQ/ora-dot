@@ -52,7 +52,7 @@ _MISSING_CLAIM = re.compile(
     r"\bnahi\s+(?:dekh|scan|kar)\s+sakta\b|"
     r"\bdo not have\b[^.!?\n]{0,60}\b(?:tool|ability|capability|access)\b|"
     r"\bdon'?t have\b[^.!?\n]{0,60}\b(?:tool|ability|capability|access)\b|"
-    r"\bno (?:tool|ability|capability|access)\b(?!\s+result\b)|"
+    r"\bno (?:tool|ability|capability|access)\b|"
     r"\bcannot (?:see|scan|access|generate|play|manage|check)\b|"
     r"\bcan'?t (?:see|scan|access|generate|play|manage|check)\b)")
 _BROWSER_OFFER = re.compile(
@@ -213,9 +213,9 @@ def strip_prose_permission(reply: str, pending_approvals=None):
     clean, stripped = _strip_sentences(
         reply, lambda s: bool(_PERMISSION_QUESTION.search(s)))
     if stripped:
-        tail = ("Approval card khul gaya hai — exact action wahi "
-                "approve karo." if pending_approvals else
-                "Ye change approval card se hoga.")
+        tail = ("The approval card is open — approve the exact "
+                "action there." if pending_approvals else
+                "This change will go through an approval card.")
         clean = (clean.rstrip() + "\n\n" + tail) if clean.strip() \
             else tail
     return clean, {"stripped": stripped}
@@ -311,24 +311,23 @@ def apply_capability_guard(message: str, reply: str, *, checked: str,
         info["false_claim"] = True
         info["route"] = "shell/github"
         route_sentence = (
-            "Repo scan ka rasta hai: shell se clone/read aur GitHub "
-            "tools se repo check hoga; browser is kaam ke liye "
-            "nahi hai. Change wala step approval card se hoga.")
+            "Repo scan route: clone/read via shell and check the repo with GitHub "
+            "tools; the browser is not for this job. "
+            "A change step will go through an approval card.")
     elif image_task and routes.get("vision"):
         info["false_claim"] = True
         info["route"] = "ocr/vlm"
         route_sentence = (
-            "Image ka rasta hai: pehle OCR text padhega, phir zaroorat "
-            "par VLM describe karega; forge sirf tab jab dono route "
-            "asal me fail hon.")
+            "Image route: OCR reads the text first, then if needed "
+            "the VLM describes it; forge only when both routes "
+            "actually fail.")
     elif routes.get("shell") and re.search(
             r"(?i)\btools?\s+nahi\b", _outside_fences(clean)):
         info["false_claim"] = True
         info["route"] = "shell"
         route_sentence = (
-            "Tools hain: shell aur registry ke tools check kiye gaye "
-            "hain; kaam usi route se hoga, change par approval card "
-            "khulega.")
+            "Tools exist: shell and the registry tools were checked; "
+            "the work will use that route, and a change will open an approval card.")
 
     if info["false_claim"]:
         # Galat daava + purani galat salah ("login karo ya shell
@@ -400,9 +399,9 @@ def clone_approval_action(message: str, *, workdir) -> dict | None:
                     "destination": str(dest)}
         if dest.exists() and not dest.is_dir():
             return {"tool": "shell", "args": {},
-                    "error": (f"{dest} par pehle se ek file hai, "
-                              "clone wahan nahi ho sakta aur file "
-                              "overwrite nahi ki jayegi."),
+                    "error": (f"{dest} already has a file, "
+                              "so it cannot be cloned there and the file "
+                              "will not be overwritten."),
                     "owner": owner, "repo": repo,
                     "destination": str(dest)}
     except OSError:
@@ -463,8 +462,8 @@ def forge_status_line(message: str, jobs) -> str | None:
         return None
     rows = [j for j in (jobs or []) if isinstance(j, dict)]
     if not rows:
-        return ("Forge ka koi active job nahi mila; time ka estimate "
-                "nahi hai, naya job shuru hoga to popup khud bata dega.")
+        return ("No active forge job found; there is no time estimate, "
+                "and when a new job starts the popup will say so itself.")
     job = None
     for row in rows:
         if row.get("id") and str(row["id"]) in message:
@@ -481,19 +480,19 @@ def forge_status_line(message: str, jobs) -> str | None:
     stage = str(job.get("stage") or status or "running")
     if status not in _FORGE_ACTIVE:
         return (
-            f"Forge job {job.get('id', '')} chal nahi raha — "
-            f"status {status or 'unknown'} hai (stage {stage} par "
-            "ruka tha). Naya job shuru karna ho to bolo, main "
-            "shuru kar dunga.")
+            f"Forge job {job.get('id', '')} is not running — "
+            f"status is {status or 'unknown'} (it stopped at stage {stage}). "
+            "Say the word if you want a new job started and I will "
+            "start it.")
     percent = job.get("progress_percent")
     try:
         percent = max(0, min(100, int(round(float(percent)))))
     except (TypeError, ValueError):
         percent = 5
     return (
-        f"Forge job {job.get('id', '')} {stage} par hai, {percent}% "
-        "ho gaya; pakka time estimate nahi hai, finish hote hi popup "
-        "khud announce kar dega.")
+        f"Forge job {job.get('id', '')} {stage} is at {percent}% "
+        "done; there is no firm time estimate, and the popup will "
+        "announce it itself when it finishes.")
 
 def docs_data_route(message: str) -> dict:
     """PDF/Excel data kaam Darja-2 forge skill se, direct install nahi."""

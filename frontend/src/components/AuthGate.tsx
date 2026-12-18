@@ -1,15 +1,15 @@
-// G3 — login / invite-claim / reset page. App shell ke andar chalta
-// hai (/login, /invite, /reset — access.py shell allowlist), data
-// routes pehle jaise gated hain. Koi colour define nahi hota: app
-// theme inherit hota hai (colours rule).
+// G3 — login / invite-claim / reset page. It runs inside the app
+// shell (/login, /invite, /reset — access.py shell allowlist); the
+// data routes stay gated as before. No colour is defined: the app
+// theme is inherited (colours rule).
 //
-// - Invite link: /invite#token=... (fragment, server tak nahi jata)
+// - Invite link: /invite#token=... (fragment, never reaches the server)
 // - Reset link:  /reset#token=...
-// - Token URL se turant strip, storage me kabhi nahi.
-// - Galti ka message generic hai (server bhi generic deta hai) —
-//   naam hai ya nahi, ye page kabhi nahi batata.
-// - Owner set nahi hai to saaf bolta hai: PC par bootstrap chalao,
-//   yahan se owner kabhi nahi banta.
+// - Token stripped from the URL at once, never in storage.
+// - The error message is generic (the server's is generic too) —
+//   this page never says whether a name exists or not.
+// - If no owner is set it says so plainly: run the bootstrap on
+//   the PC; an owner is never created from here.
 import { useEffect, useState } from "react";
 import {
   bootstrapStatus,
@@ -58,18 +58,18 @@ export default function AuthGate() {
     setError("");
     setNotice("");
     if (mode !== "login" && password.length < 10) {
-      setError("Password kam-se-kam 10 character ka rakho.");
+      setError("Use a password of at least 10 characters.");
       return;
     }
     if (mode !== "login" && password !== confirm) {
-      setError("Dono password match nahi hue.");
+      setError("The two passwords do not match.");
       return;
     }
     if (mode !== "login" && !token) {
       setError(
         mode === "invite"
-          ? "Invite link adhoora hai — poora link kholo jo owner ne bheja tha."
-          : "Reset link adhoora hai — poora link kholo jo owner ne bheja tha.",
+          ? "The invite link is incomplete — open the full link the owner sent."
+          : "The reset link is incomplete — open the full link the owner sent.",
       );
       return;
     }
@@ -85,16 +85,16 @@ export default function AuthGate() {
       } else {
         await confirmReset(token, password);
         setToken("");
-        setNotice("Password badal gaya. Ab naye password se login karo.");
+        setNotice("Password changed. Now log in with the new password.");
         window.history.replaceState(null, "", "/login");
         setTimeout(() => window.location.assign("/login"), 800);
       }
     } catch (err) {
-      // Server generic error deta hai; wahi dikhao, zyada nahi.
+      // The server gives a generic error; show that, nothing more.
       setError(
         err instanceof Error
           ? err.message
-          : "Kuch gadbad hui — dobara try karo.",
+          : "Something went wrong — please try again.",
       );
     } finally {
       setBusy(false);
@@ -108,10 +108,10 @@ export default function AuthGate() {
       <main>
         <h1>Ora Dot</h1>
         <p>
-          Tum {user.name} ke naam se login ho ({user.role}).
+          You are logged in as {user.name} ({user.role}).
         </p>
         <button type="button" onClick={goHome}>
-          Dot kholo
+          Open Dot
         </button>
       </main>
     );
@@ -119,9 +119,9 @@ export default function AuthGate() {
 
   const title =
     mode === "invite"
-      ? "Invite accept karo"
+      ? "Accept the invite"
       : mode === "reset"
-        ? "Naya password set karo"
+        ? "Set a new password"
         : "Ora Dot — login";
 
   return (
@@ -129,21 +129,21 @@ export default function AuthGate() {
       <h1>{title}</h1>
       {ownerExists === false && (
         <p role="note">
-          Owner account abhi set nahi hai. Owner ko apne PC par ye
-          chalana hoga:{" "}
+          No owner account is set up yet. The owner must run this
+          on their PC:{" "}
           <code>
             python -m ora_dot.auth_v2.cli --db &lt;data_dir&gt;/ora.sqlite3
             bootstrap-owner
           </code>
-          . Yahan se owner account nahi banta.
+          . An owner account cannot be created from here.
         </p>
       )}
       {mode === "invite" && (
         <p>
-          Apna naam aur password set karo. Iske baad tumhe sirf apna
-          Dot dikhega — apni chats, apne notes. Owner admin panel se
-          usage/logs dekh sakta hai, aur zaroorat par chat bhi khol
-          sakta hai jo audit log me likha jata hai.
+          Set your name and password. After this you will see only
+          your own Dot — your chats, your notes. The owner can see
+          usage/logs from the admin panel, and if needed can also
+          open chats, which is written in the audit log.
         </p>
       )}
       {error && <p role="alert">{error}</p>}
@@ -151,7 +151,7 @@ export default function AuthGate() {
       <form onSubmit={submit}>
         {mode !== "reset" && (
           <label>
-            Naam
+            Name
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -162,7 +162,7 @@ export default function AuthGate() {
           </label>
         )}
         <label>
-          {mode === "login" ? "Password" : "Naya password (10+ character)"}
+          {mode === "login" ? "Password" : "New password (10+ characters)"}
           <input
             type="password"
             value={password}
@@ -176,7 +176,7 @@ export default function AuthGate() {
         </label>
         {mode !== "login" && (
           <label>
-            Password dobara
+            Password again
             <input
               type="password"
               value={confirm}
@@ -189,24 +189,24 @@ export default function AuthGate() {
         )}
         <button type="submit" disabled={busy}>
           {busy
-            ? "Ruko…"
+            ? "Wait…"
             : mode === "invite"
-              ? "Account banao"
+              ? "Create account"
               : mode === "reset"
-                ? "Password set karo"
+                ? "Set password"
                 : "Login"}
         </button>
       </form>
       {mode !== "login" && (
         <p>
-          <a href="/login">Pehle se account hai? Login karo</a>
+          <a href="/login">Already have an account? Log in</a>
         </p>
       )}
       {mode === "login" && (
         <p>
-          Account invite se banta hai — owner se invite link maango.
-          Password bhool gaye ho to owner reset link dega (30 minute
-          chalta hai).
+          Accounts are created by invite — ask the owner for an
+          invite link. If you forgot your password, the owner will
+          give you a reset link (it works for 30 minutes).
         </p>
       )}
     </main>

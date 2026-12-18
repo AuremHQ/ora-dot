@@ -313,7 +313,7 @@ def uninstall_plugin(settings: Settings, name: str, *,
     if not (confirm and confirm_again):
         return {"ok": False,
                 "error": "deleting a plugin needs two confirmations — "
-                         "confirm once, then confirm again ('pakka?')"}
+                         "confirm once, then confirm again ('are you sure?')"}
     registry = _load_registry(settings)
     entry = registry["plugins"].get(name)
     if entry is None:

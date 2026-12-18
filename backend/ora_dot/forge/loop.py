@@ -200,8 +200,8 @@ class ForgeLoop:
             if job.get("status") in ("running", "paused_yield"):
                 job["status"] = "aborted_restart"
                 job["failure_kind"] = "restart_abort"
-                job["message"] = ("restart par forge clean-abort hua; "
-                                  "aadhi skill register nahi hui")
+                job["message"] = ("forge clean-aborted on restart; "
+                                  "no half-finished skill was registered")
                 job["updated_at"] = self._clock()
                 self._release_claims(job["id"])
                 changed = True
@@ -251,7 +251,7 @@ class ForgeLoop:
                 "description": mask_secrets(str(description))[:500],
                 "status": "queued", "model_calls": 0,
                 "stage": "queued", "progress_percent": 5,
-                "failure_kind": "", "message": "queue me hai",
+                "failure_kind": "", "message": "in the queue",
                 "skill_name": "", "task_continues_without_skill": False,
                 "deadline_at": (now + deadline_seconds
                                 if deadline_seconds else 0),
@@ -264,7 +264,7 @@ class ForgeLoop:
                     job["stage"] = "failed"
                     job["failure_kind"] = "injection_blocked"
                     job["message"] = verdict.get("failure", {}).get(
-                        "detail", "forge trigger user ka task nahi")
+                        "detail", "the forge trigger is not the user's task")
             self._state["jobs"].append(job)
             self._save_locked()
             if job["status"] not in _ACTIVE:
@@ -292,9 +292,9 @@ class ForgeLoop:
         if out["status"] in _ACTIVE and out.get("deadline_at") \
                 and self._clock() >= out["deadline_at"]:
             out["task_continues_without_skill"] = True
-            out["message"] = ("deadline guzar gaya — task bina skill "
-                              "jaari hai, skill ban jaye to baad me "
-                              "bataunga")
+            out["message"] = ("deadline passed — the task continues without the skill; "
+                              "once the skill is built and tested, "
+                              "I will say so later")
         return out
 
     def wait(self, job_id: str, timeout: float = 60) -> dict:
@@ -414,7 +414,7 @@ class ForgeLoop:
         khatm, forge aage nahi badh sakta."""
         while self._user_turn.is_set() and not self._stopped:
             self._update(job, status="paused_yield", stage="paused",
-                         message="user turn pehle — forge paused (P11)")
+                         message="user turn first — forge paused (P11)")
             if self._clock() >= deadline:
                 return False
             time.sleep(0.02)
@@ -426,32 +426,32 @@ class ForgeLoop:
             cooldown_until = self._state["cooldown_until"]
         if now < cooldown_until:
             self._finish(job, "failed", "cooldown",
-                         "3 lagatar forge fail — 24h cooldown chal "
-                         "raha hai, model call nahi hoga")
+                         "3 forge failures in a row — a 24h cooldown is "
+                         "running; no model call will be made")
             return
         self._update(job, status="running", stage="starting",
                      progress_percent=15,
-                     message="forge chal raha hai")
+                     message="forge is running")
         started = self._clock()
         deadline = started + self.budget.max_seconds
         history = []
-        last_kind, last_detail = "budget_exhausted", "budget khatm"
+        last_kind, last_detail = "budget_exhausted", "budget exhausted"
         try:
             while job["model_calls"] < self.budget.max_model_calls:
                 if self._clock() >= deadline:
                     last_kind, last_detail = "timeout", \
-                        "15 min budget khatm (P5)"
+                        "15 min budget exhausted (P5)"
                     break
                 if not self._yield_to_user(job, deadline):
                     last_kind, last_detail = "timeout", \
-                        "user turn yield me budget time khatm (P11)"
+                        "budget time exhausted while yielding to the user turn (P11)"
                     break
                 self._update(
                     job, status="running", stage="writing",
                     # Likhna 15-50% band me; gates 55% se aage.
                     progress_percent=min(
                         50, 15 + job["model_calls"] * 5),
-                    message="skill likh raha hai",
+                    message="writing the skill",
                     model_calls=job["model_calls"] + 1)
                 try:
                     files = self.generator({
@@ -487,7 +487,7 @@ class ForgeLoop:
         """Ek generated skill saare gates se guzaro. None = job khatm
         (registered/awaiting), warna (failure_kind, detail)."""
         if not isinstance(files, dict):
-            return "generator_error", "generator ne files dict nahi diya"
+            return "generator_error", "the generator did not return a files dict"
         total = sum(len(str(v).encode("utf-8", "replace"))
                     for v in files.values())
         if total > self.budget.max_disk_bytes:
@@ -504,23 +504,23 @@ class ForgeLoop:
         if manifest["risk_class"] != "low" or \
                 manifest["permissions"]["shell"]:
             return "not_darja1", \
-                "Darja1 sirf low risk + shell=False; ye skill " \
-                "auto-register nahi hogi, approval chahiye"
+                "Darja1 is low risk + shell=False only; this skill " \
+                "will not auto-register; approval is needed"
         existing = self.registry.get(manifest["name"])
         if existing and _version_tuple(manifest["version"]) <= \
                 _version_tuple(existing["version"]):
             return "duplicate_version", \
-                f"{manifest['name']} {existing['version']} pehle se " \
-                f"hai; naya version zyada hona chahiye (pinning)"
+                f"{manifest['name']} {existing['version']} already exists; " \
+                f"the new version must be higher (pinning)"
         code = str(files.get("skill.py", ""))
         for stage, percent, label, run_gate in (
                 ("scan", 60, "safety scan",
                  lambda: gates.static_scan(code, manifest)),
                 ("lint", 70, "lint check",
                  lambda: gates.lint_gate(code)),
-                ("test", 80, "test chal rahe hain",
+                ("test", 80, "tests are running",
                  lambda: gates.run_schema_tests(files)),
-                ("probe", 90, "asal chala kar probe",
+                ("probe", 90, "probe by actually running it",
                  lambda: gates.behavior_probe(code, manifest))):
             self._update(job, stage=stage, progress_percent=percent,
                          message=label)
@@ -531,8 +531,8 @@ class ForgeLoop:
             opt_out = self._state["opt_out"]
         if opt_out:
             self._finish(job, "awaiting_opt_in", "",
-                         "gates pass, par auto-register opt-out on "
-                         "hai (P9) — register nahi hua",
+                         "gates pass, but the auto-register opt-out is on "
+                         "(P9) — not registered",
                          skill_name=manifest["name"])
             return None
         return self._register(job, manifest, code)
@@ -542,7 +542,7 @@ class ForgeLoop:
         gates ke baad seedha registry. Version update snapshot-
         wala rasta F3 lifecycle se, warna registry.update_manifest."""
         self._update(job, stage="registering", progress_percent=95,
-                     message="register ho raha hai")
+                     message="registering")
         _, register_gate = _f3_doors()
         try:
             if register_gate is not None and \
@@ -558,7 +558,7 @@ class ForgeLoop:
                             "RUNTIME_ESCAPE": "probe_fail"}.get(
                                 category, "internal")
                     return kind, failure.get("detail", "register_gate "
-                                             "ne roka")
+                                             "blocked it")
                 entry = verdict["skill"]
             elif self.registry.get(manifest["name"]) is not None:
                 try:
@@ -576,6 +576,6 @@ class ForgeLoop:
             self.registry.set_status(entry["name"], kind, "pass")
         self._finish(job, "registered", "",
                      f"skill {entry['name']} {entry['version']} "
-                     "Darja1 auto-register ho gayi, saare gates pass",
+                     "Darja1 auto-registered, all gates pass",
                      skill_name=entry["name"])
         return None

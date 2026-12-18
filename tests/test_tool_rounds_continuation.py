@@ -75,8 +75,8 @@ class _AlwaysToolAdapter:
         if not tools:
             self.no_tool_calls += 1
             return {"role": "assistant",
-                    "content": "Ab tak 1 file scan hui, bug nahi mila. "
-                               "Bachi files ke liye continue bolo."}
+                    "content": "Scanned 1 file so far, no bug found. "
+                               "Say continue for the remaining files."}
         return {"role": "assistant", "content": "", "tool_calls": [
             {"function": {"name": "read_file",
                           "arguments": {"path": self.filename}}}]}

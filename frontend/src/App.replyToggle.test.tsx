@@ -16,10 +16,10 @@ import { installHealthyFetch } from "./test/mockFetch";
 type Json = Record<string, unknown>;
 
 const FIRST =
-  "Pehli line ye hai jo quote me dikhni chahiye\n" +
-  "Dusri line kabhi quote box me nahi aani chahiye\n" +
-  "Teesri line bhi nahi.";
-const SECOND = "Dusra jawab alag hai\nuski dusri line bhi alag.";
+  "This first line should show in the quote\n" +
+  "The second line must never appear in the quote box\n" +
+  "Neither must the third line.";
+const SECOND = "The second answer is different\nits second line is different too.";
 
 function runBody() {
   return {
@@ -79,7 +79,7 @@ async function renderChat() {
   window.localStorage.setItem("ora-dot-conversation-id", "c9");
   const calls = install();
   render(<App />);
-  await screen.findByText(/Pehli line ye hai/);
+  await screen.findByText(/This first line/);
   return calls;
 }
 
@@ -92,7 +92,7 @@ afterEach(() => {
 });
 
 describe("message toggles small + left aligned (Teji 23:07)", () => {
-  it("CSS: icon button 30px se chhota, assistant row double-indent nahi", () => {
+  it("CSS: icon button under 30px, no double-indent on the assistant row", () => {
     const css = readFileSync("src/styles.css", "utf8");
     const btn = css.match(/\.msg-action-btn\s*\{([^}]*)\}/)?.[1] ?? "";
     const width = Number(btn.match(/width:\s*(\d+)px/)?.[1] ?? 999);
@@ -107,20 +107,20 @@ describe("message toggles small + left aligned (Teji 23:07)", () => {
 });
 
 describe("reply toggle fully wired (Teji 23:07 + 23:08)", () => {
-  it("output end par branch toggle nahi, Reply toggle hai", async () => {
+  it("no branch toggle at the output end, Reply toggle instead", async () => {
     await renderChat();
     // User message ka branch rehta hai (sirf output wala hatna tha).
     expect(screen.getAllByRole("button", { name: "Branch from here" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Reply" })).toHaveLength(2);
   });
 
-  it("click -> ek line ka quote box, send -> reply_to backend, phir clear", async () => {
+  it("click -> one-line quote box, send -> reply_to to backend, then clear", async () => {
     const calls = await renderChat();
     fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0]);
     const box = await screen.findByTestId("reply-quote");
-    expect(box.textContent).toContain("Pehli line ye hai jo quote me dikhni chahiye");
-    expect(box.textContent).not.toContain("Dusri line kabhi");
-    expect(box.textContent).not.toContain("Teesri line");
+    expect(box.textContent).toContain("This first line should show in the quote");
+    expect(box.textContent).not.toContain("The second line must never");
+    expect(box.textContent).not.toContain("third line");
     // Poora output input chip me nahi gaya.
     const input = screen.getByLabelText("Ask Dot") as HTMLTextAreaElement;
     expect(input.value).toBe("");
@@ -132,26 +132,26 @@ describe("reply toggle fully wired (Teji 23:07 + 23:08)", () => {
     const sent = calls.find((c) => c.path === "/api/chat")!;
     expect(sent.body.message).toBe("is line ka matlab?");
     expect(sent.body.reply_to).toMatchObject({ message_id: 2 });
-    expect(String((sent.body.reply_to as Json).snippet)).toContain("Pehli line");
+    expect(String((sent.body.reply_to as Json).snippet)).toContain("This first line");
     // Bhejne ke baad quote box clear.
     await waitFor(() =>
       expect(screen.queryByTestId("reply-quote")).toBeNull(),
     );
   });
 
-  it("quote cancel hota hai aur dusre response se badal jata hai", async () => {
+  it("quote can be cancelled and swapped to another response", async () => {
     await renderChat();
     fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0]);
-    expect((await screen.findByTestId("reply-quote")).textContent).toContain("Pehli line");
+    expect((await screen.findByTestId("reply-quote")).textContent).toContain("This first line");
     fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[1]);
     const box = await screen.findByTestId("reply-quote");
-    expect(box.textContent).toContain("Dusra jawab alag hai");
-    expect(box.textContent).not.toContain("Pehli line");
+    expect(box.textContent).toContain("The second answer is different");
+    expect(box.textContent).not.toContain("This first line");
     fireEvent.click(screen.getByRole("button", { name: "Cancel reply" }));
     await waitFor(() => expect(screen.queryByTestId("reply-quote")).toBeNull());
   });
 
-  it("bina quote normal send: reply_to nahi jata", async () => {
+  it("normal send without a quote: no reply_to is sent", async () => {
     const calls = await renderChat();
     const input = screen.getByLabelText("Ask Dot") as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "normal sawal" } });

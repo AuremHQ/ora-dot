@@ -1,10 +1,11 @@
 /** Teji 02:06 (2026-12-18): sidebar teddy logo press = cache clear
- * + refresh. Sirf browser cache saaf hota hai — Cache Storage ke
- * saare caches delete, service worker unregister (agle load par
- * main.tsx use dobara register kar deta hai), phir hard reload.
- * Chat, data aur localStorage settings KABHI nahi udte: ye module
- * unhe chhuta hi nahi (test-pin hai). Backend par cache-clear
- * endpoint hai hi nahi, isliye ye sirf browser side hai. */
+ * + refresh. Only the browser cache is cleared — all Cache
+ * Storage caches deleted, service worker unregistered (main.tsx
+ * registers it again on the next load), then a hard reload.
+ * Chat, data and localStorage settings are NEVER wiped: this
+ * module does not touch them (test-pinned). There is no
+ * cache-clear endpoint on the backend, so this is browser-side
+ * only. */
 
 type CacheStorageLike = {
   keys: () => Promise<string[]>;
@@ -37,15 +38,15 @@ export async function clearBrowserCacheAndReload(
       : undefined);
   const reload = deps.reload ?? (() => window.location.reload());
 
-  // Best-effort: ek cache fail ho to bhi baaki saaf + reload hoga,
-  // aadhe me atka nahi rahega.
+  // Best-effort: even if one cache fails, the rest still clear +
+  // reload happens, it does not get stuck halfway.
   try {
     if (caches) {
       const keys = await caches.keys();
       await Promise.allSettled(keys.map((k) => caches.delete(k)));
     }
   } catch {
-    /* cache list hi na mile to bhi reload */
+    /* reload even if the cache list cannot be read */
   }
   try {
     if (serviceWorker) {
@@ -53,7 +54,7 @@ export async function clearBrowserCacheAndReload(
       await Promise.allSettled(regs.map((r) => r.unregister()));
     }
   } catch {
-    /* SW na mile to bhi reload */
+    /* reload even if no SW is found */
   }
   reload();
 }

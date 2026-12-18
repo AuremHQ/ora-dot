@@ -138,18 +138,18 @@ def _honest_model_missing(card: dict, ocr_text: str) -> str:
     parts = []
     if ocr_text:
         parts.append(
-            f"Photo mil gayi. Usme likha text OCR se ye mila: "
+            f"Photo received. OCR found this text in it: "
             f"\"{ocr_text[:1000]}\"")
     else:
-        parts.append("Photo mil gayi, par usme padhne layak text "
-                     "OCR ko nahi mila.")
+        parts.append("Photo received, but OCR found no readable text in it."
+                     "")
     parts.append(
-        f"Photo ka scene samajhne wala vision model ({model}, "
-        f"~{gb:g} GB download) is PC par abhi nahi hai, aur "
-        "download ke liye Teji ka GO chahiye — bina GO kuch "
-        "download nahi hoga. Isliye scene main abhi nahi bata "
-        "sakta; jo upar likha hai wahi sach hai, andaza nahi "
-        "laga raha.")
+        f"The vision model that understands a photo's scene ({model}, "
+        f"~{gb:g} GB download) is not on this PC yet, and "
+        "the download needs Teji's GO — without that GO nothing "
+        "will be downloaded. So I cannot describe the scene yet; "
+        "what is written above is the truth, and I am not guessing."
+        "")
     return " ".join(parts)
 
 
@@ -165,19 +165,19 @@ def read_image(settings, path: str, hint: str | None = None,
     if not raw:
         return {"ok": False, "status": "error",
                 "error": "vision_read_image needs an image path",
-                "message": "Image ka path nahi mila."}
+                "message": "No image path was given."}
     candidate = Path(raw)
     if not candidate.is_absolute():
         candidate = Path(settings.workdir) / candidate
     if candidate.suffix.lower() not in IMAGE_EXTS:
         return {"ok": False, "status": "error",
                 "error": f"not an image file: {candidate.name}",
-                "message": "Ye image file nahi hai — .png/.jpg/"
-                           ".jpeg/.gif/.webp/.bmp chahiye."}
+                "message": "This is not an image file — a .png/.jpg/"
+                           ".jpeg/.gif/.webp/.bmp file is needed."}
     if not candidate.is_file():
         return {"ok": False, "status": "error",
                 "error": f"image not found: {candidate}",
-                "message": f"Image nahi mili: {candidate}"}
+                "message": f"Image not found: {candidate}"}
 
     ocr_fn = ocr_fn or _ocr.read_text
     vlm_fn = vlm_fn or (lambda p, q=None: _vlm.describe(p, question=q))
@@ -193,7 +193,7 @@ def read_image(settings, path: str, hint: str | None = None,
             return {"ok": True, "status": "ok", "route": "ocr",
                     "text": ocr_text, "engine": probe.get("engine"),
                     "message": ocr_text or
-                    "Image me koi text nahi mila (OCR khali aaya)."}
+                    "No text was found in the image (OCR came back empty)."}
         card = probe.get("card") or {}
         # Engine asal me fail hua ho to uski asal wajah hi message hai
         # — har fail ko "engine nahi mila / pack missing lagta hai"
@@ -204,12 +204,12 @@ def read_image(settings, path: str, hint: str | None = None,
             message = str(probe["error"])
         else:
             message = (
-                "Is PC par OCR engine nahi mila. Windows ka "
-                "built-in OCR (Windows.Media.Ocr) 0 GB download "
-                "hai — language pack missing ho to Settings > "
-                "Time & language > Language & region me "
-                "Optical character recognition add karo. "
-                "Kuch install nahi kiya gaya.")
+                "No OCR engine was found on this PC. The Windows "
+                "built-in OCR (Windows.Media.Ocr) is a 0 GB download "
+                "— if the language pack is missing, in Settings > "
+                "Time & language > Language & region add "
+                "Optical character recognition. "
+                "Nothing was installed.")
         return {"ok": False, "status": probe.get("status", "error"),
                 "route": "ocr", "card": card,
                 "error": probe.get("error", "OCR engine missing"),

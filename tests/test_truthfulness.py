@@ -564,7 +564,7 @@ def test_backend_never_emits_no_sources_text():
     root = Path(__file__).resolve().parents[1] / "backend" / "ora_dot"
     for path in root.glob("*.py"):
         text = path.read_text(encoding="utf-8")
-        assert "No sources — documents mein nahi mila" not in text, path.name
+        assert "No sources —" not in text, path.name
 
 
 def test_current_events_question_gets_searched_answer(tmp_path, monkeypatch):

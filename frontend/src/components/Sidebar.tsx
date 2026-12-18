@@ -47,7 +47,7 @@ export default function Sidebar({
       aria-label="Main navigation"
     >
       {/* Teji 02:06: teddy logo press = cache clear + refresh.
-          Sirf browser cache saaf hota hai, chat/data/settings nahi. */}
+          Only the browser cache is cleared, not chat/data/settings. */}
       <button
         type="button"
         className={`brand brand-cache-btn${clearing ? " brand-clearing" : ""}`}
@@ -64,7 +64,7 @@ export default function Sidebar({
             home-screen icon; collapsed rail shows the logo alone. */}
         <img className="brand-logo" src="/icon-192.png" alt="" />
         {!collapsed && (
-          <span>{clearing ? "Cache saaf ho raha hai…" : "ORA Dot"}</span>
+          <span>{clearing ? "Clearing cache…" : "ORA Dot"}</span>
         )}
       </button>
       {roster}

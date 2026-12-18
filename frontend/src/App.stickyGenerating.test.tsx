@@ -74,7 +74,7 @@ function installChatFetch() {
     if (path === "/api/chat") return mockResponse(runBody(""));
     if (path === "/api/chat/runs/r1") {
       polls += 1;
-      return mockResponse(runBody(`jawab ban raha hai ${polls}`));
+      return mockResponse(runBody(`answer is being written ${polls}`));
     }
     if (path === "/api/conversations/started1") {
       return mockResponse({

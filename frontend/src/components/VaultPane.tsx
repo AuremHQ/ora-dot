@@ -30,7 +30,7 @@ const KIND_LABEL: Record<string, string> = {
  * truth for credentials. Edit rewrites a row (new password, id, or
  * site); the old value stops working at once. Delete is a live
  * delete, so it asks twice (v2 rule 4): "Delete this login?"
- * then "Pakka delete kar dun?" — only the second yes deletes.
+ * then "Really delete it?" — only the second yes deletes.
  *
  * Lane F: two more vault kinds on the same key and the same rules —
  * TOTP authenticator entries (the secret is never shown; only the
@@ -266,8 +266,9 @@ export default function VaultPane() {
       }));
       refresh();
     } catch (e) {
-      // Server band ho to wahi wajah dikhe, generic "could not test"
-      // se Teji ko pata nahi chalta token kharab hai ya Dot band hai.
+      // If the server is off, that same reason must show; with a
+      // generic "could not test" Teji cannot tell whether the token
+      // is bad or Dot is off.
       setTestMsg((m) => ({ ...m, [id]: friendlyError(e) }));
     }
   }
@@ -594,7 +595,7 @@ export default function VaultPane() {
           ) : confirmingId === a.id ? (
             <div className="row">
               <span>
-                <b>Delete this login?</b> Pakka delete kar dun?
+                <b>Delete this login?</b> Really delete it?
               </span>
               <button className="danger" onClick={() => remove(a.id)}>
                 Yes, delete
@@ -722,7 +723,7 @@ export default function VaultPane() {
             {totpConfirmingId === t.id ? (
               <>
                 <span>
-                  <b>Delete this entry?</b> Pakka delete kar dun?
+                  <b>Delete this entry?</b> Really delete it?
                 </span>
                 <button className="danger" onClick={() => removeTotp(t.id)}>
                   Yes, delete
@@ -790,7 +791,7 @@ export default function VaultPane() {
             {noteConfirmingId === n.id ? (
               <>
                 <span>
-                  <b>Delete this note?</b> Pakka delete kar dun?
+                  <b>Delete this note?</b> Really delete it?
                 </span>
                 <button className="danger" onClick={() => removeNote(n.id)}>
                   Yes, delete

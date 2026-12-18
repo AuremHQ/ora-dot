@@ -1448,7 +1448,7 @@ def delete_bot_endpoint(bot_id: str, body: BotDeleteRequest,
         return JSONResponse(
             {"ok": False,
              "error": "deleting a bot needs two confirmations — "
-                      "confirm once, then confirm again ('pakka?')"},
+                      "confirm once, then confirm again ('are you sure?')"},
             status_code=400)
     result = bots.delete_bot(_db(request), bot_id)
     if not result.get("ok"):
@@ -4774,7 +4774,7 @@ def save_vault_card_credential(body: VaultCardCredential,
     # 500 bhejkar card se "nahi hua" bulwana jhooth hoga (Teji,
     # 2026-12-16 dusri baar).
     test = {"status": "untested",
-            "message": "Saved — test nahi ho paya, token vault me hai.",
+            "message": "Saved — the test could not run; the token is in the vault.",
             "flagged": False}
     try:
         for svc in {body.platform.strip().lower(), account["site"]}:

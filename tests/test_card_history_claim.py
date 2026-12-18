@@ -94,7 +94,7 @@ def test_show_me_that_file_reads_the_file_with_no_browser_card(tmp_path):
     assert "hi there" in out["reply"]
 
 
-def test_no_browser_agent_bolo_wording_in_prompts():
+def test_no_browser_agent_say_wording_in_prompts():
     pat = re.compile(r"Browser Agent bolo|Browser Agent offer|hidden|invisible",
                      re.IGNORECASE)
     files = [ROOT / "backend/ora_dot/house_rules.py"] + [

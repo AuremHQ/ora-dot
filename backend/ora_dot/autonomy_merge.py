@@ -252,7 +252,7 @@ class AutoMergeLane:
         if self._paused or self.ledger.reverts_last_24h() >= 2:
             self._paused = True
             return {"action": "paused", "pr": cs.pr_number,
-                    "reason": "circuit breaker — resume sirf Teji tap se"}
+                    "reason": "circuit breaker — resume only by Teji's tap"}
 
         cls = classify_changeset(cs, cfg)
         if cls.tier == "BLACKLIST":
@@ -261,9 +261,9 @@ class AutoMergeLane:
             return self._draft(cs, cls.reason)
 
         if not evidence.red_green_recorded:
-            return self._draft(cs, "red->green proof ledger me nahi")
+            return self._draft(cs, "red->green proof is not in the ledger")
         if not evidence.artifact_id:
-            return self._draft(cs, "machine evidence artifact_id nahi")
+            return self._draft(cs, "no machine-evidence artifact_id")
 
         # §1.1 per-merge CI probe — observe, assume kabhi nahi.
         ci_available, ci_reason = self._probe(cs)
@@ -275,7 +275,7 @@ class AutoMergeLane:
                     and evidence.fixture_suite_green
                     and evidence.ci_green):
                 return self._draft(
-                    cs, "TIER-1 evidence adhoora (model claim kaafi nahi)")
+                    cs, "TIER-1 evidence incomplete (a model claim is not enough)")
         else:
             tier = "TIER-2"
             cap = max(1, cfg.daily_cap // 2)
@@ -284,16 +284,16 @@ class AutoMergeLane:
             if not (evidence.local_suite_green
                     and evidence.fixture_suite_green):
                 return self._draft(
-                    cs, "TIER-2: full local suite + fixture green lazmi")
+                    cs, "TIER-2: full local suite + fixture green required")
 
         if self.ledger.merges_today() >= cap:
             return {"action": "queued", "pr": cs.pr_number,
-                    "reason": f"daily cap {cap} cross — queue + digest",
+                    "reason": f"daily cap {cap} reached — queue + digest",
                     "daily_cap": cap, "evidence_tier": tier,
                     "label": label}
 
         if cfg.mode == "SEMI":
-            note = (f"Auto-merge tayyar: PR #{cs.pr_number} ({cls.tier}, "
+            note = (f"Auto-merge ready: PR #{cs.pr_number} ({cls.tier}, "
                     f"{tier}) — {label}")
             if notify is not None:
                 notify(note)
