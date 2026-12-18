@@ -1,0 +1,260 @@
+{
+ "version": 1,
+ "note": "STT 1.3b corpus: real-voice WER/detect run is G7/PC proof, not claimed here",
+ "targets": {
+  "language_detect_accuracy": 0.95,
+  "code_switch_wer_max": 0.2
+ },
+ "lines": [
+  {
+   "text": "Open the report for Tejinder",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "What is the weather in Brampton today",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Remind me about the meeting tomorrow",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Show me the latest Aurem numbers",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Close Chrome and open the folder",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Read the last message out loud",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "How much space is left on this PC",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Start a timer for ten minutes",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Search for the invoice from last week",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Tell Gurnaman the work is done",
+   "language": "en",
+   "code_switch": false
+  },
+  {
+   "text": "Mera naam Tejinder hai",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Brampton mein aaj mausam kaisa hai",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Kal ki meeting yaad dilao",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Chrome band karo aur report kholo",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Aakhri message zor se padho",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Das minute ka timer lagao",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Gurnaman ko batao kaam ho gaya",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Aurem ka naya number dikhao",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Ye file kal wali hai kya",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Dot ko bolo ruk jaye",
+   "language": "hi",
+   "code_switch": false
+  },
+  {
+   "text": "Mera naam Tejinder hai te main Brampton rehnda haan",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Ajj mausam kiven hai",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Kal di meeting yaad karvao",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Chrome band karo te report kholo",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Aakhri message uchi awaaz vich padho",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Das minute da timer lao",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Gurnaman nu dasso kam ho gaya",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Aurem de nave number dikhao",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Eh file kal wali hai ki",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Dot nu bolo ruk jave",
+   "language": "pa",
+   "code_switch": false
+  },
+  {
+   "text": "Tejinder, Chrome band karo and open the report",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Brampton weather check karo, phir batao",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Gurnaman ko message bhejo ke meeting kal hai",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Dot, ye file open karo please",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Aurem numbers dikhao, last week wale",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Timer lagao ten minutes ka",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Report ready hai, Gurnaman ko bhej do",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "PC slow hai, check karo kya chal raha hai",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Kal meeting hai, reminder set kar do",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "ORA Dot ko bolo, kaam start kare",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Tejinder da kam ho gaya, report bhej do",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Brampton jaana hai, weather dasso",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Gurnaman nu call karo, meeting kal hai",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Dot, eh file kholo please",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Aurem numbers dikhao, pichle hafte wale",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Timer lao das minute da",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Report taiyaar hai, bhej do",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "PC slow hai, vekho ki chal reha hai",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "Kal meeting hai, yaad karvao",
+   "language": "hi-en",
+   "code_switch": true
+  },
+  {
+   "text": "ORA Dot nu bolo, kam shuru kare",
+   "language": "hi-en",
+   "code_switch": true
+  }
+ ]
+}

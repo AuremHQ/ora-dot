@@ -81,25 +81,12 @@ def _registry_with_fakes(tmp_path):
 
 # --- language resolution (2.14) -------------------------------------------
 
-def test_stt_language_map_and_hinglish_auto():
-    assert local_voice.resolve_stt_language("en-IN", "en") == "en"
-    assert local_voice.resolve_stt_language("en-US", "en") == "en"
-    assert local_voice.resolve_stt_language("hi-IN", "hi") == "hi"
-    assert local_voice.resolve_stt_language("pa-IN", "en") == "pa"
-    # Hinglish auto-detects: whisper outputs Roman, which is how
-    # Teji speaks Hinglish. Pinning "hi" would force Devanagari.
-    assert local_voice.resolve_stt_language("en-IN", "hinglish") is None
-    assert local_voice.resolve_stt_language("hi-IN", "hinglish") is None
-
-
-def test_stt_language_rejects_bad_asr():
-    try:
-        local_voice.resolve_stt_language("xx-YY", "en")
-    except local_voice.VoiceError as exc:
-        assert "asr_language" in exc.reason
-        assert exc.retryable is False
-    else:
-        raise AssertionError("bad asr_language was accepted")
+def test_stt_language_always_auto_pinned_banned():
+    # 1.3b (Teji 2026-12-18 15:41): pinned language banned, every
+    # utterance auto-picks regardless of saved config.
+    for asr in ("en-IN", "en-US", "hi-IN", "pa-IN"):
+        for reply in ("en", "hi", "hinglish"):
+            assert local_voice.resolve_stt_language(asr, reply) is None
 
 
 def test_tts_voice_map_and_punjabi_gap():
