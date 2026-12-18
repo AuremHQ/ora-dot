@@ -285,6 +285,12 @@ export default function ApprovalCard({
   const [deciding, setDeciding] = useState<"approving" | "denying" | null>(
     null,
   );
+  // Glow halo (Teji 2026-12-18): Approve click karte hi card ke
+  // chaaron taraf soft glowing ring phail kar fade ho. Sirf visual —
+  // approval flow/logic untouched; Deny par glow nahi. Status
+  // badalne (decided card) par bhi class rehti hai taaki halo
+  // collapse ke saath kat na jaye; nayi approval par reset.
+  const [glow, setGlow] = useState(false);
   // Fire a decision and revert the instant state if it did not land.
   // A void return means "no report" — the status change (or the next
   // poll) settles the card; a false promise means the request failed.
@@ -293,6 +299,7 @@ export default function ApprovalCard({
     fn: () => void | Promise<boolean>,
   ) {
     setDeciding(kind);
+    if (kind === "approving") setGlow(true);
     try {
       const p = fn();
       if (p && typeof (p as Promise<boolean>).then === "function") {
@@ -317,6 +324,7 @@ export default function ApprovalCard({
     setDenyOpen(false);
     setDenyReason("");
     setDeciding(null);
+    setGlow(false);
   }, [approval.id]);
   useEffect(() => {
     if (
@@ -385,6 +393,7 @@ export default function ApprovalCard({
   // none.)
   const displayWhat = displayApprovalWhat(approval);
   const tone = approval.kind === "delete" ? " approval-delete" : "";
+  const glowClass = glow ? " approval-glow" : "";
   const diff = approval.diff ?? null;
   const diffSummary = diff
     ? ` (+${diff.added} −${diff.removed})`
@@ -406,7 +415,7 @@ export default function ApprovalCard({
   // behind Details as the receipt (spec 19).
   if (approval.status === "rejected") {
     return (
-      <article className={`approval${tone}`} aria-label="Approval">
+      <article className={`approval${tone}${glowClass}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Denied — {displayWhat}
           {approval.deny_reason ? ` — ${approval.deny_reason}` : ""}
@@ -416,7 +425,7 @@ export default function ApprovalCard({
   }
   if (approval.status === "undone") {
     return (
-      <article className={`approval${tone}`} aria-label="Approval">
+      <article className={`approval${tone}${glowClass}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Undone — {displayWhat}
           {diffSummary}
@@ -427,7 +436,7 @@ export default function ApprovalCard({
   }
   if (approval.status === "expired") {
     return (
-      <article className={`approval${tone}`} aria-label="Approval">
+      <article className={`approval${tone}${glowClass}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Undo time is over — {displayWhat} is final.
         </p>
@@ -438,7 +447,7 @@ export default function ApprovalCard({
   if (approval.status === "executed") {
     if (approval.undoable && (approval.remaining ?? 0) > 0) {
       return (
-        <article className={`approval${tone}`} aria-label="Approval">
+        <article className={`approval${tone}${glowClass}`} aria-label="Approval">
           <div className="approval-decided">
             <span>
               Approved — {displayWhat}
@@ -458,7 +467,7 @@ export default function ApprovalCard({
     if (approval.result_ok === false) {
       const why = resultLine(approval);
       return (
-        <article className={`approval${tone}`} aria-label="Approval">
+        <article className={`approval${tone}${glowClass}`} aria-label="Approval">
           <p style={{ margin: 0, fontSize: 14 }} role="status">
             Failed — {displayWhat}
             {why ? ` · ${why}` : ""}
@@ -469,7 +478,7 @@ export default function ApprovalCard({
     }
     const line = resultLine(approval);
     return (
-      <article className={`approval${tone}`} aria-label="Approval">
+      <article className={`approval${tone}${glowClass}`} aria-label="Approval">
         <p style={{ margin: 0, fontSize: 14 }}>
           Approved — {displayWhat}
           {diffSummary}
@@ -486,7 +495,7 @@ export default function ApprovalCard({
   if (approval.status === "awaiting_second") {
     return (
       <article
-        className={`approval${tone}`}
+        className={`approval${tone}${glowClass}`}
         aria-label="Approval"
         ref={cardRef}
         onKeyDown={onCardKeyDown}
@@ -542,7 +551,7 @@ export default function ApprovalCard({
   }
   return (
     <article
-      className={`approval${tone}`}
+      className={`approval${tone}${glowClass}`}
       aria-label="Approval"
       ref={cardRef}
       onKeyDown={onCardKeyDown}
