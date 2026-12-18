@@ -3156,10 +3156,17 @@ function AppMain() {
                   if (m.role === "tool") {
                     // AR-1: an approved card's result, saved in the chat.
                     // A small note — never the user's words, never a Dot
-                    // reply. The server label is not shown.
+                    // reply. The server label is not shown, and neither
+                    // is the internal resume instruction old saved notes
+                    // still carry (approval #133 leak).
                     return (
                       <p key={i} className="note" role="status">
-                        {m.content.replace(/^\[Tool result[^\]]*\]\s*/, "")}
+                        {m.content
+                          .replace(/^\[Tool result[^\]]*\]\s*/, "")
+                          .replace(
+                            /\s*Ab chat me seedha jawab do:[\s\S]*$/,
+                            "",
+                          )}
                       </p>
                     );
                   }

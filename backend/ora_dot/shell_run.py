@@ -145,6 +145,356 @@ def resolve_shell(command: str, shell: str = "auto") -> str:
     return shell
 
 
+def is_windows() -> bool:
+    return os.name == "nt"
+
+
+# --- Windows Unix-ism wall (approval #133, 2026-12-17) -------------------
+# Model ne `git clone ... 2>&1 | head -5` likha, shell=auto cmd.exe me
+# gaya aur raw "'head' is not recognized" user ko dikha. PowerShell
+# syntax ka reroute pehle se tha, Unix commands ka nahi. Ab card banne
+# se PEHLE: jo Unix command pakka translate hoti hai wo PowerShell ban
+# jati hai (card par wahi dikhta hai jo chalega), jo nahi hoti wo saaf
+# Hinglish refusal ke saath rukti hai taaki model dobara likhe — raw
+# cmd error user tak kabhi nahi pahunchta.
+
+_UNIX_REFUSE = {
+    "sed", "awk", "gawk", "mawk", "xargs", "chmod", "chown", "chgrp",
+    "ln", "less", "export", "source", "alias", "unalias", "history",
+    "jobs", "fg", "bg", "top", "htop", "nano", "vim", "vi", "emacs",
+    "printf", "basename", "dirname", "realpath", "readlink", "stat",
+    "du", "df", "free", "uname", "env", "printenv", "open", "xdg-open",
+    "test", "[", "[[", "eval", "exec", "trap", "shift", "let",
+}
+_TOKEN = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
+
+
+def _unix_refusal(word: str) -> dict:
+    return {"ok": False, "refused_by": "windows-unixism",
+            "error": (f"ye Unix command hai ('{word}') — Windows "
+                      "PowerShell me ye nahi chalegi, isliye card "
+                      "nahi khula aur kuch run nahi hua. Wahi kaam "
+                      "PowerShell command me likh kar dobara bhejo "
+                      "(jaise head ki jagah Select-Object -First, "
+                      "grep ki jagah Select-String, ls ki jagah "
+                      "Get-ChildItem).")}
+
+
+def _split_separators(command: str) -> list[tuple[str, str]]:
+    """[(separator_before, segment)] — separators outside quotes and
+    ()/{} /[] nesting; ``2>&1`` is a redirection, not a separator."""
+    parts: list[tuple[str, str]] = []
+    buf: list[str] = []
+    sep = ""
+    quote = ""
+    depth = 0
+    text = str(command or "")
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        two = text[i:i + 2]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+            buf.append(ch)
+        elif ch in "({[":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")}]":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif depth == 0 and two in ("&&", "||"):
+            parts.append((sep, "".join(buf).strip()))
+            sep, buf = two, []
+            i += 1
+        elif depth == 0 and ch in "|;\n":
+            parts.append((sep, "".join(buf).strip()))
+            sep, buf = (";" if ch == "\n" else ch), []
+        elif depth == 0 and ch == "&" and not (
+                buf and buf[-1] == ">"):
+            parts.append((sep, "".join(buf).strip()))
+            sep, buf = "&", []
+        else:
+            buf.append(ch)
+        i += 1
+    parts.append((sep, "".join(buf).strip()))
+    return [(s, p) for s, p in parts if p]
+
+
+def _first_word(segment: str) -> tuple[str, list[str]]:
+    toks = _TOKEN.findall(segment.strip())
+    if not toks:
+        return "", []
+    word = re.split(r"[\\/]", toks[0].strip("\"'"))[-1].lower()
+    return word.removesuffix(".exe"), toks[1:]
+
+
+def _flags(args: list[str], allowed: str):
+    """(flag_letters, rest) or None on an unknown flag."""
+    letters, rest = "", []
+    for a in args:
+        if a.startswith("-") and len(a) > 1 and not rest \
+                and not a[1].isdigit():
+            bad = [c for c in a[1:] if c not in allowed]
+            if bad:
+                return None
+            letters += a[1:]
+        else:
+            rest.append(a)
+    return letters, rest
+
+
+def _translate_segment(segment: str):
+    """(new_segment, changed) or a refusal dict. Only shapes whose
+    PowerShell meaning is certain are translated."""
+    word, args = _first_word(segment)
+    if not word:
+        return segment, False
+    if word in _UNIX_REFUSE:
+        return _unix_refusal(word)
+    if word == "find" and any(
+            a in ("-name", "-type", "-delete", "-exec", "-mtime",
+                  "-size", "-path") for a in args):
+        return _unix_refusal("find")
+    if word in ("head", "tail"):
+        count, files, i = 10, [], 0
+        while i < len(args):
+            a = args[i]
+            if a == "-n" and i + 1 < len(args) \
+                    and args[i + 1].isdigit():
+                count, i = int(args[i + 1]), i + 2
+            elif re.fullmatch(r"-\d+", a):
+                count, i = int(a[1:]), i + 1
+            elif re.fullmatch(r"-n\d+", a):
+                count, i = int(a[2:]), i + 1
+            elif a.startswith("--lines=") and a[8:].isdigit():
+                count, i = int(a[8:]), i + 1
+            elif a.startswith("-"):
+                return _unix_refusal(word)
+            else:
+                files.append(a)
+                i += 1
+        if len(files) > 1:
+            return _unix_refusal(word)
+        if files:
+            verb = "-TotalCount" if word == "head" else "-Tail"
+            return f"Get-Content {files[0]} {verb} {count}", True
+        verb = "-First" if word == "head" else "-Last"
+        return f"Select-Object {verb} {count}", True
+    if word == "grep":
+        parsed = _flags(args, "inrRFv")
+        if parsed is None:
+            return _unix_refusal(word)
+        letters, rest = parsed
+        if not rest:
+            return _unix_refusal(word)
+        pattern, files = rest[0], rest[1:]
+        opts = f"-Pattern {pattern}"
+        if "i" not in letters:
+            opts += " -CaseSensitive"
+        if "F" in letters:
+            opts += " -SimpleMatch"
+        if "v" in letters:
+            opts += " -NotMatch"
+        if ("r" in letters or "R" in letters) and files:
+            return (f"Get-ChildItem -Recurse -File {files[0]} | "
+                    f"Select-String {opts}"), True
+        if files:
+            return (f"Select-String {opts} "
+                    f"-Path {','.join(files)}"), True
+        return f"Select-String {opts}", True
+    if word == "ls":
+        parsed = _flags(args, "laR1hF")
+        if parsed is None:
+            return _unix_refusal(word)
+        letters, rest = parsed
+        out = "Get-ChildItem"
+        if "a" in letters:
+            out += " -Force"
+        if "R" in letters:
+            out += " -Recurse"
+        return " ".join([out, *rest]), True
+    if word in ("cat", "type"):
+        if not args or any(a.startswith("-") for a in args):
+            return _unix_refusal(word)
+        return " ".join(["Get-Content", *args]), True
+    if word == "pwd" and not args:
+        return "Get-Location", True
+    if word == "which" and args:
+        return " ".join(["Get-Command", *args]), True
+    if word == "date" and not args:
+        return "Get-Date", True
+    if word == "touch":
+        if len(args) != 1 or args[0].startswith("-"):
+            return _unix_refusal(word)
+        path = args[0].strip("\"'")
+        quoted = "'" + path.replace("'", "''") + "'"
+        return (f"if (-not (Test-Path {quoted})) "
+                f"{{ New-Item -ItemType File -Path {quoted} "
+                f"| Out-Null }}"), True
+    if word == "wc":
+        parsed = _flags(args, "lwc")
+        if parsed is None:
+            return _unix_refusal(word)
+        letters, rest = parsed
+        opts = []
+        if not letters or "l" in letters:
+            opts.append("-Line")
+        if not letters or "w" in letters:
+            opts.append("-Word")
+        if not letters or "c" in letters:
+            opts.append("-Character")
+        measure = "Measure-Object " + " ".join(opts)
+        if rest:
+            return f"Get-Content {rest[0]} | {measure}", True
+        return measure, True
+    if word in ("rm", "del"):
+        if word == "del":
+            flags = [a.lower() for a in args if a.startswith("/")]
+            rest = [a for a in args if not a.startswith("/")]
+            if any(f not in ("/q", "/s", "/f") for f in flags) \
+                    or not rest:
+                return _unix_refusal(word)
+            out = "Remove-Item"
+            if "/s" in flags:
+                out += " -Recurse"
+            if "/q" in flags or "/f" in flags:
+                out += " -Force"
+            return " ".join([out, *rest]), True
+        parsed = _flags(args, "rRf")
+        if parsed is None or not parsed[1]:
+            return _unix_refusal(word)
+        letters, rest = parsed
+        out = "Remove-Item"
+        if "r" in letters or "R" in letters:
+            out += " -Recurse"
+        if "f" in letters:
+            out += " -Force"
+        return " ".join([out, *rest]), True
+    if word in ("cp", "copy"):
+        parsed = _flags(args, "rRf")
+        if parsed is None or len(parsed[1]) < 2:
+            return _unix_refusal(word)
+        letters, rest = parsed
+        out = "Copy-Item"
+        if "r" in letters or "R" in letters:
+            out += " -Recurse"
+        if "f" in letters:
+            out += " -Force"
+        return " ".join([out, *rest]), True
+    if word in ("mv", "move"):
+        parsed = _flags(args, "f")
+        if parsed is None or len(parsed[1]) < 2:
+            return _unix_refusal(word)
+        letters, rest = parsed
+        out = "Move-Item" + (" -Force" if "f" in letters else "")
+        return " ".join([out, *rest]), True
+    if word == "mkdir":
+        parsed = _flags(args, "p")
+        if parsed is None or not parsed[1]:
+            return _unix_refusal(word)
+        letters, rest = parsed
+        out = "New-Item -ItemType Directory"
+        if "p" in letters:
+            out += " -Force"
+        return f"{out} -Path {','.join(rest)}", True
+    if word == "rmdir" and args:
+        return " ".join(["Remove-Item", *args]), True
+    if word == "curl":
+        # PowerShell me curl ek alias hai (Invoke-WebRequest) — asal
+        # curl.exe hi chalega, warna flags toot-te hain.
+        return " ".join(["curl.exe", *args]), True
+    if word == "cd" and args[:1] in (["/d"], ["/D"]):
+        return " ".join(["Set-Location", *args[1:]]), True
+    if word == "dir" and any(a.startswith("/") for a in args):
+        flags = [a.lower() for a in args if a.startswith("/")]
+        rest = [a for a in args if not a.startswith("/")]
+        if any(f not in ("/b", "/s", "/a") for f in flags):
+            return _unix_refusal(word)
+        out = "Get-ChildItem"
+        if "/s" in flags:
+            out += " -Recurse"
+        if "/a" in flags:
+            out += " -Force"
+        if "/b" in flags:
+            out += " -Name"
+        return " ".join([out, *rest]), True
+    if word == "kill" and args and all(
+            a.isdigit() for a in args):
+        return "Stop-Process -Id " + ",".join(args), True
+    return segment, False
+
+
+def normalize_windows_command(command: str, shell: str = "auto",
+                              windows: bool | None = None) -> dict:
+    """Windows par Unix command ka faisla card se pehle.
+
+    Returns {ok, command, shell, changed} ya refusal
+    {ok: False, refused_by, error}. Explicit bash aur non-Windows
+    bilkul untouched; plain cmd text bhi untouched."""
+    command = str(command or "").strip()
+    shell = str(shell or "auto").lower()
+    if windows is None:
+        windows = is_windows()
+    if not windows or shell == "bash" or not command:
+        return {"ok": True, "command": command, "shell": shell,
+                "changed": False}
+    parts = _split_separators(command)
+    translated: list[tuple[str, str]] = []
+    changed = False
+    for sep, segment in parts:
+        out = _translate_segment(segment)
+        if isinstance(out, dict):
+            return out
+        new_segment, seg_changed = out
+        # /dev/null PowerShell me file ban jata hai — $null sahi hai.
+        if "/dev/null" in new_segment:
+            new_segment = new_segment.replace("/dev/null", "$null")
+            seg_changed = True
+        changed = changed or seg_changed
+        translated.append((sep, new_segment))
+    ps_syntax = looks_like_powershell(command)
+    if not changed and not ps_syntax:
+        return {"ok": True, "command": command, "shell": shell,
+                "changed": False}
+    if any(sep == "&" for sep, _ in translated):
+        return _unix_refusal("&")
+    # PowerShell 5.1 me && / || nahi hote — $? wali shakal banti hai,
+    # matlab wahi: pehla fail to dusra nahi (ya ulta).
+    out_parts: list[str] = []
+    pending_capture = False
+    i = 0
+    while i < len(translated):
+        sep, segment = translated[i]
+        if sep in ("&&", "||"):
+            group = [segment]
+            j = i + 1
+            while j < len(translated) and translated[j][0] == "|":
+                group.append(translated[j][1])
+                j += 1
+            if pending_capture:
+                out_parts.append("$__dot_ok = $?")
+            cond = "$__dot_ok" if sep == "&&" else "-not $__dot_ok"
+            out_parts.append(
+                f"if ({cond}) {{ {' | '.join(group)}; "
+                f"$__dot_ok = $? }}")
+            pending_capture = False
+            i = j
+            continue
+        if sep == "|" and out_parts:
+            out_parts[-1] = out_parts[-1] + " | " + segment
+        else:
+            out_parts.append(segment)
+        pending_capture = True
+        i += 1
+    new_command = "; ".join(out_parts)
+    return {"ok": True, "command": new_command, "shell": "powershell",
+            "changed": new_command != command or shell != "powershell"}
+
+
 def build_argv(command: str, shell: str = "auto"):
     """What to hand to Popen. ``auto`` = the command string through the
     system shell (as before), unless it is PowerShell syntax, which is
@@ -347,7 +697,15 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
     command = str(command or "").strip()
     if not command:
         return {"ok": False, "error": "command is empty"}
-    shell = resolve_shell(command, str(shell or "auto"))
+    # Last defence (approval #133): koi bhi rasta yahan aaye, Windows
+    # par Unix command cmd me jaakar raw error nahi degi — translate
+    # hogi ya saaf refusal milega.
+    normalized = normalize_windows_command(command, shell)
+    if not normalized["ok"]:
+        return {"ok": False, "error": normalized["error"],
+                "refused_by": normalized["refused_by"]}
+    command = normalized["command"]
+    shell = resolve_shell(command, normalized["shell"])
     try:
         argv = build_argv(command, shell)
     except ValueError:

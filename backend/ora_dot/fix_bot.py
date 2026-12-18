@@ -209,7 +209,11 @@ _MANGLING = re.compile(
     r"was unexpected at this time|ParserError|Missing closing"
     r"|Missing expression after|Missing argument in parameter list"
     r"|The string is missing the terminator"
-    r"|Unexpected token .* in expression or statement",
+    r"|Unexpected token .* in expression or statement"
+    # Approval #133: Unix command cmd/PowerShell me giri — ye bhi
+    # mangling hai, plain command failure nahi.
+    r"|is not recognized as an internal or external command"
+    r"|is not recognized as the name of a cmdlet",
     re.IGNORECASE)
 
 
@@ -297,8 +301,16 @@ def retry_shell_mangling(settings, command, args, original,
     # but no fix-bot event is kept — same rule as the audit log.
     event = _clean(seed) if audit.audit_suppressed() else record(seed)
     try:
-        pieces = [correct_quoting(p)
-                  for p in split_simple_commands(command)]
+        pieces = []
+        for p in split_simple_commands(command):
+            # Retry piece bhi Unix ho sakti hai (head/grep) — pehle
+            # PowerShell me translate, warna retry wahi error degi.
+            normalized = shell_run.normalize_windows_command(
+                correct_quoting(p), "powershell", windows=True)
+            if not normalized["ok"]:
+                return _finish(original, event, "could_not_fix",
+                               normalized["error"])
+            pieces.append(normalized["command"])
         if not pieces or len(pieces) > MAX_PIECES:
             return _finish(original, event, "could_not_fix",
                            f"{len(pieces)} simple commands "

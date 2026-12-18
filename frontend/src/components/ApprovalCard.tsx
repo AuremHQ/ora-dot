@@ -141,18 +141,35 @@ export function displayApprovalWhat(approval: Approval): string {
   return approval.what;
 }
 
+/** Banner ke liye chhoti line: card ka poora `what` (numbered chain
+ * steps ke saath) banner me dohra hua aata tha (approval #133) —
+ * sirf pehli line, capped. Card par poora what waisa hi dikhta hai. */
+export function bannerWhat(approval: Approval): string {
+  const first = displayApprovalWhat(approval).split(/\r?\n/)[0].trim();
+  return first.length > 110 ? `${first.slice(0, 107)}...` : first;
+}
+
 /** AR-5: one plain line from a recorded result — the error when it
  * failed, else the first line of what it printed. Text only, cut to 120
- * characters; the server already masked secrets. */
+ * characters; the server already masked secrets. Raw shell error
+ * ("'head' is not recognized...") screen par nahi jata — saaf matlab
+ * jata hai (approval #133). */
 export function resultLine(approval: Approval): string {
   const r = approval.result;
   if (!r || typeof r !== "object") return "";
   const pick = (v: unknown) =>
     typeof v === "string" && v.trim() ? v.trim().split(/\r?\n/)[0] : "";
-  const line =
+  let line =
     approval.result_ok === false
-      ? pick(r.error) || pick(r.stderr) || pick(r.message)
+      ? pick(r.error) || pick(r.stderr) || pick(r.output) || pick(r.message)
       : pick(r.stdout) || pick(r.message) || pick(r.path);
+  if (
+    /is not recognized as an internal or external command/i.test(line) ||
+    /is not recognized as the name of a cmdlet/i.test(line)
+  ) {
+    line =
+      "command Windows par nahi chali — Dot ko PowerShell me dobara likhna hoga";
+  }
   return line.length > 120 ? `${line.slice(0, 117)}...` : line;
 }
 
@@ -184,14 +201,14 @@ export function approveOutcome(res: ApprovalResult): {
     const why = resultLine(next);
     return {
       kind: "error",
-      text: `Approved, but it failed — ${displayApprovalWhat(next)}${
+      text: `Approved, but it failed — ${bannerWhat(next)}${
         why ? ` · ${why}` : ""
       }`,
     };
   }
   return {
     kind: "success",
-    text: `✓ Successfully done — ${displayApprovalWhat(next)}`,
+    text: `✓ Successfully done — ${bannerWhat(next)}`,
   };
 }
 
