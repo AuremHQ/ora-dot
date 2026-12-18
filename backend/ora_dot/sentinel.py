@@ -42,6 +42,32 @@ ACTOR = "selffix-sentinel"
 CONFIRMATION_SOURCES = frozenset({"health", "ci", "test", "tool", "config"})
 STATE_FILE = "sentinel-state.json"
 LEDGER_REL = Path("proofchain") / "ledger.jsonl"
+# G2 live proof 2026-12-17 (job a567789b800bf9ec): fixer file se
+# fresh load karke transition likhta hai, store ka agla ingest
+# apni purani in-memory state overwrite karke history/attempts/
+# claims mita deta tha. Isliye store ke mutating ops fixer wala
+# hi .sentinel-state.lock share karte hain aur lock ke andar
+# disk se fresh reload karte hain — clobber bhi band, race bhi.
+STATE_LOCK_FILE = ".sentinel-state.lock"
+
+try:
+    import fcntl
+
+    def _lock_file(fh):
+        fcntl.flock(fh, fcntl.LOCK_EX)
+
+    def _unlock_file(fh):
+        fcntl.flock(fh, fcntl.LOCK_UN)
+except ImportError:  # Windows (Teji's PC)
+    import msvcrt
+
+    def _lock_file(fh):
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+
+    def _unlock_file(fh):
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 _SENSITIVE_KEY = re.compile(
     r"(?i)(^|[_-])(token|password|passwd|secret|secrets|api[_-]?key|auth|"
@@ -268,6 +294,23 @@ class SentinelStore:
                 pass  # corrupt state: observe fresh, never crash
         return fresh
 
+    @contextlib.contextmanager
+    def _fresh(self):
+        """Thread lock + fixer wala file lock, phir disk se reload.
+
+        Har mutating op iske andar chalta hai taaki fixer ki
+        transitions (attempts/history/claims) kabhi clobber na
+        hon aur dono writer ek hi lock se serialize hon."""
+        with self._lock, open(self.data_dir / STATE_LOCK_FILE,
+                              "a+") as fh:
+            try:
+                _lock_file(fh)
+                self._state = self._load()
+                yield
+            finally:
+                with contextlib.suppress(Exception):
+                    _unlock_file(fh)
+
     def _save(self):
         path = self.data_dir / STATE_FILE
         tmp = self.data_dir / f".{STATE_FILE}.tmp.{os.getpid()}"
@@ -348,7 +391,11 @@ class SentinelStore:
         confirmed = reproduced is True and source in CONFIRMATION_SOURCES
         paused = bool(self._state["paused"])
 
-        with self._lock:
+        with self._fresh():
+            # Reload ke baad noise/paused bhi fresh state se —
+            # bahar wala classify purani in-memory par tha.
+            category = self.classify(clean)
+            paused = bool(self._state["paused"])
             records = self._state["records"]
             existing = records.get(fp)
             duplicate = existing is not None
@@ -455,7 +502,7 @@ class SentinelStore:
         new_tag = str(new_tag or "").strip().upper()
         if new_tag not in TRIAGE_TAGS:
             raise ValueError(f"tag inme se ho: {TRIAGE_TAGS}")
-        with self._lock:
+        with self._fresh():
             record = self._state["records"].get(fp)
             if record is None:
                 raise KeyError(fp)
@@ -496,7 +543,7 @@ class SentinelStore:
                        confirmation_source="", reason=""):
         """Mid-fix dusra root cause: parent ROCK (pause), child
         naya job/proposal. Ek job me do root cause kabhi nahi."""
-        with self._lock:
+        with self._fresh():
             record = self._state["records"].get(fp)
             if record is None:
                 raise KeyError(fp)
@@ -507,7 +554,7 @@ class SentinelStore:
             self._save()
         child = self.ingest(child_event, reproduced=reproduced,
                             confirmation_source=confirmation_source)
-        with self._lock:
+        with self._fresh():
             crec = self._state["records"].get(child["fingerprint"])
             if crec is not None:
                 crec["parent_fingerprint"] = fp
@@ -526,7 +573,7 @@ class SentinelStore:
         if not pattern:
             raise ValueError("pattern khali nahi ho sakta")
         by = str(by or "").strip().lower()
-        with self._lock:
+        with self._fresh():
             for entry in self._state["noise_approved"]:
                 if entry["pattern"] == pattern:
                     return {"pattern": pattern, "status": "approved",
@@ -558,7 +605,7 @@ class SentinelStore:
             return {"pattern": pattern, "status": "proposed",
                     "approved": False,
                     "reason": "Noise approve sirf Teji kar sakta hai."}
-        with self._lock:
+        with self._fresh():
             self._state["noise_proposed"] = [
                 e for e in self._state["noise_proposed"]
                 if e["pattern"] != pattern]
@@ -583,7 +630,7 @@ class SentinelStore:
         return self._set_paused(False)
 
     def _set_paused(self, paused):
-        with self._lock:
+        with self._fresh():
             self._state["paused"] = paused
             artifact_id = self._ledger(
                 f"sentinel {'paused' if paused else 'resumed'}",
@@ -599,6 +646,10 @@ class SentinelStore:
 
     # -- digest --
     def digest(self):
+        # Fixer transitions digest me bhi fresh dikhen, purani
+        # in-memory state se nahi.
+        with self._fresh():
+            pass
         records = list(self._state["records"].values())
 
         def fix_status(r):
