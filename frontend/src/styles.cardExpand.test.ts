@@ -35,10 +35,14 @@ describe("card expand entrance (350ms ease-out, sab cards)", () => {
     const frames =
       css.match(/@keyframes\s+card-expand\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     expect(frames).toMatch(/from\s*\{[^}]*opacity:\s*0/);
-    expect(frames).toMatch(/scale\(0\.9\d\)/);
-    expect(frames).toMatch(/translateY\(/);
+    // scale/translate alag properties: animation kisi card ke
+    // apne transform (popup centering) ko override nahi karta —
+    // transform:none wala purana rule Camera panel ko screen ke
+    // bahar dhakel raha tha (Teji screenshot 2026-12-18).
+    expect(frames).toMatch(/scale:\s*0\.9\d/);
+    expect(frames).toMatch(/translate:\s*0\s+6px/);
     expect(frames).toMatch(/to\s*\{[^}]*opacity:\s*1/);
-    expect(frames).toMatch(/transform:\s*none/);
+    expect(frames).not.toMatch(/transform\s*:/);
   });
 
   it("sab card selectors ek hi shared rule me 350ms ease-out", () => {

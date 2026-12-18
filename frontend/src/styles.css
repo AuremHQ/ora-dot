@@ -20,6 +20,11 @@ html { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
 ::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 999px; }
 ::-webkit-scrollbar-track { background: transparent; }
 body {
+  /* Safety net only (Teji 2026-12-18): asal fix har panel ki apni
+   * viewport-capped width hai; ye sirf kisi bhoole hue element ko
+   * left-right scroller banane se rokta hai. clip sticky ko nahi
+   * todta (hidden tod sakta hai). */
+  overflow-x: clip;
   font-family: var(--font-sans);
   background: var(--canvas);
   color: var(--ink);
@@ -752,9 +757,14 @@ body, header.top, .side, .main, .card, .approval {
  * opacity/transform (layout jump nahi, content readable).
  * .approval = approval/FixBot/forge/camera/browser/credential +
  * CardShell chat cards; .card = pane cards. */
+/* scale/translate alag properties hain, transform nahi: animation
+ * popup ke inline transform (centering) ko override nahi karta.
+ * Pehle transform:none fill-both Camera/FixBot/Forge popup ko
+ * left:50% par chhod deta tha — panel aadha screen ke bahar
+ * (Teji screenshot 2026-12-18). */
 @keyframes card-expand {
-  from { opacity: 0; transform: scale(0.96) translateY(6px); }
-  to { opacity: 1; transform: none; }
+  from { opacity: 0; scale: 0.96; translate: 0 6px; }
+  to { opacity: 1; scale: 1; translate: 0 0; }
 }
 .approval,
 .card,
@@ -1418,6 +1428,7 @@ body, header.top, .side, .main, .card, .approval {
     top: 0;
     bottom: 0;
     width: var(--drawer-w);
+    max-width: 88vw;
     z-index: 40;
     transform: translateX(-105%);
     transition: transform 0.2s ease;
@@ -1827,8 +1838,8 @@ body, header.top, .side, .main, .card, .approval {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 280px;
-  max-width: 90vw;
+  min-width: min(280px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
   max-height: 320px;
   overflow-y: auto;
   background: var(--card);
@@ -1975,8 +1986,8 @@ body, header.top, .side, .main, .card, .approval {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 300px;
-  max-width: 90vw;
+  min-width: min(300px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -2307,8 +2318,8 @@ body, header.top, .side, .main, .card, .approval {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 240px;
-  max-width: 90vw;
+  min-width: min(240px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -2383,4 +2394,17 @@ body, header.top, .side, .main, .card, .approval {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px 12px;
+}
+
+/* Plus-menu submenu mobile par (Teji 2026-12-18): side me khulne
+ * par 240px menu + 280px submenu 360px screen se bahar jata tha.
+ * Chhoti screen par submenu menu ke upar, left aligned khule. */
+@media (max-width: 767px) {
+  .plus-menu .prompt-menu,
+  .plus-menu .export-choices {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 6px);
+    max-width: calc(100vw - 32px);
+  }
 }

@@ -126,13 +126,21 @@ export default function FixBotCard({
         // Forge popup (top:12) ke neeche — dono ek hi jagah par
         // text overlap karte the (Teji video 2026-12-17).
         top: 140,
-        left: "50%",
-        transform: "translateX(-50%)",
+        // left/right 0 + auto margin: har screen width par
+        // centered aur viewport ke andar (translateX
+        // centering animation se toot sakta tha).
+        left: 0,
+        right: 0,
         zIndex: 9998,
         width: minimized ? "auto" : "min(92vw, 380px)",
         maxWidth: "92vw",
         padding: minimized ? "6px 10px" : "10px 12px",
-        margin: 0,
+        marginTop: 0,
+        marginBottom: 0,
+        marginLeft: "auto",
+        marginRight: "auto",
+        maxHeight: "calc(100dvh - 24px)",
+        overflowY: "auto",
       }}
     >
       <div
