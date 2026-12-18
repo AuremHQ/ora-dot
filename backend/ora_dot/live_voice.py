@@ -67,7 +67,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from . import speaker_recognition, voice_affect, voice_task_loop
+from . import speaker_recognition, voice_affect, voice_choreo, voice_task_loop
 from .audit import now_iso
 from .database import Database
 from .voice import (
@@ -367,6 +367,10 @@ class UtteranceDetector:
             return "utterance_end"
         return None
 
+    @property
+    def speech_ms(self) -> int:
+        return self._speech_ms
+
     def take_audio(self) -> bytes:
         audio = bytes(self._buffer)
         self._buffer.clear()
@@ -550,6 +554,11 @@ class LiveVoiceSession:
         self._on_playback_stop = on_playback_stop
         self._on_resume = on_resume
         self._turn_task: asyncio.Task | None = None
+        # V6 gaps choreography: backchannel/filler/endpoint/repair/
+        # follow-up/presence/barge-yield timing (voice_choreo.py).
+        self.choreo = voice_choreo.VoiceChoreographer()
+        self._speech_stopped = False
+        self._filler_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._db: Database | None = None
         # V7 speaker gate (optional): bina gate purana behaviour.
@@ -616,6 +625,9 @@ class LiveVoiceSession:
         return self.status()
 
     def stop(self) -> dict:
+        if self._filler_task is not None and not self._filler_task.done():
+            self._filler_task.cancel()
+            self._filler_task = None
         if self._turn_task is not None and not self._turn_task.done():
             self._turn_task.cancel()
         self.state = STATE_ENDED
@@ -634,6 +646,7 @@ class LiveVoiceSession:
             "barge_in": self.controller.status(),
             "turns": len(self.turns),
             "failures": self.failures,
+            "choreo": self.choreo.status(),
             "last_transcript": self.last_transcript,
             "last_reply": self.last_reply,
             "style": self.last_style_decision,
@@ -665,11 +678,41 @@ class LiveVoiceSession:
         }
         return base + " " + voice_affect.style_addendum(decision)
 
+    @staticmethod
+    def _now_ms() -> float:
+        return time.monotonic() * 1000.0
+
+    def _emit_choreo(self, events: list[dict]) -> None:
+        for ev in events:
+            self.events.put_nowait(ev)
+
+    def presence_pause(self, reason: str = "") -> dict:
+        """V6 presence interface: user chala gaya. Mic events ruk
+        jaate hain, bolna ruk jaata hai, chal raha kaam nahi rukta.
+        Idempotent."""
+        events = self.choreo.presence_pause(self._now_ms(), reason)
+        if events and self.state == STATE_SPEAKING:
+            self._speech_stopped = True
+            if self._on_playback_stop is not None:
+                with contextlib.suppress(Exception):
+                    self._on_playback_stop()
+        self._emit_choreo(events)
+        return {"paused": self.choreo.presence_paused,
+                "state": self.state}
+
+    def presence_resume(self) -> dict:
+        """User wapas: wahi state, saaf timing. Idempotent."""
+        self._emit_choreo(self.choreo.presence_resume(self._now_ms()))
+        return {"paused": self.choreo.presence_paused,
+                "state": self.state}
+
     # -- mic input ------------------------------------------------------
 
     def feed_mic(self, frame: bytes) -> list[dict]:
         """One mic frame (PCM16 mono 16 kHz, 20 ms). Returns the
         events the handler must act on (possibly none)."""
+        if self.choreo.presence_paused:
+            return []
         if self.state == STATE_SPEAKING:
             event = self.controller.feed_mic(frame, self.playback_rms)
             if event is not None:
@@ -694,14 +737,23 @@ class LiveVoiceSession:
             return []
         if self.state != STATE_LISTENING:
             return []
+        # V6 adaptive endpointing: wait baat ki lambai par depend
+        # karta hai (partial transcript handler ke paas hota hai,
+        # yahan speech_ms hi signal hai).
+        self.detector.silence_ms = voice_choreo.endpoint_silence_ms(
+            speech_ms=self.detector.speech_ms)
         mark = self.detector.feed(frame)
+        now = self._now_ms()
         if mark == "speech_started":
-            return [{"type": "speech_started"}]
+            return (self.choreo.user_speech_started(now)
+                    + [{"type": "speech_started"}])
         if mark == "utterance_end":
             audio = self.detector.take_audio()
             self.note_utterance_audio(audio)
+            self.choreo.user_utterance_end(now)
             return [{"type": "utterance", "audio": audio}]
-        return []
+        # Backchannel (max-1) mic-frame clock par tick hota hai.
+        return self.choreo.tick(now)
 
     def confirm_audio(self) -> bytes:
         """The mic audio buffered while confirming (for STT)."""
@@ -723,8 +775,21 @@ class LiveVoiceSession:
         result = self.controller.confirm(use)
         if result.get("confirmed"):
             self.state = STATE_LISTENING
+            # V6: barge ne sirf speech roki thi. Kaam sirf tab rukta
+            # hai jab transcript mein saaf cancel ho.
+            events = self.choreo.user_utterance(
+                self._now_ms(), transcript or "")
+            self._emit_choreo(events)
+            if any(e["kind"] == "action_cancelled" for e in events):
+                if (self._turn_task is not None
+                        and not self._turn_task.done()):
+                    self._turn_task.cancel()
+                if self._on_stop_run is not None:
+                    with contextlib.suppress(Exception):
+                        self._on_stop_run()
         else:
             self.state = STATE_SPEAKING
+            self._speech_stopped = False
         return result
 
     # -- turns ----------------------------------------------------------
@@ -755,6 +820,24 @@ class LiveVoiceSession:
         self.events.put_nowait(
             {"type": "transcript", "text": transcript})
         t_think0 = time.monotonic()
+        # V6 repair: garbled par guess nahi, dobara poochho;
+        # self-correction par nayi baat hi chalti hai.
+        repair_events = self.choreo.user_utterance(
+            self._now_ms(), transcript)
+        self._emit_choreo(repair_events)
+        garbled = [e for e in repair_events
+                   if e.get("repair_kind") == "garbled"]
+        if garbled:
+            self.state = STATE_LISTENING
+            self.events.put_nowait({
+                "type": "reply_text", "text": garbled[0]["detail"],
+                "conversation_id": self.conversation_id})
+            self.events.put_nowait(
+                {"type": "state", "state": self.state})
+            return
+        # V6 thinking filler: >3s soch par milestone, dead-air ban.
+        self.choreo.thinking_started(self._now_ms())
+        self._filler_task = asyncio.create_task(self._filler_ticker())
         # STT ran before this call (in the handler), which stored its
         # timing on the session.
         stt_ms = float(getattr(self, "_last_stt_ms", 0.0) or 0.0)
@@ -853,8 +936,16 @@ class LiveVoiceSession:
             # Barge-in cancelled the run: the "stopped" event already
             # went out; just end the task, stay in confirming.
             self.active_run_id = None
+            self.choreo.thinking_done(self._now_ms())
+            if self._filler_task is not None:
+                self._filler_task.cancel()
+                self._filler_task = None
             return
         self.active_run_id = None
+        self.choreo.thinking_done(self._now_ms())
+        if self._filler_task is not None:
+            self._filler_task.cancel()
+            self._filler_task = None
         if result is not None and not short_circuit:
             _status = (result.get("status")
                        if isinstance(result, dict) else None)
@@ -901,6 +992,16 @@ class LiveVoiceSession:
             "conversation_id": self.conversation_id})
         await self._speak(reply, utterance_end_ms, think_ms, stt_ms)
 
+    async def _filler_ticker(self) -> None:
+        """Har 250ms choreo tick: thinking filler >3s par milestone
+        event jaata hai, taaki khamoshi kabhi 3s cross na kare."""
+        try:
+            while True:
+                await asyncio.sleep(0.25)
+                self._emit_choreo(self.choreo.tick(self._now_ms()))
+        except asyncio.CancelledError:
+            return
+
     async def _speak(self, reply: str, utterance_end_ms: float,
                      think_ms: float, stt_ms: float,
                      record_latency: bool = True) -> None:
@@ -913,6 +1014,16 @@ class LiveVoiceSession:
         # chunks are forwarded to the event queue as they arrive, so
         # first-audio latency is the first chunk, not the whole reply.
         self.state = STATE_SPEAKING
+        self._speech_stopped = False
+        self.choreo.dot_speaking_started(
+            self._now_ms(),
+            action_running=self._turn_task is not None
+            and not self._turn_task.done())
+        # V6 human rhythm: jumlon ke beech 300-800ms saans ka plan
+        # frontend/TTS ko jaata hai (colours/UI untouched).
+        self.events.put_nowait({
+            "type": "voice_rhythm",
+            "plan": voice_choreo.rhythm_plan(speakable)})
         self.controller.start_speaking()
         self.events.put_nowait({"type": "state", "state": self.state})
         t_tts0 = time.monotonic()
@@ -983,7 +1094,9 @@ class LiveVoiceSession:
                 speakable, self.settings.get("voice", ""),
                 self.settings.get("reply_language", "en"))
             for chunk in chunks:
-                if not chunk:
+                if not chunk or self._speech_stopped:
+                    # Barge/presence: speech ruki hai, chunk phenko —
+                    # kaam (turn task) apni jagah chalta rehta hai.
                     continue
                 now = time.monotonic()
                 if first_at is None:
@@ -1033,21 +1146,27 @@ class LiveVoiceSession:
             with contextlib.suppress(sqlite3.Error):
                 record_turn_latency(self._db, turn)
         self.events.put_nowait({"type": "state", "state": self.state})
+        self.choreo.action_done(self._now_ms())
+        # V6 follow-up ~5s window + sawaal par turn-yield.
+        self._emit_choreo(self.choreo.dot_finished_speaking(
+            self._now_ms(),
+            asked_question=(self.last_reply or "").strip()
+            .endswith("?")))
         self.events.put_nowait({"type": "turn_latency",
                                 "latency": turn.as_dict()})
 
     # -- barge-in callbacks ---------------------------------------------
 
     def _on_gate_trip(self) -> None:
-        """Stage 1 tripped: stop the VOICE (speech turn + playback)
-        at once, then wait for the stage-2 confirm. V9: barge task
-        cancel NAHI karta — ``on_stop_run`` (agent run kill) yahan
-        call nahi hota; running task chalta rehta hai, cancel sirf
-        explicit stop se hota hai."""
+        """Stage 1 tripped. V6+V9 rule: speech-stop != action-cancel
+        — sirf bolna/playback rukta hai, floor user ko milta hai,
+        chal raha kaam CHALTA rehta hai (``on_stop_run`` yahan call
+        nahi hota). Kaam sirf stage-2 confirm par saaf
+        "band karo/cancel" sunne par rukta hai (confirm())."""
         self.state = STATE_CONFIRMING
         self.detector.reset()
-        if self._turn_task is not None and not self._turn_task.done():
-            self._turn_task.cancel()
+        self._speech_stopped = True
+        self._emit_choreo(self.choreo.barge_in(self._now_ms()))
         if self._on_playback_stop is not None:
             with contextlib.suppress(Exception):
                 self._on_playback_stop()
