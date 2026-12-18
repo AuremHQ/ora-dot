@@ -103,7 +103,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from . import silero_vad, tts_expression
+from . import silero_vad, stt_quality, tts_expression
 from .voice import BargeInController, pcm16_rms
 from .voice_settings import REPLY_LANGUAGES
 
@@ -321,8 +321,7 @@ def wav_to_pcm16(data: bytes, *, resample: bool = False) -> bytes:
 STT_DETECT_CONFIDENT = 0.60   # pass-1 prob at/above: one transcribe
 STT_REPAIR_LOGPROB = -1.0     # avg segment logprob below: repair
 STT_REPAIR_DETECT = 0.35      # detect prob below + weak STT: repair
-STT_REPAIR_PROMPT = ("I could not tell which language that was — "
-                     "please say it again.")
+STT_REPAIR_PROMPT = stt_quality.REPAIR_PROMPT
 # Region vocabulary bias: names/local words STT gets up front, per
 # detected language, so they are not guessed from sound alone.
 REGION_VOCAB = ("Tejinder", "Teji", "Gurnaman", "Brampton", "Aurem",
@@ -337,12 +336,11 @@ _REGION_WORDS = {
 }
 
 
-def stt_bias_prompt(language: str | None) -> str:
-    """initial_prompt bias for one detected language."""
-    words = list(REGION_VOCAB) + list(_REGION_WORDS.get(
-        language or "", ()))
-    return ("Names and words that may be spoken: "
-            + ", ".join(words) + ".")
+def stt_bias_prompt(language: str | None,
+                    extra_vocab=()) -> str:
+    """initial_prompt bias for one detected language (V3:
+    names + projects + Hinglish words, caller extra vocab)."""
+    return stt_quality.build_bias(language, extra_vocab)["prompt"]
 
 
 def split_pcm_segments(pcm: bytes, sample_rate: int = SAMPLE_RATE,
@@ -501,8 +499,13 @@ class FasterWhisperEngine:
 
     def __init__(self, model: str = STT_MODEL,
                  device: str | None = None,
-                 compute_type: str | None = None) -> None:
+                 compute_type: str | None = None,
+                 extra_vocab=()) -> None:
         self.model_name = model
+        # V3: caller-known names/projects biased into every
+        # segment (on top of the built-in name/project/Hinglish
+        # vocab in stt_quality.build_bias).
+        self.extra_vocab = tuple(extra_vocab or ())
         self.device = device or _best_device()
         # Part E G41: int8 specified, on CPU and CUDA alike.
         # faster-whisper/ctranslate2 supports int8 on CUDA; it halves
@@ -587,19 +590,43 @@ class FasterWhisperEngine:
                     struct.unpack(f"<{len(usable) // 2}h", usable)]
 
     def _transcribe_one(self, model, audio, lang):
-        segments, _info = model.transcribe(
-            audio, language=lang,
-            initial_prompt=stt_bias_prompt(lang),
-            condition_on_previous_text=False)
+        bias = stt_quality.build_bias(lang, self.extra_vocab)
+        try:
+            segments, _info = model.transcribe(
+                audio, language=lang,
+                initial_prompt=bias["prompt"],
+                hotwords=bias["hotwords"],
+                condition_on_previous_text=False)
+        except TypeError:
+            # Older faster-whisper without hotwords: prompt bias
+            # alone, never a crash for a bias parameter.
+            segments, _info = model.transcribe(
+                audio, language=lang,
+                initial_prompt=bias["prompt"],
+                condition_on_previous_text=False)
         segs = list(segments)
         text = "".join(s.text for s in segs).strip()
         logprob = (sum(s.avg_logprob for s in segs) / len(segs)
                    if segs else -9.0)
-        return text, logprob
+        no_speech = [getattr(s, "no_speech_prob", None)
+                     for s in segs]
+        no_speech = [v for v in no_speech if v is not None]
+        compression = [getattr(s, "compression_ratio", None)
+                       for s in segs]
+        compression = [v for v in compression if v is not None]
+        return {"text": text, "avg_logprob": logprob,
+                "no_speech_prob": (sum(no_speech) / len(no_speech)
+                                   if no_speech else None),
+                "compression_ratio": (max(compression)
+                                      if compression else None)}
 
     def _transcribe_auto(self, model, pcm: bytes) -> dict:
+        # V3 weak voice: lift weak-but-real speech before segment
+        # split + STT; silence and loud audio pass through as-is.
+        pcm, weak_info = stt_quality.normalize_weak_pcm(pcm)
         parts, languages, seg_rows = [], [], []
-        repair = False
+        repair, repair_reason = False, ""
+        confidences = []
         for start_s, end_s, chunk in split_pcm_segments(pcm):
             audio = self._audio_array(chunk)
             if hasattr(model, "detect_language"):
@@ -607,52 +634,96 @@ class FasterWhisperEngine:
                 ranked = sorted(ranked or [(lang, prob)],
                                 key=lambda kv: -kv[1])
             else:  # older faster-whisper: detect via transcribe info
+                bias = stt_quality.build_bias(None, self.extra_vocab)
                 segs, info = model.transcribe(
                     audio, language=None,
-                    initial_prompt=stt_bias_prompt(None),
+                    initial_prompt=bias["prompt"],
                     condition_on_previous_text=False)
-                text = "".join(s.text for s in segs).strip()
-                parts.append(text)
-                languages.append(info.language)
-                seg_rows.append({"text": text,
-                                 "language": info.language,
+                segs = list(segs)
+                row = {"text": "".join(s.text for s in segs).strip(),
+                       "avg_logprob": (
+                           sum(s.avg_logprob for s in segs)
+                           / len(segs) if segs else -9.0),
+                       "no_speech_prob": None,
+                       "compression_ratio": None}
+                chosen = info.language
+                chosen_prob = getattr(info, "language_probability",
+                                      None)
+                verdict = stt_quality.confidence_verdict(
+                    chosen_prob, row["avg_logprob"],
+                    text=row["text"])
+                if verdict["repair_needed"]:
+                    repair = True
+                    repair_reason = verdict["reason"]
+                    continue
+                parts.append(row["text"])
+                languages.append(chosen)
+                confidences.append((chosen_prob, row["avg_logprob"]))
+                seg_rows.append({"text": row["text"],
+                                 "language": chosen,
                                  "start": start_s, "end": end_s,
-                                 "confidence": getattr(
-                                     info, "language_probability",
-                                     None)})
+                                 "confidence": chosen_prob,
+                                 "avg_logprob": row["avg_logprob"]})
                 continue
             if prob >= STT_DETECT_CONFIDENT or len(ranked) < 2:
-                text, logprob = self._transcribe_one(model, audio, lang)
+                row = self._transcribe_one(model, audio, lang)
                 chosen, chosen_prob = lang, prob
             else:
                 # Low detect confidence: top-2, STT confidence wins.
                 tries = []
                 for cand, cand_prob in ranked[:2]:
-                    t, lp = self._transcribe_one(model, audio, cand)
-                    tries.append((lp, cand, cand_prob, t))
-                tries.sort(key=lambda row: -row[0])
-                logprob, chosen, chosen_prob, text = tries[0]
-            if (logprob < STT_REPAIR_LOGPROB
-                    and chosen_prob < STT_DETECT_CONFIDENT):
+                    r = self._transcribe_one(model, audio, cand)
+                    tries.append((r["avg_logprob"], cand,
+                                  cand_prob, r))
+                tries.sort(key=lambda t: -t[0])
+                _lp, chosen, chosen_prob, row = tries[0]
+            # V3 confidence repair: a low-confidence guess is
+            # banned whatever the detector said — drop the segment
+            # and ask again instead of feeding a guess onward.
+            verdict = stt_quality.confidence_verdict(
+                chosen_prob, row["avg_logprob"],
+                no_speech_prob=row["no_speech_prob"],
+                compression_ratio=row["compression_ratio"],
+                text=row["text"])
+            if verdict["repair_needed"]:
                 repair = True
+                repair_reason = verdict["reason"]
                 continue
-            parts.append(text)
+            parts.append(row["text"])
             languages.append(chosen)
-            seg_rows.append({"text": text, "language": chosen,
+            confidences.append((chosen_prob, row["avg_logprob"]))
+            seg_rows.append({"text": row["text"],
+                             "language": chosen,
                              "start": start_s, "end": end_s,
                              "confidence": chosen_prob,
-                             "avg_logprob": logprob})
+                             "avg_logprob": row["avg_logprob"],
+                             "no_speech_prob": row["no_speech_prob"],
+                             "compression_ratio":
+                                 row["compression_ratio"]})
+        confidence = {
+            "detect_prob": (min(c[0] for c in confidences
+                                if c[0] is not None)
+                            if any(c[0] is not None
+                                   for c in confidences) else None),
+            "avg_logprob": (sum(c[1] for c in confidences)
+                            / len(confidences)
+                            if confidences else None),
+        }
         if repair and not parts:
             return {"text": "", "language": None, "languages": [],
                     "segments": seg_rows, "repair_needed": True,
-                    "repair_prompt": STT_REPAIR_PROMPT}
+                    "repair_reason": repair_reason,
+                    "repair_prompt": STT_REPAIR_PROMPT,
+                    "confidence": confidence,
+                    "weak_voice": weak_info}
         dominant = (max(set(languages), key=languages.count)
                     if languages else None)
         return {"text": " ".join(p for p in parts if p).strip(),
                 "language": dominant, "languages": languages,
                 "segments": seg_rows, "repair_needed": repair,
-                "repair_prompt": STT_REPAIR_PROMPT if repair else ""}
-
+                "repair_reason": repair_reason,
+                "repair_prompt": STT_REPAIR_PROMPT if repair else "",
+                "confidence": confidence, "weak_voice": weak_info}
 
 class WhisperCppEngine:
     """STT via a whisper.cpp binary (fallback). Shells to the local
@@ -716,9 +787,17 @@ class WhisperCppEngine:
                     retryable=True)
             text = (Path(tmp) / "out.txt").read_text(
                 encoding="utf-8", errors="replace").strip()
+        # No confidence from whisper.cpp: repair cannot fire on
+        # this fallback — stated in the result, not hidden. An
+        # empty transcript still repairs (never a silent guess).
+        empty = not text.strip()
         return {"text": text, "language": None, "languages": [],
-                "segments": [], "repair_needed": False,
-                "repair_prompt": ""}
+                "segments": [], "repair_needed": empty,
+                "repair_reason": "empty_transcript" if empty else "",
+                "repair_prompt": STT_REPAIR_PROMPT if empty else "",
+                "confidence": {"detect_prob": None,
+                               "avg_logprob": None},
+                "weak_voice": {"applied": False}}
 
 
 def _find_piper_binary() -> str:

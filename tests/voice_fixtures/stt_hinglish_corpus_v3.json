@@ -1,0 +1,711 @@
+{
+ "version": 3,
+ "synthetic": true,
+ "note": "Synthetic text corpus only. Real-voice WER/intent + NC-on vs NC-off run is G7 with Teji's voice, later by his decision. audio_ref stays null until that recording exists; harness numbers without audio are synthetic and labelled so.",
+ "targets": {
+  "wer_max": 0.2,
+  "intent_accuracy_min": 0.9
+ },
+ "lines": [
+  {
+   "id": "v3-01",
+   "text": "Dot, report kholo please",
+   "language": "hi-en",
+   "intent": "open",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-02",
+   "text": "Chrome band karo abhi",
+   "language": "hi-en",
+   "intent": "close",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-03",
+   "text": "Gurnaman ko message bhejo ke meeting kal hai",
+   "language": "hi-en",
+   "intent": "message",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-04",
+   "text": "Timer lagao ten minutes ka",
+   "language": "hi-en",
+   "intent": "timer",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-05",
+   "text": "Brampton weather check karo",
+   "language": "hi-en",
+   "intent": "weather",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-06",
+   "text": "Kal ki meeting yaad dilao",
+   "language": "hi-en",
+   "intent": "reminder",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-07",
+   "text": "Invoice search karo last week wali",
+   "language": "hi-en",
+   "intent": "search",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-08",
+   "text": "Dot ruko, ye wala kaam band karo",
+   "language": "hi-en",
+   "intent": "stop",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-09",
+   "text": "Aurem numbers dikhao aaj ke",
+   "language": "hi-en",
+   "intent": "status",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-10",
+   "text": "Tejinder ka folder kholo",
+   "language": "hi-en",
+   "intent": "open",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-11",
+   "text": "Music band karo, kaam karna hai",
+   "language": "hi-en",
+   "intent": "close",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-12",
+   "text": "Gurnaman ko bolo report ready hai",
+   "language": "hi-en",
+   "intent": "message",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-13",
+   "text": "Das minute ka timer lagao",
+   "language": "hi-en",
+   "intent": "timer",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-14",
+   "text": "Aaj mausam kaisa hai Brampton mein",
+   "language": "hi-en",
+   "intent": "weather",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-15",
+   "text": "Reminder lagao kal subah ka",
+   "language": "hi-en",
+   "intent": "reminder",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-16",
+   "text": "File dhundo jo kal banayi thi",
+   "language": "hi-en",
+   "intent": "search",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-17",
+   "text": "Ruk jao Dot, pehle suno",
+   "language": "hi-en",
+   "intent": "stop",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-18",
+   "text": "PC ki space check karo kitni bachi hai",
+   "language": "hi-en",
+   "intent": "status",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-19",
+   "text": "Aurem Loop kholo screen par",
+   "language": "hi-en",
+   "intent": "open",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-20",
+   "text": "Ye window band kar do",
+   "language": "hi-en",
+   "intent": "close",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-21",
+   "text": "Teji ko message kar do ke kaam ho gaya",
+   "language": "hi-en",
+   "intent": "message",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-22",
+   "text": "Paanch minute ka timer chalu karo",
+   "language": "hi-en",
+   "intent": "timer",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-23",
+   "text": "Kal baarish hogi kya batao",
+   "language": "hi-en",
+   "intent": "weather",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-24",
+   "text": "Meeting ka reminder set karo",
+   "language": "hi-en",
+   "intent": "reminder",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-25",
+   "text": "Purani report search karo",
+   "language": "hi-en",
+   "intent": "search",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-26",
+   "text": "Video rok do abhi ke liye",
+   "language": "hi-en",
+   "intent": "stop",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-27",
+   "text": "Dot ka status batao chal raha hai kya",
+   "language": "hi-en",
+   "intent": "status",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-28",
+   "text": "Sentinel report kholo",
+   "language": "hi-en",
+   "intent": "open",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-29",
+   "text": "Browser band karo saara",
+   "language": "hi-en",
+   "intent": "close",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-30",
+   "text": "Gurnaman ko WhatsApp message bhejo",
+   "language": "hi-en",
+   "intent": "message",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-31",
+   "text": "Timer band karo ho gaya time",
+   "language": "hi-en",
+   "intent": "timer",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-32",
+   "text": "Weather batao aaj ka Brampton ka",
+   "language": "hi-en",
+   "intent": "weather",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-33",
+   "text": "Dawai ka reminder lagao raat ko",
+   "language": "hi-en",
+   "intent": "reminder",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-34",
+   "text": "Photo search karo kal wali",
+   "language": "hi-en",
+   "intent": "search",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-35",
+   "text": "Bas ruko, aur mat bolo",
+   "language": "hi-en",
+   "intent": "stop",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-36",
+   "text": "Aurem Deploy ka status dikhao",
+   "language": "hi-en",
+   "intent": "status",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-37",
+   "text": "Jarvis wala page kholo",
+   "language": "hi-en",
+   "intent": "open",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-38",
+   "text": "Light band karo kamre ki",
+   "language": "hi-en",
+   "intent": "close",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-39",
+   "text": "Message bhejo ke main late aaunga",
+   "language": "hi-en",
+   "intent": "message",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-40",
+   "text": "Bees minute ka timer lagao please",
+   "language": "hi-en",
+   "intent": "timer",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-41",
+   "text": "Mausam check karo weekend ka",
+   "language": "hi-en",
+   "intent": "weather",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-42",
+   "text": "Kal call ka reminder dilao",
+   "language": "hi-en",
+   "intent": "reminder",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-43",
+   "text": "Document dhundo Aurem wala",
+   "language": "hi-en",
+   "intent": "search",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-44",
+   "text": "Dot stop karo ye process",
+   "language": "hi-en",
+   "intent": "stop",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-45",
+   "text": "Internet chal raha hai kya check karo",
+   "language": "hi-en",
+   "intent": "status",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-46",
+   "text": "Ora Dot kholo phone par",
+   "language": "hi-en",
+   "intent": "open",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-47",
+   "text": "Darwaza band karo pehle",
+   "language": "hi-en",
+   "intent": "close",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-48",
+   "text": "Batao Gurnaman ko ke file bhej di",
+   "language": "hi-en",
+   "intent": "message",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-49",
+   "text": "Ek ghante ka timer set karo",
+   "language": "hi-en",
+   "intent": "timer",
+   "weak_voice": false,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  },
+  {
+   "id": "v3-50",
+   "text": "Aaj thand kitni hai bahar",
+   "language": "hi-en",
+   "intent": "weather",
+   "weak_voice": true,
+   "conditions": [
+    "clean",
+    "weak",
+    "nc_on",
+    "nc_off"
+   ],
+   "audio_ref": null
+  }
+ ]
+}
