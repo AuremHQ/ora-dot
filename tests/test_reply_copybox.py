@@ -55,3 +55,35 @@ def test_dump_outside_fence_still_trimmed():
 def test_house_rule_copy_content_never_cut():
     assert "copy" in HOUSE_RULES.lower()
     assert "kabhi kata nahi" in HOUSE_RULES
+
+
+def _inline_chunk_reply():
+    body = "\n".join(
+        f"{i}. Rule {i}: evidence do, guess banned hai."
+        for i in range(1, 31))
+    return ("Neeche chunk 1/3 hai: **CHUNK 1/3 (part 1)** "
+            "```markdown # SCANNER — SYSTEM INSTRUCTIONS (v2)\n"
+            + body +
+            "\nAKHRI LINE chunk ki. ``` **Chunk 2/3 ke liye "
+            "\"next\" bolo.**")
+
+
+def test_inline_fence_becomes_own_line_copy_box():
+    # Teji video 2026-12-17 19:20: fence line ke beech me tha,
+    # box bana hi nahi, poora prompt plain/inline-code wall.
+    clean, _info = apply_reply_quality(_inline_chunk_reply())
+    lines = clean.split("\n")
+    assert "```markdown" in lines
+    assert "```" in lines
+    assert "# SCANNER — SYSTEM INSTRUCTIONS (v2)" in lines
+    assert "AKHRI LINE chunk ki." in lines
+    assert any("Chunk 2/3" in ln and "```" not in ln
+               for ln in lines)
+    assert "Rule 30" in clean
+    assert "kaat diya" not in clean
+
+
+def test_short_inline_fence_mention_untouched():
+    reply = "Fence aise likho ``` code ``` bas, samajh gaye?"
+    clean, _info = apply_reply_quality(reply)
+    assert clean == reply

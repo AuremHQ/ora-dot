@@ -146,6 +146,65 @@ def _split_fences(text: str):
     return parts
 
 
+_INLINE_FENCE_RE = re.compile(r"(`{3,})([A-Za-z][\w+-]*)?[ \t]*")
+
+
+def normalize_inline_fences(text: str) -> str:
+    """Fence apni line par (Teji video 2026-12-17 19:20).
+
+    Model ne chunk prompt aise likha: '**CHUNK 1/3 (part 1)**
+    ```markdown # SCANNER ...' aur band bhi line ke beech me
+    '...timeouts. ``` **Chunk 2/3...**'. Fence line-start par
+    nahi tha, isliye renderer ne box banaya hi nahi — poora
+    prompt inline-code/plain wall ban gaya. Inline fence ko
+    apni line par lao taaki chunk ek copy box bane. Chhota
+    mention ('``` code ```') untouched rehta hai."""
+    out, in_fence, opened_inline = [], False, False
+    for line in (text or "").split("\n"):
+        start = re.match(r"^\s*(`{3,})([A-Za-z][\w+-]*)?\s*$", line)
+        if not in_fence:
+            if re.match(r"^\s*`{3,}", line):
+                in_fence, opened_inline = True, False
+                out.append(line)
+                continue
+            m = _INLINE_FENCE_RE.search(line)
+            if m and m.start() > 0 and line[:m.start()].strip():
+                rest = line[m.end():]
+                close = rest.find("```")
+                if close >= 0 and len(rest[:close]) > 60:
+                    out.append(line[:m.start()].rstrip())
+                    out.append(m.group(1) + (m.group(2) or ""))
+                    out.append(rest[:close].strip())
+                    out.append("```")
+                    suffix = rest[close + 3:].strip()
+                    if suffix:
+                        out.append(suffix)
+                    continue
+                if m.group(2) or len(rest) > 60:
+                    out.append(line[:m.start()].rstrip())
+                    out.append(m.group(1) + (m.group(2) or ""))
+                    if rest.strip():
+                        out.append(rest.strip())
+                    in_fence, opened_inline = True, True
+                    continue
+            out.append(line)
+        else:
+            if start and not start.group(2):
+                in_fence, opened_inline = False, False
+                out.append(line)
+            elif opened_inline and "```" in line:
+                before, _f, after = line.partition("```")
+                if before.strip():
+                    out.append(before.rstrip())
+                out.append("```")
+                if after.strip():
+                    out.append(after.strip())
+                in_fence, opened_inline = False, False
+            else:
+                out.append(line)
+    return "\n".join(out)
+
+
 def _fence_is_raw_dump(chunk: str) -> bool:
     """Fence me lapeta raw filename dump phir bhi dump hai;
     copy-prompt (prose-majority) nahi."""
@@ -158,7 +217,7 @@ def _fence_is_raw_dump(chunk: str) -> bool:
 def trim_raw_dump(reply: str):
     """(clean, trimmed_count). Dump segment -> summary line only.
     Fenced copy content verbatim; unclosed fence band karo."""
-    text = reply or ""
+    text = normalize_inline_fences(reply or "")
     if "```" in text:
         out, trimmed = [], 0
         for is_fence, chunk, closed in _split_fences(text):
@@ -261,9 +320,11 @@ def apply_reply_quality(reply: str):
     """(clean_reply, info_or_None). Normal reply untouched.
     Fenced copy content repetition/guard se bhi exempt — sirf
     bahar ki prose check hoti hai, fence verbatim rehta hai."""
-    if "```" in (reply or ""):
+    reply = normalize_inline_fences(reply or "")
+    parts = _split_fences(reply) if "```" in reply else []
+    if parts and not (len(parts) == 1 and not parts[0][0]):
         out, infos = [], []
-        for is_fence, chunk, closed in _split_fences(reply or ""):
+        for is_fence, chunk, closed in parts:
             if is_fence and not _fence_is_raw_dump(chunk):
                 out.append(chunk if closed else chunk + "\n```")
             else:
@@ -336,8 +397,8 @@ def commit_reply(streamed: str, final: str,
     """(committed, info). Final streamed ko replace kare (stale ya
     dump) to final DISCARD, draft hi final + guard line. Stream
     prefix ka continuation commit hota hai. Normal final exact."""
-    streamed = streamed or ""
-    final = final or ""
+    streamed = normalize_inline_fences(streamed or "")
+    final = normalize_inline_fences(final or "")
     checks = pre_send_check(persona_active, streamed, final)
     if streamed.strip() and not checks["stream_eq_final"]:
         draft = trim_raw_dump(streamed)[0].rstrip()
