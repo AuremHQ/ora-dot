@@ -310,8 +310,8 @@ def add_preset(settings: Settings, preset_id: str, *,
                          "approval — show the preset on the add card first"}
     if str(scan_status).strip().lower() not in {"safe", "pass", "passed"}:
         return {"ok": False,
-                "error": "SkillSpector scan SAFE chahiye preset add "
-                         "karne se pehle — bina scan install nahi"}
+                "error": "a SkillSpector scan marked SAFE is needed before adding a preset "
+                         "— no install without a scan"}
     return add_server(
         settings, name=preset["name"], transport=preset["transport"],
         command=list(preset["command"]),
@@ -389,7 +389,7 @@ def remove_server(settings: Settings, name: str, *,
     if not (confirm and confirm_again):
         return {"ok": False,
                 "error": "removing an MCP server needs two confirmations — "
-                         "confirm once, then confirm again ('pakka?')"}
+                         "confirm once, then confirm again ('are you sure?')"}
     registry = _load_registry(settings)
     if name not in registry["servers"]:
         return {"ok": False, "error": f"unknown MCP server: {name}"}

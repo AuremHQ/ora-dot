@@ -76,7 +76,7 @@ def test_job_progress_reaches_100_registered(tmp_path):
             seen.append(cur)
             break
         threading.Event().wait(0.02)
-    assert seen, "writing stage kabhi dikha hi nahi"
+    assert seen, "writing stage never showed"
     assert 15 <= seen[0]["progress_percent"] <= 50
     release.set()
     done = loop.wait(job["id"], timeout=30)

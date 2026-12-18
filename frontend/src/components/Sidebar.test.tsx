@@ -93,14 +93,14 @@ describe("Sidebar nav shrink (chunk 2b)", () => {
     expect(btn.querySelector(".brand-logo")).not.toBeNull();
     fireEvent.click(btn);
     expect(clearBrowserCacheAndReload).toHaveBeenCalledTimes(1);
-    // Feedback: teddy ghumta hai + text badalta hai, reload se pehle.
+    // Feedback: the teddy spins + the text changes, before reload.
     expect(btn.className).toContain("brand-clearing");
-    expect(btn.textContent).toContain("Cache saaf ho raha hai");
-    // Dusra click double-run nahi karega.
+    expect(btn.textContent).toContain("Clearing cache…");
+    // A second click will not double-run it.
     fireEvent.click(btn);
     expect(clearBrowserCacheAndReload).toHaveBeenCalledTimes(1);
   });
-  it("rail me bhi teddy button rehta hai, sirf logo", () => {
+  it("rail also keeps the teddy button, logo only", () => {
     mount({ collapsed: true });
     const btn = screen.getByLabelText("Cache clear + refresh");
     expect(btn.querySelector(".brand-logo")).not.toBeNull();

@@ -81,7 +81,7 @@ def test_explicit_job_id_terminal_truthful():
 def test_explicit_status_no_jobs_truthful():
     line = capability_routing.forge_status_line(
         "forge status batao", [])
-    assert line is not None and "nahi" in line
+    assert line is not None and "No active forge job" in line
 
 
 # --- 2. credential_skip on an old database ----------------------------

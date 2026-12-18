@@ -28,7 +28,7 @@ export default function ActivityPanel({
           <b>{reads}</b>Answers
         </div>
         <div>
-          <b>{approvalsPending}</b>Approvals baki
+          <b>{approvalsPending}</b>Approvals pending
         </div>
       </div>
       {audit.length === 0 && <p className="hint">No actions yet.</p>}

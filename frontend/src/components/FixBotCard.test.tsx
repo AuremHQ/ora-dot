@@ -15,8 +15,8 @@ const ev = (over: object = {}) => ({
   id: "fb-1",
   ts: Date.now() / 1000,
   tool: "browser",
-  title: "Browser fail ho gaya",
-  step: "dobara try kar raha hai",
+  title: "Browser failed",
+  step: "trying again",
   status: "fixing",
   detail: "",
   ...over,
@@ -26,49 +26,49 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => cleanup());
 
 describe("FixBotCard", () => {
-  it("active: Hinglish headline + live step line", async () => {
+  it("active: English headline + live step line", async () => {
     mockFetch([ev()]);
     render(<FixBotCard />);
     expect(
-      await screen.findByText("Fix bot: error pakda, fix kar raha hai"),
+      await screen.findByText("Fix bot: caught an error, fixing it"),
     ).toBeTruthy();
-    expect(screen.getByText(/dobara try kar raha hai/)).toBeTruthy();
-    expect(screen.getByText(/Browser fail ho gaya/)).toBeTruthy();
+    expect(screen.getByText(/trying again/)).toBeTruthy();
+    expect(screen.getByText(/Browser failed/)).toBeTruthy();
   });
 
   it("fixed: success headline", async () => {
-    mockFetch([ev({ status: "fixed", step: "ho gaya" })]);
+    mockFetch([ev({ status: "fixed", step: "done" })]);
     render(<FixBotCard />);
     expect(
-      await screen.findByText("Fix bot: fix ho gaya ✅"),
+      await screen.findByText("Fix bot: fixed ✅"),
     ).toBeTruthy();
   });
 
   it("could_not_fix: failure headline + detail", async () => {
     mockFetch([
-      ev({ status: "could_not_fix", detail: "network band hai" }),
+      ev({ status: "could_not_fix", detail: "network is down" }),
     ]);
     render(<FixBotCard />);
     expect(
-      await screen.findByText("Fix bot: fix nahi ho paya ❌"),
+      await screen.findByText("Fix bot: could not fix ❌"),
     ).toBeTruthy();
-    expect(screen.getByText(/network band hai/)).toBeTruthy();
+    expect(screen.getByText(/network is down/)).toBeTruthy();
   });
 
-  it("needs_approval: approval line dikhti hai", async () => {
+  it("needs_approval: approval line is shown", async () => {
     mockFetch([ev({ status: "needs_approval" })]);
     render(<FixBotCard />);
     expect(
-      (await screen.findAllByText(/approval chahiye/i)).length,
+      (await screen.findAllByText(/approval needed/i)).length,
     ).toBeGreaterThan(0);
   });
 
-  it("needs_approval: Approvals kholne ka button, click par callback", async () => {
+  it("needs_approval: Open Approvals button, click fires callback", async () => {
     mockFetch([ev({ status: "needs_approval" })]);
     const onOpenApprovals = vi.fn();
     render(<FixBotCard onOpenApprovals={onOpenApprovals} />);
     const btn = await screen.findByRole("button", {
-      name: /approvals kholo/i,
+      name: /open approvals/i,
     });
     fireEvent.click(btn);
     expect(onOpenApprovals).toHaveBeenCalledTimes(1);
@@ -77,12 +77,12 @@ describe("FixBotCard", () => {
   it("empty: renders null", async () => {
     mockFetch([]);
     const { container } = render(<FixBotCard />);
-    // poll ka pehla jawab aane do
+    // let the first poll answer arrive
     await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
     expect(container.firstChild).toBeNull();
   });
 
-  it("stale event (60s se purana) nahi dikhta", async () => {
+  it("stale event (older than 60s) is not shown", async () => {
     mockFetch([ev({ ts: Date.now() / 1000 - 3600 })]);
     const { container } = render(<FixBotCard />);
     await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
@@ -91,7 +91,7 @@ describe("FixBotCard", () => {
 });
 
 describe("FixBotCard flicker/overlap fix", () => {
-  it("forge popup ke neeche rehta hai (top overlap nahi)", async () => {
+  it("stays below the forge popup (no top overlap)", async () => {
     mockFetch([ev()]);
     render(<FixBotCard />);
     const card = await screen.findByLabelText("Fix bot status");

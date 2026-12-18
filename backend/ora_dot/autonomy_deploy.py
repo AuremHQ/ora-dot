@@ -35,8 +35,8 @@ CANARY_INFRA_SUSPECT = "canary-infra-suspect"
 # gates.py create_approval ka rule hai (confirmations_required=2);
 # ye lane use ghata nahi sakti, sirf preserve karti hai.
 HARD_GATES = {
-    "payment": {"confirmations_required": 1, "reason": "paisa kharch"},
-    "purchase": {"confirmations_required": 1, "reason": "paisa kharch"},
+    "payment": {"confirmations_required": 1, "reason": "spending money"},
+    "purchase": {"confirmations_required": 1, "reason": "spending money"},
     "delete": {"confirmations_required": 2, "reason": "irreversible delete"},
     "public": {"confirmations_required": 1, "reason": "public/launch"},
     "launch": {"confirmations_required": 1, "reason": "public/launch"},
@@ -139,7 +139,7 @@ class Canary:
             return CanaryResult(PASS, l1, l2_ok, l3_ok, "canary pass")
         return CanaryResult(
             CANARY_INFRA_SUSPECT, l1, l2_ok, l3_ok,
-            "one-signal fail: probe ya deploy suspect, confirm chahiye")
+            "one-signal fail: probe or deploy suspect, confirmation needed")
 
 
 class CircuitBreaker:
@@ -268,17 +268,17 @@ class DeployLane:
                 return DeployResult(
                     "blocked-hard-gate",
                     [(f"{plan.name}: step '{step}' hard-gate "
-                     f"({gate['reason']}) — ek tap card chahiye, "
+                     f"({gate['reason']}) — a one-tap card is needed, "
                      f"auto deploy halt")])
         if self._breaker.paused:
             return DeployResult(
                 "blocked-breaker-paused",
                 [(f"{plan.name}: circuit breaker paused — Teji tap "
-                 f"se resume hoga, silent retry banned")])
+                 f"to resume; silent retry banned")])
         if not (plan.rollback_tag or "").strip():
             return DeployResult(
                 "blocked-no-rollback-tag",
-                [f"{plan.name}: rollback tag bina deploy banned"])
+                [f"{plan.name}: deploy without a rollback tag is banned"])
         self._write_state("deploying", plan)
         plan.deploy()
         self._write_state("canary", plan)
@@ -296,7 +296,7 @@ class DeployLane:
             return DeployResult(
                 "paused-canary-infra-suspect",
                 [(f"{plan.name}: CANARY-INFRA suspect ({result.detail}) "
-                 f"— revert NAHI, lane pause, Teji confirm chahiye")])
+                 f"— no revert, lane paused, Teji confirmation needed")])
         # Confirmed fail (two-signal): ≤10 min auto-revert + pause +
         # laal digest + breaker count.
         plan.revert()
@@ -308,7 +308,7 @@ class DeployLane:
         return DeployResult(
             "reverted",
             [(f"REVERT {plan.name}: canary confirmed fail "
-             f"({result.detail}), tag {plan.rollback_tag} par wapas, "
+             f"({result.detail}), tag {plan.rollback_tag} restored, "
              f"lane pause, breaker={'TRIPPED' if tripped else 'counted'}")],
             revert_within_deadline=within)
 

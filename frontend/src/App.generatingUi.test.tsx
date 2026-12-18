@@ -77,12 +77,12 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     return screen.findByTestId("generating-dock");
   }
 
-  it("3 step bars gayab hain dock se", async () => {
+  it("the 3 step bars are gone from the dock", async () => {
     const dock = await startRun();
     expect(dock.querySelector(".bar")).toBeNull();
   });
 
-  it("Stop emoji button hai; purana text button nahi", async () => {
+  it("Stop emoji button exists; the old text button does not", async () => {
     const dock = await startRun();
     const stop = screen.getByRole("button", { name: "Stop" });
     // Emoji wala button, "Stop" text wala nahi.
@@ -95,7 +95,7 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     await waitFor(() => expect(stopCalls).toEqual(["/api/chat/runs/r1/stop"]));
   });
 
-  it("teddy+stop purani position par: Generating ke upar wali line, stop right me chhota (Teji 01:28)", async () => {
+  it("teddy+stop in the old position: line above Generating, small stop on the right (Teji 01:28)", async () => {
     const dock = await startRun();
     const teddy = dock.querySelector('[data-testid="teddy-walk-bear"]');
     expect(teddy).toBeTruthy();
@@ -121,7 +121,7 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     expect(thread.querySelector('[data-testid="teddy-walk-bear"]')).toBeNull();
   });
 
-  it("asal bear dock me chalta hai; line/dots nahi; stop chhota (Teji 2026-12-18)", async () => {
+  it("the real bear walks in the dock; no line/dots; small stop (Teji 2026-12-18)", async () => {
     const dock = await startRun();
     const bear = dock.querySelector(
       '[data-testid="teddy-walk-bear"]',
@@ -164,7 +164,7 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     expect(reduced).toMatch(/\.teddy-walk-bear\s*\{[^}]*transition:\s*none/);
   });
 
-  it("top-left corner wala teddy gaya, Chat title waisa hi hai", async () => {
+  it("the top-left corner teddy is gone, Chat title unchanged", async () => {
     render(<App />);
     await screen.findByLabelText("Ask Dot");
     const header = document.querySelector("header.top");

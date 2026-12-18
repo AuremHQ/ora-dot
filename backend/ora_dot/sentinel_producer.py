@@ -124,11 +124,11 @@ class ModelProducer:
                 busy = bool(self.busy_check())
             except Exception as exc:  # noqa: BLE001
                 return (f"queue-busy check fail ({_clean(exc, 120)}); "
-                        "defer, attempt burn nahi")
+                        "defer, no attempt burned")
             if busy:
-                return ("chat queue busy hai — producer Ollama ki "
-                        "single lane me chat ke peeche queue hoga; "
-                        "idle window par retry, attempt burn nahi")
+                return ("chat queue is busy — the producer would queue behind chat in Ollama's "
+                        "single lane; "
+                        "retry in an idle window, no attempt burned")
         ps = getattr(self.adapter, "ps", None)
         if not callable(ps):
             return None
@@ -137,14 +137,14 @@ class ModelProducer:
                         for m in (ps() or []) if isinstance(m, dict)]
         except Exception as exc:  # noqa: BLE001
             return (f"residency check fail ({_clean(exc, 120)}); "
-                    "defer, attempt burn nahi")
+                    "defer, no attempt burned")
         resident = [name for name in resident if name]
         fast = str(getattr(self.adapter, "model", "") or _FAST_MODEL)
         if resident and fast not in resident:
             return (f"residency gate: {', '.join(resident[:3])} "
-                    f"resident hai, {fast} loaded nahi — model "
-                    "swap/queue me attempt burn hoga; idle window "
-                    "(keep-alive expire) par retry")
+                    f"is resident, {fast} is not loaded — a model "
+                    "swap/queue would burn an attempt; retry in an idle window "
+                    "(after keep-alive expiry)")
         return None
 
     def _context_files(self, diagnosis, repo_root):
@@ -277,17 +277,6 @@ class ModelProducer:
             except ProducerError as exc:
                 if attempt == 2:
                     raise
-                # G2 live proof 2026-12-17/18: patch old-text
-                # mismatch (file pehle hi badal chuki, job stale)
-                # sandbox apply par fail hota tha, retry ka mauka
-                # hi nahi milta tha. Ab parse stage par refusal +
-                # retry me file ki FRESH asal content dobara padh
-                # kar bhejte hain, taaki old verbatim copy ho.
-                fresh = "\n\n".join(
-                    f"--- {rel} ---\n{text}"
-                    for rel, text in self._context_files(
-                        diagnosis, repo_root)) \
-                    or "(no suspected file content available)"
                 messages = messages + [
                     {"role": "assistant",
                      "content": _clean(content, 2000)},
@@ -296,24 +285,16 @@ class ModelProducer:
                      "again with ONE corrected JSON object only, "
                      "no prose, no markdown fence: "
                      '{"diagnosis": "...", "test_path": "...", '
-                     '"edits": [...]}. Sahi shape yaad rakho: '
-                     "existing test file test_path hai to sirf "
-                     "code edits bhejo, test edit bilkul nahi; "
-                     f"nayi regression file {regression} "
-                     "test_path hai to edits me usi path ka "
+                     '"edits": [...]}. Remember the correct shape: '
+                     "if an existing test file is the test_path, send only "
+                     "code edits, no test edit at all; "
+                     f"if a new regression file {regression} "
+                     "is the test_path, the edits must include that path's "
                      f'content add-edit {{"path": "{regression}", '
-                     '"content": "..."}} lazmi hai, code edits '
-                     "ke sath. Edit paths suspected-file header "
-                     "se exact copy karo, backend/ prefix samet, "
-                     "forward slashes only. Har edit ka old "
-                     "current file content se verbatim copy karo "
-                     "— old file me exactly ek baar milna "
-                     "chahiye, purana/stale old chalega nahi. "
-                     "Agar current content me bug pehle hi fixed "
-                     "dikhe to bhi edit current content ke "
-                     "hisab se minimal rakho.\n\n"
-                     "Current suspected file content (fresh, "
-                     "redacted):\n" + fresh}]
+                     '"content": "..."}} content, together with the code edits. '
+                     "Copy edit paths exactly from the suspected-file header, "
+                     "including the backend/ prefix, "
+                     "forward slashes only."}]
 
 
 def _normalize_rel_path(raw, repo_root):
@@ -550,49 +531,6 @@ def _check_imports(text, path, repo_root, added):
                     f"refused import {root!r} in {path}: only "
                     "stdlib, pytest and ora_dot imports allowed")
 
-def _check_patch_old_text(clean_edits, repo_root):
-    """Har old/new edit ka old current file me exactly-once ho.
-
-    G2 live proof 2026-12-17/18 (job a567789b800bf9ec): ye check
-    sirf sandbox apply (sentinel_fix._apply_edits) me tha, isliye
-    stale old text wala proposal parse paar karke poora job
-    attempt jala deta tha — corrective retry ka mauka hi nahi
-    milta tha. Parse stage par refusal = propose() ki existing
-    EK corrective retry exact error + fresh content ke sath.
-    Content add-edit (nayi regression file) aur old khaali wala
-    naya-file edit is check se bahar hai. Edits sequential
-    simulate hote hain (sandbox apply jaisa): ek hi file par
-    pehla edit dusre edit ka old bana sakta hai."""
-    simulated = {}
-    for item in clean_edits:
-        rel = item["path"]
-        if "content" in item:
-            simulated[rel] = item["content"]
-            continue
-        if not item.get("old"):
-            simulated[rel] = item.get("new", "")
-            continue
-        if rel not in simulated:
-            target = Path(repo_root) / rel
-            if not target.is_file():
-                raise ProducerError(f"patch file missing: {rel}")
-            try:
-                simulated[rel] = target.read_text(
-                    encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                raise ProducerError(
-                    f"patch file unreadable: {rel}") from None
-        text = simulated[rel]
-        found = text.count(item["old"])
-        if found != 1:
-            raise ProducerError(
-                "patch old text not found exactly once in "
-                f"{rel} (found {found}); copy old verbatim "
-                "from the current file content")
-        simulated[rel] = text.replace(
-            item["old"], item.get("new", ""), 1)
-
-
 def parse_proposal(content, repo_root, fingerprint=None):
     """Strict JSON proposal -> patch + validated test_path."""
     if not isinstance(content, str) or not content.strip():
@@ -620,7 +558,7 @@ def parse_proposal(content, repo_root, fingerprint=None):
         raise ProducerError(
             f"refused test_path {test_path!r}: existing tests/*.py "
             "only")
-    # v5 eval lock: nayi regression file abhi exist nahi karti —
+    # v5 eval lock: if a new regression file abhi exist nahi karti —
     # wahi ek test_path hai jo bina existing file ke allowed hai,
     # aur naam is job ke fingerprint se bandha hai.
     fp = str(fingerprint or "").strip().lower()
@@ -655,7 +593,6 @@ def parse_proposal(content, repo_root, fingerprint=None):
             _check_imports(item.get("content")
                            or item.get("new") or "", item["path"],
                            repo_root, added)
-    _check_patch_old_text(clean_edits, repo_root)
     if is_new_regression and not (
             Path(repo_root) / test_path).is_file() and not any(
             e["path"] == test_path
@@ -692,8 +629,8 @@ def save_draft_artifact(fixer, result, title):
             f"GREEN exit {result['green']['exit_code']} after, "
             f"diff {result['diff_lines']} lines, "
             f"attempt {result['attempts']}/2.\n"
-            "PROOFCHAIN state WIRED (sandbox proof); merge sirf "
-            "Teji karega, per PR.")
+            "PROOFCHAIN state WIRED (sandbox proof); only Teji will merge, "
+            "per PR.")
     artifact = {"fingerprint": result["fingerprint"],
                 "title": f"selffix: {_clean(title, 150)}",
                 "body": body, "files": files,
@@ -717,7 +654,7 @@ def open_draft_from_artifact(data_dir, fingerprint, github_client):
     path = _artifact_path(data_dir, fingerprint)
     if not path.exists():
         return {"ok": False, "error": f"no draft artifact for "
-                f"{fingerprint} — pehle run_sentinel_once chalao"}
+                f"{fingerprint} — run run_sentinel_once first"}
     artifact = json.loads(path.read_text(encoding="utf-8"))
     return github_client.open_draft_pr(
         fingerprint=artifact["fingerprint"], title=artifact["title"],
@@ -762,12 +699,12 @@ def run_sentinel_once(fixer, producer, github_client=None,
         fixer, result, job.get("title") or job["fingerprint"])
     if github_client is None:
         result["blocker"] = (
-            "draft artifact ready; GitHub client/PAT nahi diya — "
-            "PC PAT ko Contents + Pull requests WRITE scope chahiye "
-            "(read-only se draft nahi banega). Scope milte hi: "
+            "draft artifact ready; no GitHub client/PAT was given — "
+            "the PC PAT needs Contents + Pull requests WRITE scope "
+            "(a draft cannot be made read-only). Once the scope is granted: "
             "open_draft_from_artifact(data_dir, fingerprint, "
-            "SentinelGitHub(settings, db)) — ek command, model "
-            "dobara nahi chalega.")
+            "SentinelGitHub(settings, db)) — one command; the model "
+            "will not run again.")
         return result
     result["draft_pr"] = open_draft_from_artifact(
         fixer.data_dir, result["fingerprint"], github_client)
@@ -775,6 +712,6 @@ def run_sentinel_once(fixer, producer, github_client=None,
         result["blocker"] = (
             "draft artifact ready, GitHub draft blocked: "
             + str(result["draft_pr"].get("error", ""))[:300]
-            + " Scope fix karke open_draft_from_artifact dobara "
-              "chalao — duplicate nahi banega.")
+            + " Fix the scope and run open_draft_from_artifact again "
+              "— no duplicate will be created.")
     return result

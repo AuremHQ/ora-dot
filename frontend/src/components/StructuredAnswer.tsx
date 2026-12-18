@@ -162,7 +162,7 @@ export default function StructuredAnswer({
                   className="src-link"
                   onClick={() => onOpenDocument(src.docId as number)}
                 >
-                  Document kholo
+                  Open document
                 </button>
               )}
             </div>

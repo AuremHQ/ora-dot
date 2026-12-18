@@ -7,7 +7,7 @@ still resolves to a real passage in the store. A valid ID is NOT a
 correct claim — whether the passage supports the claim is checked by
 fixtures and by the user reading the excerpt, never by this module.
 
-Missing evidence is said plainly: "Selected documents mein nahi mila".
+Missing evidence is said plainly: "Not found in the selected documents".
 The backend never attaches an unrelated citation to an answer.
 
 Verified citations are saved in the database (not the in-memory run
@@ -22,7 +22,7 @@ from .database import Database, row_to_dict
 
 CITATION_RE = re.compile(r"\[(d\d+-p\d+)\]")
 URL_RE = re.compile(r"https?://[^\s)\"'<>]+")
-MISSING_EVIDENCE_TEXT = "Selected documents mein nahi mila"
+MISSING_EVIDENCE_TEXT = "Not found in the selected documents"
 DOCUMENT_SKILLS = ("document-summarize", "document-draft", "document-compare")
 
 

@@ -24,35 +24,35 @@ MAX_LINES = 400
 MAX_COMPLEXITY = 10
 
 _BANNED_IMPORTS = {
-    "subprocess": "subprocess shell hai — Darja1 me mana",
-    "socket": "socket seedha network hai",
-    "ctypes": "ctypes isolation todta hai",
-    "urllib": "urllib seedha network hai",
-    "http": "http seedha network hai",
-    "requests": "requests seedha network hai",
-    "httpx": "httpx seedha network hai",
-    "ftplib": "ftplib seedha network hai",
-    "smtplib": "smtplib seedha network hai",
-    "importlib": "importlib dynamic import scan ko dhokha deta hai",
-    "pty": "pty shell ka seedha rasta hai",
-    "os": "os seedha system hai — broker se jao",
-    "sys": "sys seedha system hai — broker se jao",
-    "shutil": "shutil seedha file system hai",
-    "pathlib": "pathlib seedha file hai — broker se jao",
+    "subprocess": "subprocess is a shell — not allowed in Darja1",
+    "socket": "socket is direct network access",
+    "ctypes": "ctypes breaks isolation",
+    "urllib": "urllib is direct network access",
+    "http": "http is direct network access",
+    "requests": "requests is direct network access",
+    "httpx": "httpx is direct network access",
+    "ftplib": "ftplib is direct network access",
+    "smtplib": "smtplib is direct network access",
+    "importlib": "importlib dynamic import defeats the scan",
+    "pty": "pty is a direct route to a shell",
+    "os": "os is direct system access — go via the broker",
+    "sys": "sys is direct system access — go via the broker",
+    "shutil": "shutil is direct file-system access",
+    "pathlib": "pathlib is direct file access — go via the broker",
 }
 _BANNED_CALLS = {
-    "eval": "eval mana hai", "exec": "exec mana hai",
-    "compile": "compile se code banana mana hai",
-    "__import__": "__import__ dynamic import mana hai",
-    "open": "open seedha file hai — file sirf broker se",
-    "input": "input mana hai",
+    "eval": "eval is not allowed", "exec": "exec is not allowed",
+    "compile": "building code with compile is not allowed",
+    "__import__": "__import__ dynamic import is not allowed",
+    "open": "open is direct file access — files only via the broker",
+    "input": "input is not allowed",
 }
 _BANNED_ATTRS = {
-    "environ": "os.environ padhna mana hai",
-    "system": "os.system shell hai", "popen": "popen shell hai",
-    "execv": "execv process badalna mana hai",
-    "execve": "execve process badalna mana hai",
-    "fork": "fork process tree se bahar hai",
+    "environ": "reading os.environ is not allowed",
+    "system": "os.system is a shell", "popen": "popen is a shell",
+    "execv": "execv process replacement is not allowed",
+    "execve": "execve process replacement is not allowed",
+    "fork": "fork goes outside the process tree",
 }
 
 
@@ -150,11 +150,11 @@ def static_scan(code: str, manifest: dict) -> GateResult:
             violations.append("os.environ: " + _BANNED_ATTRS["environ"])
     if run_defs != 1:
         violations.append(
-            f"exactly one def run(payload, ctx) chahiye, {run_defs} mile")
+            f"exactly one def run(payload, ctx) is required, {run_defs} found")
     violations = sorted(set(violations))
     if violations:
         return GateResult(False, "scan_fail", "; ".join(violations))
-    return GateResult(True, "pass", "static scan saaf")
+    return GateResult(True, "pass", "static scan clean")
 
 
 # --- P17 lint gate ------------------------------------------------------
@@ -213,14 +213,14 @@ def lint_gate(source: str, ruff_runner=None,
     result = runner(source)
     if result is None:
         return GateResult(True, "pass",
-                          "ruff maujood nahi — AST lint pass "
+                          "ruff not present — AST lint pass "
                           f"({lines} lines, complexity {complexity})")
     code, output = result
     if code != 0:
         return GateResult(False, "lint_fail",
                           f"ruff fail: {output[:500]}")
     return GateResult(True, "pass",
-                      f"ruff saaf, {lines} lines, "
+                      f"ruff clean, {lines} lines, "
                       f"complexity {complexity}")
 
 
@@ -295,7 +295,7 @@ def behavior_probe(code: str, manifest: dict,
             out = json.loads(lines[-1])
         except ValueError:
             return GateResult(False, "probe_fail",
-                              "probe output samajh nahi aaya")
+                              "probe output could not be understood")
         if out.get("violations"):
             return GateResult(False, "probe_fail",
                               "; ".join(out["violations"]))
@@ -306,7 +306,7 @@ def behavior_probe(code: str, manifest: dict,
         if errors:
             return GateResult(False, "schema_fail",
                               "output_schema: " + "; ".join(errors))
-        return GateResult(True, "pass", "probe saaf, output schema ok")
+        return GateResult(True, "pass", "probe clean, output schema ok")
 
 
 # --- P3 schema tests ------------------------------------------------------
@@ -319,8 +319,8 @@ def run_schema_tests(files: dict, timeout_s: float = 30) -> GateResult:
         return GateResult(False, "test_fail", "test_skill.py missing (P3)")
     if "output_schema" not in test_src:
         return GateResult(False, "test_fail",
-                          "test_skill.py me mandatory output_schema "
-                          "assertions nahi (P3)")
+                          "test_skill.py has no mandatory output_schema "
+                          "assertions (P3)")
     with tempfile.TemporaryDirectory(prefix="ora-forge-test-") as tmp:
         base = Path(tmp)
         for name in ("skill.json", "skill.py", "test_skill.py"):

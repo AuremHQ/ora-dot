@@ -283,7 +283,7 @@ class AuthV2AdminStore:
     def update_user(self, user: UserRecord) -> None:
         if user.role == "admin":
             raise AdminError(
-                "admin role auth_v2 me hai hi nahi (owner/member only)", 400)
+                "there is no admin role in auth_v2 (owner/member only)", 400)
         with self._lock, self._conn() as conn:
             if user.status in ("active", "suspended"):
                 conn.execute(
@@ -319,7 +319,7 @@ class AuthV2AdminStore:
                       ttl_hours: int = 24) -> str:
         if role != "member":
             raise AdminError(
-                "sirf member invite hota hai (admin role exist nahi karta)",
+                "only members can be invited (the admin role does not exist)",
                 400)
         # email label ignore: auth_v2 invite naam se claim hota hai.
         return self.auth.create_invite(int(created_by), role="member")["token"]
@@ -420,11 +420,11 @@ class AuthV2AdminStore:
 
     def reserve_quota(self, user_id: str, nbytes: int) -> bool:
         raise AdminError(
-            "byte quota wired nahi; ek hi limiter hai: 100 requests/day", 400)
+            "byte quota is not wired; there is one limiter: 100 requests/day", 400)
 
     def release_quota(self, user_id: str, nbytes: int) -> None:
         raise AdminError(
-            "byte quota wired nahi; ek hi limiter hai: 100 requests/day", 400)
+            "byte quota is not wired; there is one limiter: 100 requests/day", 400)
 
     # -- recovery codes ----------------------------------------------------
     def create_recovery_codes(self, user_id: str, count: int = 8) -> list[str]:

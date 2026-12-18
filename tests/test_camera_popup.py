@@ -1,8 +1,8 @@
-"""Camera access (Teji 2026-12-16): chat me camera button, click par
-popup, browser permission, live feed, photo capture chat attachment
-me, band karne par tracks stop. Feed sirf browser me — server par
-stream nahi. Dot camera ke liye 'ability nahi hai' na bole; vision
-(photo samajhna) alag sach hai."""
+"""Camera access (Teji 2026-12-16): camera button in chat, click opens
+the popup, browser permission, live feed, photo capture as a chat
+attachment, tracks stop on close. Feed stays in the browser — no
+stream to the server. Dot must not claim it has no camera ability;
+vision (understanding a photo) is a separate truth."""
 
 from pathlib import Path
 
@@ -19,7 +19,7 @@ def _app():
 
 def test_camera_button_in_composer_and_popup_mounted():
     app = _app()
-    assert 'aria-label="Camera kholo"' in app
+    assert 'aria-label="Open camera"' in app
     assert "<CameraPopup" in app
     assert "setCameraOpen(true)" in app
 
@@ -29,14 +29,14 @@ def test_popup_permission_live_feed_and_stop_tracks():
     assert "navigator.mediaDevices.getUserMedia" in src
     assert "facingMode" in src
     assert "<video" in src and "autoPlay" in src and "playsInline" in src
-    # Band karo = har track stop (camera light band)
+    # Close = stop every track (camera light off)
     assert "getTracks()" in src and ".stop()" in src
-    assert "Band karo" in src
+    assert "Close camera" in src
 
 
 def test_popup_capture_flip_minimize():
     src = _popup()
-    assert "Photo lo" in src
+    assert "Take photo" in src
     assert "toBlob" in src and "new File" in src
     assert "onCapture" in src
     # front/back flip + minimize/maximize
@@ -47,17 +47,17 @@ def test_popup_capture_flip_minimize():
 def test_popup_error_states_and_privacy_line():
     src = _popup()
     assert "NotAllowedError" in src  # permission denied
-    assert "NotFoundError" in src  # camera nahi
-    assert "isSecureContext" in src  # http par https ka rasta
+    assert "NotFoundError" in src  # no camera
+    assert "isSecureContext" in src  # http -> https route
     assert "dot.auremcto.com" in src
-    assert "Dobara try karo" in src
-    # Privacy sach popup me
-    assert "server par stream nahi" in src
+    assert "Try again" in src
+    # Privacy truth in the popup
+    assert "no stream goes to the server" in src
 
 
 def test_capture_goes_through_existing_attachment_route():
     app = _app()
-    # Capture wahi preview-chip route use kare jo file attach karta hai
+    # Capture uses the same preview-chip route as a file attach
     assert "addAttachmentFiles([file])" in app
 
 
@@ -68,7 +68,7 @@ def test_dot_prompt_camera_sach_vision_alag():
     assert "never say you have no camera" in agent.lower()
 
 
-def test_gap_gate_camera_mana_forge_na_kare():
+def test_gap_gate_camera_refusal_does_not_forge():
     import sys
     sys.path.insert(0, str(ROOT / "backend"))
     from ora_dot.gap_detection import classify_gap, NO_GAP

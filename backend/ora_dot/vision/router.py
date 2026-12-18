@@ -5,7 +5,7 @@ mila to wahi jawab hai. Sparse/no text ya scene question par VLM
 describe karta hai. OCR engine na ho to VLM/download-card route;
 VLM model na ho to download card — kuch download nahi hota bina
 approval ke. Forge is router ka kaam nahi; caller sirf tab forge
-karta hai jab dono route asal me fail hon.
+karta hai jab dono route actually fail.
 """
 from pathlib import Path
 

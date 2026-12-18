@@ -48,11 +48,11 @@ def test_popup_poll_sees_chat_submitted_job(tmp_path, monkeypatch):
     job = bridge_loop.submit("gap-vision", "vision ability chahiye",
                              source="user")
     try:
-        # 3. Popup poll dobara -> wahi job dikhna chahiye.
+        # 3. Popup poll again -> the same job must show.
         jobs = forge_api._loop(request).status()["jobs"]
         assert [j["id"] for j in jobs] == [job["id"]], (
-            "popup ko chat wala job nahi dikha — do alag ForgeLoop "
-            f"instance hain (api jobs={jobs})")
+            "popup did not see the chat job — two separate ForgeLoop "
+            f"instances (api jobs={jobs})")
         assert forge_api._loop(request) is bridge_loop
     finally:
         release.set()

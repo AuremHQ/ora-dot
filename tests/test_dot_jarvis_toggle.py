@@ -31,7 +31,7 @@ def test_dot_jarvis_toggle():
     #    shows a clear message, and never fakes live
     if "engine_available || props.disabled" in cv:
         fails.append("toggle still disabled when engine missing (click does nothing)")
-    if "installed nahi hai" not in cv:
+    if "is not installed" not in cv:
         fails.append("clear engine-not-installed message missing")
     if "setJarvisNote" not in cv:
         fails.append("jarvis note state missing")

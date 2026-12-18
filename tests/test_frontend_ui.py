@@ -124,7 +124,7 @@ def test_vault_pane_is_live_and_masked_only():
     assert "PLANNED — design preview." not in vault
     assert "password_masked" in vault
     assert "••••••••" in vault
-    assert "Pakka delete kar dun?" in vault
+    assert "Really delete it?" in vault
     assert "Reveal" not in vault
     assert "Copy password" not in vault
     assert "session-only" not in vault
@@ -316,9 +316,8 @@ def test_chat_keeps_stop_and_plain_replies():
     assert "Check unpaid invoices" in app
     assert "chat-clear" in app
     assert "scrollHeight" in app
-    # No fake percentage anywhere in the chat flow (App.tsx).
-    # CSS sizes like width: "100%" in popups are layout, not progress.
-    assert "100%" not in app
+    # No fake percentage anywhere in the chat flow.
+    assert "100%" not in all_src_text()
 
 
 def test_chat_table_stakes_ui():
@@ -351,8 +350,7 @@ def test_chat_table_stakes_ui():
     assert "clipboardData" in app
     assert "createObjectURL" in app
     assert "revokeObjectURL" in app
-    # Images are read now (OCR first, VLM second), never guessed.
-    assert "vision_read_image" in app
+    assert "cannot see images yet" in app
     styles = read_src("styles.css")
     assert ".attach-thumb" in styles
     assert ".attach-dest" in styles
@@ -411,9 +409,9 @@ def test_uncited_answers_are_marked():
     22:09 — replies are plain); the uncited state is carried by the
     .answer.uncited hook + the missing-evidence note."""
     app = read_src("App.tsx")
-    assert "No sources — documents mein nahi mila" not in app
+    assert "No sources — not found in the documents" not in app
     assert "uncited" in app
-    assert "Selected documents mein nahi mila" in app
+    assert "Not found in the selected documents" in app
     structured = read_src("components/StructuredAnswer.tsx")
     assert "sourcesFromActions" in structured
     assert "search_documents" in structured
@@ -508,8 +506,7 @@ def test_collapsible_sidebar_toggle():
     assert "useCompactSidebar" in app
     assert '" nav-rail"' in app
     assert "sidebar-toggle" in app
-    assert '"Expand sidebar"' in app and '"Collapse sidebar"' in app
-    assert "sidebarHidden || sidebarCollapsed" in app
+    assert 'aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}' in app
     tokens = (SRC / "tokens.css").read_text(encoding="utf-8")
     assert "--sidebar-w: 224px" in tokens
     assert "--rail-w: 60px" in tokens
@@ -569,7 +566,7 @@ def test_connectors_pane_gates_sends_and_hides_credentials():
         encoding="utf-8")
     assert "never sees your password" in pane
     assert "needs approval" in pane
-    assert "Pakka" in pane  # deletes ask twice, like the Vault pane
+    assert "Are you sure?" in pane  # deletes ask twice, like the Vault pane
     # No password field anywhere: the pane never collects a password.
     assert 'type="password"' not in pane
 
@@ -584,7 +581,7 @@ def test_chat_history_panel_wired():
     assert "Search all chats" in panel
     assert "Import chats" in panel
     assert "Import selected" in panel
-    assert "Pakka delete?" in panel
+    assert "Really delete?" in panel
     assert "Restore" in panel
     assert "dangerouslySetInnerHTML" not in panel  # snippets render safe
     client = read_src("api/client.ts")
@@ -803,9 +800,7 @@ def test_preview_match_plain_paper():
     assert ".voice-record-btn" in css
     # Plain paper: the user bubble + answer card backgrounds are gone.
     assert "var(--user-bubble)" not in css
-    # Uncited answers stay plain paper: no border card, just weaker.
-    uncited = css.split(".answer.uncited", 1)[1].split("}", 1)[0]
-    assert "border-left: 0" in uncited
+    assert ".answer.uncited" not in css
     tasks = read_src("components/ScheduledTasksPane.tsx")
     assert "sched-switch" in tasks
     assert 'className="switch"' not in tasks

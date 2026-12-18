@@ -29,34 +29,34 @@ from .registry import RegistryError
 # Import jo forged skill me kabhi nahi honge: bahar jaane ke seedhe
 # raaste. Network/file/shell sirf broker se, manifest ke andar.
 _BANNED_IMPORTS = {
-    "subprocess": "subprocess seedha chalana mana hai — shell sirf broker se",
-    "socket": "socket seedha kholna mana hai — network sirf broker se",
-    "ctypes": "ctypes isolation todta hai",
-    "multiprocessing": "multiprocessing process tree se bahar hai",
-    "urllib": "urllib seedha network hai — http sirf broker se",
-    "requests": "requests seedha network hai — http sirf broker se",
-    "httpx": "httpx seedha network hai — http sirf broker se",
-    "http": "http seedha network hai — http sirf broker se",
-    "ftplib": "ftplib seedha network hai",
-    "smtplib": "smtplib seedha network hai",
-    "importlib": "importlib se dynamic import scan ko dhokha deta hai",
-    "pty": "pty shell ka seedha rasta hai",
+    "subprocess": "running subprocess directly is not allowed — shell only via the broker",
+    "socket": "opening a socket directly is not allowed — network only via the broker",
+    "ctypes": "ctypes breaks isolation",
+    "multiprocessing": "multiprocessing goes outside the process tree",
+    "urllib": "urllib is direct network access — http only via the broker",
+    "requests": "requests is direct network access — http only via the broker",
+    "httpx": "httpx is direct network access — http only via the broker",
+    "http": "http is direct network access — http only via the broker",
+    "ftplib": "ftplib is direct network access",
+    "smtplib": "smtplib is direct network access",
+    "importlib": "dynamic import via importlib defeats the scan",
+    "pty": "pty is a direct route to a shell",
 }
 _BANNED_CALLS = {
-    "eval": "eval mana hai",
-    "exec": "exec mana hai",
-    "compile": "compile se code banana mana hai",
-    "__import__": "__import__ dynamic import mana hai",
-    "open": "open seedha file hai — file sirf broker se, manifest roots me",
-    "input": "input mana hai",
+    "eval": "eval is not allowed",
+    "exec": "exec is not allowed",
+    "compile": "building code with compile is not allowed",
+    "__import__": "__import__ dynamic import is not allowed",
+    "open": "open is direct file access — files only via the broker, inside manifest roots",
+    "input": "input is not allowed",
 }
 _BANNED_ATTRS = {
-    "environ": "os.environ padhna mana hai — secret skill tak nahi jayega",
-    "system": "os.system shell hai — shell sirf broker se",
-    "popen": "popen shell hai — shell sirf broker se",
-    "execv": "execv process badalna mana hai",
-    "execve": "execve process badalna mana hai",
-    "fork": "fork process tree se bahar hai",
+    "environ": "reading os.environ is not allowed — secrets must not reach a skill",
+    "system": "os.system is a shell — shell only via the broker",
+    "popen": "popen is a shell — shell only via the broker",
+    "execv": "execv process replacement is not allowed",
+    "execve": "execve process replacement is not allowed",
+    "fork": "fork goes outside the process tree",
 }
 
 
@@ -124,7 +124,7 @@ class _RecordingBroker:
         self.calls.append({"tool": tool, "ok": result.get("ok")})
         if result.get("error") == "manifest_blocked":
             self.escapes.append(
-                f"{tool}: {result.get('detail', 'manifest se bahar')}")
+                f"{tool}: {result.get('detail', 'outside the manifest')}")
         return result
 
 
@@ -220,8 +220,8 @@ def register_gate(registry, manifest_data: dict, code: str,
         return {"registered": False,
                 "failure": failures.describe(
                     failures.TRIGGER_COLLISION,
-                    f"trigger collision: {shared} — purani skill ka "
-                    "task churaana mana hai (P7)")}
+                    f"trigger collision: {shared} — stealing an existing skill's "
+                    "task is not allowed (P7)")}
 
     scan = static_scan(code, manifest)
     if not scan["ok"]:

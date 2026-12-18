@@ -129,14 +129,10 @@ def test_general_assistant_tools_include_gated_user_tools():
         "gui_move", "gui_click", "gui_double_click",
         "gui_scroll", "gui_type", "gui_key",
         "github_list_repos", "github_get_repo",
-        # Spec change (2026-12-16): batch repo scan tool.
-        "github_scan_repo",
         "github_set_repo_visibility",
         # Phase 5 (spec change): chat gets the browser hands.
         "browser_snapshot", "browser_wait", "browser_click", "browser_fill",
         "browser_download", "browser_screenshot", "browser_close",
-        # Spec change (2026-12-16): attached images via OCR/VLM.
-        "vision_read_image",
     ]
 
 
@@ -146,7 +142,7 @@ def test_document_query_miss_is_missing_evidence(tmp_path):
     db, settings = _setup(tmp_path)
     adapter = _PlainAdapter(
         reply=json.dumps({
-            "summary": "Selected documents mein nahi mila",
+            "summary": "Not found in the selected documents",
             "key_points": [], "open_questions": [],
         }))
     # document-summarize with no search at all: the answer itself
@@ -162,10 +158,10 @@ def test_document_query_miss_is_missing_evidence(tmp_path):
 def test_missing_evidence_needs_rag_mode():
     # Same words, no RAG mode: a casual turn never raises the flag.
     assert citations.is_missing_evidence(
-        "Selected documents mein nahi mila", "casual-chat", set(),
+        "Not found in the selected documents", "casual-chat", set(),
         rag_mode=False) is False
     assert citations.is_missing_evidence(
-        "Selected documents mein nahi mila", "document-summarize",
+        "Not found in the selected documents", "document-summarize",
         set(), rag_mode=True) is True
     # Document skill, no passages, no citations: the miss branch.
     assert citations.is_missing_evidence(

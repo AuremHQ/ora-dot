@@ -135,26 +135,26 @@ def test_naya_badge(store):
     assert learning.is_new(old) is False
 
 
-def test_galat_flag_becomes_auto_disable_candidate(store):
+def test_wrong_flag_becomes_auto_disable_candidate(store):
     store.registry.register(manifest())
-    out = store.flag_wrong("resize-image", "galat size diya")
+    out = store.flag_wrong("resize-image", "wrong size given")
     assert out["wrong_flags"] == 1
     assert out["auto_disable_candidate"] is False
-    store.flag_wrong("resize-image", "phir galat")
-    out = store.flag_wrong("resize-image", "teesri baar galat")
+    store.flag_wrong("resize-image", "wrong again")
+    out = store.flag_wrong("resize-image", "wrong a third time")
     assert out["wrong_flags"] == 3
     assert out["auto_disable_candidate"] is True
-    # candidate hai, khud disable nahi — Teji/learning decide karega
+    # candidate only, not self-disabled — Teji/learning decides
     assert store.registry.get("resize-image")["enabled"] is True
-    assert "galat size diya" in store.registry.get(
+    assert "wrong size given" in store.registry.get(
         "resize-image")["feedback"]
 
 
 def test_good_feedback_clears_candidate(store):
     store.registry.register(manifest())
     for _ in range(3):
-        store.flag_wrong("resize-image", "galat")
-    out = store.feedback("resize-image", ok=True, text="ab sahi hai")
+        store.flag_wrong("resize-image", "wrong")
+    out = store.feedback("resize-image", ok=True, text="correct now")
     assert out["auto_disable_candidate"] is False
 
 
@@ -169,10 +169,10 @@ def test_capability_summary_card(store):
     store.registry.set_enabled("merge-pdf", False)
     card = store.capability_summary()
     assert card["kind"] == "capability_summary"
-    assert "kar sakta" in card["title"] or "can do" in card["title"]
+    assert "can do" in card["title"]
     names = [s["name"] for s in card["skills"]]
     assert "resize-image" in names and "read-pdf" in names
-    assert "merge-pdf" not in names  # disabled capability nahi dikhti
+    assert "merge-pdf" not in names  # disabled capability not shown
     assert card["disabled_count"] == 1
     resize = [s for s in card["skills"] if s["name"] == "resize-image"][0]
     assert resize["is_new"] is True  # P19 badge card par bhi

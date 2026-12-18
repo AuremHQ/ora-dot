@@ -59,20 +59,20 @@ def _valid_repo_name(name: str) -> bool:
 # The token value never travels through chat: it goes into the
 # credential card (request_credential) or the Secrets/vault UI.
 SETUP_STEPS = [
-    "GitHub par fine-grained token banao: "
+    "Create a fine-grained token on GitHub: "
     "https://github.com/settings/personal-access-tokens/new",
-    "Resource owner me AuremHQ organisation chuno (apna personal "
-    "account nahi) — tabhi org ke private repos dikhenge",
-    "Repository access me sirf wo repos chuno jo Dot ko scan karne "
-    "hain (ya All repositories, tumhari marzi)",
-    "Permissions me Contents: Read-only do (scan ke liye bas yehi "
-    "chahiye; Metadata read apne aap aa jata hai)",
-    "Token generate karke Dot ko do: chat me request_credential "
-    "card khulega (service github, kind pat) ya Settings ke "
-    "Secrets/vault me github.com naam se save karo — token chat "
-    "me kabhi mat bhejo",
-    "Agar org approval maange to AuremHQ org owner se token "
-    "approve karwao, phir Dot se dobara scan karwao",
+    "For Resource owner, choose the AuremHQ organisation (not your personal "
+    "account) — only then will the org's private repos be visible",
+    "For Repository access, choose only the repos Dot should scan "
+    "(or All repositories, your choice)",
+    "In Permissions, give Contents: Read-only (that is all a scan needs; "
+    "Metadata read comes automatically)",
+    "Generate the token and give it to Dot: a request_credential "
+    "card will open in chat (service github, kind pat), or save it in Settings "
+    "Secrets/vault under the name github.com — never send the token in "
+    "chat",
+    "If the org asks for approval, get the token approved by the AuremHQ org owner, "
+    "then have Dot scan again",
 ]
 
 _SCAN_ACTIONS = ("tree", "file", "search", "batch")
@@ -215,9 +215,9 @@ class GitHubClient:
         return {"ok": False,
                 "error": "GitHub not connected — no token configured, "
                          f"so the GitHub {what} tool cannot run. "
-                         "Public repo scan bina token chal sakta hai; "
-                         "private repo / org access ke liye token do — "
-                         "steps setup_steps me hain, user ko wahi batao",
+                         "A public repo scan can run without a token; "
+                         "give a token for a private repo / org access — "
+                         "the steps are in setup_steps; tell the user those",
                 "not_connected": True,
                 "setup_steps": list(SETUP_STEPS)}
 
@@ -248,7 +248,7 @@ class GitHubClient:
                     "authenticated": token is not None}
         if status == 401 and token is not None:
             return {"ok": False, "auth_failed": True,
-                    "error": "github token expire/invalid hai — GitHub "
+                    "error": "github token expired/invalid — GitHub "
                              "rejected it (401). Save a new token in the "
                              "card; GitHub work is paused until then",
                     "setup_steps": list(SETUP_STEPS)}
@@ -258,15 +258,15 @@ class GitHubClient:
                 # private repo. NOT auth_failed — nothing to pause.
                 return {"ok": False,
                         "error": f"GitHub refused the anonymous read "
-                                 f"({status}) — bina token ki limit "
-                                 "khatam ho sakti hai, ya ye private "
-                                 "repo hai jo bina token nahi dikhta. "
-                                 "Token dene ke steps setup_steps me "
-                                 "hain, user ko wahi batao",
+                                 f"({status}) — the no-token limit "
+                                 "may be exhausted, or this is a private "
+                                 "repo that is not visible without a token. "
+                                 "The steps for giving a token are in setup_steps; "
+                                 "tell the user those",
                         "setup_steps": list(SETUP_STEPS)}
             return {"ok": False, "auth_failed": True,
-                    "error": "github token expire/invalid hai ya "
-                             "permission kam hai — GitHub refused access "
+                    "error": "github token expired/invalid ya "
+                             "permission is insufficient — GitHub refused access "
                              f"({status}): the token cannot see this "
                              "organisation or repository; check the "
                              "token's scopes. GitHub work is paused until "
@@ -275,18 +275,17 @@ class GitHubClient:
         if status == 404:
             if token is None:
                 return {"ok": False,
-                        "error": "GitHub: not found (404) — ye public "
-                                 "repo nahi mila, ya ye private repo "
-                                 "hai jo bina token dikhta hi nahi. "
-                                 "Private hai to token do — steps "
-                                 "setup_steps me hain, user ko wahi "
-                                 "batao",
+                        "error": "GitHub: not found (404) — this public "
+                                 "repo was not found, or this is a private repo "
+                                 "that is not visible at all without a token. "
+                                 "If it is private, give a token — the steps are in "
+                                 "setup_steps; tell the user those",
                         "setup_steps": list(SETUP_STEPS)}
             return {"ok": False,
                     "error": "GitHub: not found (404) — no such "
-                             "organisation or repository, ya token ko "
-                             "is repo ka access nahi hai (token ke "
-                             "repos/scope check karo)",
+                             "organisation or repository, or the token has "
+                             "no access to this repo (check the token's "
+                             "repos/scope)",
                     "setup_steps": list(SETUP_STEPS)}
         message = ""
         if isinstance(data, dict):
@@ -358,28 +357,28 @@ class GitHubClient:
         parsed = _parse_repo_arg(repo, owner)
         if parsed is None:
             return {"ok": False,
-                    "error": "repo ek naam hai, e.g. 'ora-dot', "
-                             "'AuremHQ/ora-dot' ya github.com ka link "
-                             "— usse zyada kuch nahi"}
+                    "error": "repo is a name, e.g. 'ora-dot', "
+                             "'AuremHQ/ora-dot' or a github.com link "
+                             "— nothing more than that"}
         owner_name, repo_name = parsed
         path = (path or "").strip().rstrip("/")
         if path and not _valid_scan_path(path):
             return {"ok": False,
-                    "error": "path repo ke andar ka hai, e.g. "
-                             "'backend/ora_dot/tools.py' — '..' ya "
-                             "shuru me '/' nahi chalega"}
+                    "error": "path is inside the repo, e.g. "
+                             "'backend/ora_dot/tools.py' — '..' or a leading "
+                             "'/' will not work"}
         ref = (ref or "").strip()
         if ref and not _valid_ref(ref):
             return {"ok": False,
-                    "error": "ref ek branch ya commit hai, e.g. 'main'"}
+                    "error": "ref is a branch or commit, e.g. 'main'"}
         if action == "search":
             return self._scan_search(owner_name, repo_name, query)
         if action == "batch":
             return self._scan_batch(owner_name, repo_name, paths, ref)
         if action == "file" and not path:
             return {"ok": False,
-                    "error": "file action ke liye path do, e.g. "
-                             "'README.md' — pehle tree se naam dekho"}
+                    "error": "give a path for the file action, e.g. "
+                             "'README.md' — check the name in the tree first"}
         return self._scan_contents(owner_name, repo_name, action,
                                    path, ref)
 
@@ -405,13 +404,13 @@ class GitHubClient:
                 "action": action, "path": path,
                 "authenticated": bool(result.get("authenticated"))}
         if not base["authenticated"]:
-            base["note"] = ("public scan bina token hua hai — "
-                            "private repo ke liye token chahiye")
+            base["note"] = ("public scan done without a token — "
+                            "a token is needed for a private repo")
         if action == "tree":
             if isinstance(data, dict):
                 return {"ok": False,
-                        "error": f"'{path}' ek file hai, folder nahi "
-                                 "— action 'file' use karo"}
+                        "error": f"'{path}' is a file, not a folder "
+                                 "— use action 'file'"}
             if not isinstance(data, list):
                 return {"ok": False,
                         "error": "GitHub returned an unexpected answer "
@@ -431,8 +430,8 @@ class GitHubClient:
         # action == "file"
         if isinstance(data, list):
             return {"ok": False,
-                    "error": f"'{path}' ek folder hai, file nahi — "
-                             "action 'tree' se andar ki files dekho"}
+                    "error": f"'{path}' is a folder, not a file — "
+                             "use action 'tree' to see the files inside"}
         if not isinstance(data, dict) or data.get("type") != "file":
             return {"ok": False,
                     "error": "GitHub returned an unexpected answer "
@@ -440,25 +439,25 @@ class GitHubClient:
         size = int(data.get("size") or 0)
         if size > _MAX_FILE_BYTES:
             return {"ok": False,
-                    "error": f"file bahut badi hai ({size} bytes) — "
-                             "scan me nahi padhi jayegi; search se "
-                             "andar ka hissa dhoondho"}
+                    "error": f"file is too large ({size} bytes) — "
+                             "it will not be read in the scan; use search to find "
+                             "the part inside"}
         raw = str(data.get("content") or "")
         if data.get("encoding") != "base64" or not raw:
             return {"ok": False,
-                    "error": "GitHub ne file ka content nahi diya "
-                             "(badi ya binary file ho sakti hai)"}
+                    "error": "GitHub did not return the file content "
+                             "(it may be a large or binary file)"}
         try:
             blob = base64.b64decode(raw, validate=False)
             text = blob.decode("utf-8")
         except (binascii.Error, ValueError, UnicodeDecodeError):
             return {"ok": False,
-                    "error": "ye binary file hai, text nahi — scan "
-                             "sirf text files padhta hai"}
+                    "error": "this is a binary file, not text — the scan "
+                             "reads text files only"}
         if "\x00" in text:
             return {"ok": False,
-                    "error": "ye binary file hai, text nahi — scan "
-                             "sirf text files padhta hai"}
+                    "error": "this is a binary file, not text — the scan "
+                             "reads text files only"}
         base["size"] = size
         base["html_url"] = str(data.get("html_url", ""))
         if len(text) > _MAX_FILE_CHARS:
@@ -482,7 +481,7 @@ class GitHubClient:
                   for p in (paths or []) if str(p or "").strip()]
         if not wanted:
             return {"ok": False,
-                    "error": "batch action ke liye paths list do, "
+                    "error": "give a paths list for the batch action, "
                              "e.g. ['src/a.py', 'src/b.py']"}
         files, remaining, used = [], [], 0
         for i, p in enumerate(wanted):
@@ -491,7 +490,7 @@ class GitHubClient:
                 break
             if not _valid_scan_path(p):
                 files.append({"path": p, "ok": False,
-                              "error": "path repo ke andar ka hai"})
+                              "error": "path must be inside the repo"})
                 continue
             one = self._scan_contents(owner_name, repo_name,
                                       "file", p, ref)
@@ -514,9 +513,9 @@ class GitHubClient:
                 "remaining_paths": remaining,
                 "progress": {"done": done, "total": len(wanted),
                              "remaining": len(wanted) - done},
-                "note": ("remaining_paths bache hain — agla batch "
-                         "call unse continue karo"
-                         if remaining else "batch poora ho gaya")}
+                "note": ("remaining_paths are left — continue with the next batch "
+                         "call using those"
+                         if remaining else "batch complete")}
 
     def _scan_search(self, owner_name: str, repo_name: str,
                      query: str) -> dict:
@@ -528,12 +527,12 @@ class GitHubClient:
         query = " ".join(query.split())
         if not query:
             return {"ok": False,
-                    "error": "search ke liye query do, e.g. "
+                    "error": "give a query for search, e.g. "
                              "'github_scan_repo'"}
         if len(query) > 200:
             return {"ok": False,
-                    "error": "search query bahut lambi hai (200 "
-                             "characters se kam rakho)"}
+                    "error": "search query is too long (keep it under 200 "
+                             "characters)"}
         if self._token() is None:
             return self._not_connected("code search")
         q = quote_plus(f"{query} repo:{owner_name}/{repo_name}")

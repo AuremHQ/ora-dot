@@ -1,13 +1,10 @@
 // G3 — multi-user auth API (auth_v2 routes). Colours/theme untouched:
-// ye sirf fetch helpers hain, UI AuthGate.tsx me hai.
+// these are only fetch helpers, the UI is in AuthGate.tsx.
 //
-// Token rule: invite/reset token URL fragment (#token=...) me aata
-// hai taaki server log / history sync me na jaye. AuthGate use
-// padhkar turant URL se hata deta hai; token kabhi localStorage /
-// sessionStorage me nahi rakha jata — sirf component state me,
-// claim/confirm hote hi saaf.
-
-import { fetchWithRetry, OFFLINE_MESSAGE, UPDATE_MESSAGE, GATEWAY_STATUSES } from "./connection";
+// Token rule: invite/reset token URL fragment (#token=...) so it never reaches the server log / history sync.
+// AuthGate reads it and strips it from the URL at once; the token
+// is never kept in localStorage / sessionStorage — only in
+// component state, cleared as soon as claim/confirm is done.
 
 export type AuthUser = {
   id: number;
@@ -23,48 +20,29 @@ function csrf(): string {
 }
 
 async function post(path: string, body: unknown): Promise<Record<string, unknown>> {
-  // POST ek hi baar — login/claim dobara bhejkar duplicate nahi.
-  let r: Response;
-  try {
-    r = await fetchWithRetry(path, {
+  const r = await fetch(path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-CSRF-Token": csrf(),
     },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new Error(OFFLINE_MESSAGE);
-  }
+    body: JSON.stringify(body),
+  });
   const data: Record<string, unknown> = await r.json().catch(() => ({}));
-  if (GATEWAY_STATUSES.has(r.status)) throw new Error(UPDATE_MESSAGE);
-  if (!r.ok) throw new Error(typeof data.error === "string" ? data.error : "Login nahi ho paya — dobara try karo.");
+  if (!r.ok) throw new Error(typeof data.error === "string" ? data.error : `HTTP ${r.status}`);
   return data;
 }
 
 export async function bootstrapStatus(): Promise<{ owner_exists: boolean }> {
-  let r: Response;
-  try {
-    r = await fetchWithRetry("/auth/bootstrap-status");
-  } catch {
-    throw new Error(OFFLINE_MESSAGE);
-  }
-  if (GATEWAY_STATUSES.has(r.status)) throw new Error(UPDATE_MESSAGE);
-  if (!r.ok) throw new Error("Dot se jawab nahi aaya — dobara try karo.");
+  const r = await fetch("/auth/bootstrap-status");
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function me(): Promise<AuthUser | null> {
-  let r: Response;
-  try {
-    r = await fetchWithRetry("/auth/me");
-  } catch {
-    throw new Error(OFFLINE_MESSAGE);
-  }
+  const r = await fetch("/auth/me");
   if (r.status === 401) return null;
-  if (GATEWAY_STATUSES.has(r.status)) throw new Error(UPDATE_MESSAGE);
-  if (!r.ok) throw new Error("Dot se jawab nahi aaya — dobara try karo.");
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
@@ -87,9 +65,9 @@ export function logout() {
   return post("/auth/logout", {});
 }
 
-/** URL se invite/reset token nikalo aur URL turant saaf karo.
- * Fragment (#token=) pehle, purana ?token= bhi chalega par strip
- * hoga. Token return hota hai sirf memory me rakhne ke liye. */
+/** Take the invite/reset token out of the URL and clean the URL
+ * at once. Fragment (#token=) first; the old ?token= also works
+ * but is stripped. The token is returned to keep in memory only. */
 export function takeTokenFromUrl(): string {
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const query = new URLSearchParams(window.location.search);

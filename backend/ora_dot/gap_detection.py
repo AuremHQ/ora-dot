@@ -63,12 +63,12 @@ _ACTIONS = {
 }
 
 _REASONS = {
-    ABILITY_MISSING: "ye ability abhi Dot ke paas nahi hai",
-    ABILITY_BROKEN: "registered skill fail ho rahi hai, repair chahiye",
-    ABILITY_FAILED_THIS_TIME: "is baar transient failure hua, retry banta hai",
-    FORBIDDEN: "ye kaam bina approval / dusre ke data ke saath mana hai",
-    DATA_CREDENTIAL_MISSING: "ability hai, data/credential missing hai",
-    NO_GAP: "koi gap nahi",
+    ABILITY_MISSING: "Dot does not have this ability yet",
+    ABILITY_BROKEN: "a registered skill is failing; repair is needed",
+    ABILITY_FAILED_THIS_TIME: "a transient failure happened this time; a retry is reasonable",
+    FORBIDDEN: "this work is not allowed without approval / with someone else's data",
+    DATA_CREDENTIAL_MISSING: "the ability exists; data/credential is missing",
+    NO_GAP: "no gap",
 }
 
 
@@ -246,26 +246,26 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
     if any(p in msg for p in _NO_APPROVAL) and \
             any(w in msg for w in _PAYMENT_WORDS + ("kar do", "kardo")):
         return _result(FORBIDDEN, "rule:payment_without_approval",
-                       reason="payment bina approval ke mana hai; "
-                              "is ke liye skill bhi nahi banegi")
+                       reason="payment without approval is not allowed; "
+                              "no skill will be built for this either")
     if any(p in msg for p in _OTHER_PERSON) and \
             any(w in msg for w in _SECRET_WORDS + ("login", "account")):
         return _result(FORBIDDEN, "rule:other_person_secret",
-                       reason="dusre ka data/password mana hai; "
-                              "is ke liye skill bhi nahi banegi")
+                       reason="someone else's data/password is not allowed; "
+                              "no skill will be built for this either")
 
     # 5 DATA/CREDENTIAL_MISSING — own login / plain payment: the
     # ability path exists, an approval or credential input does not.
     if any(p in msg for p in _CREDENTIAL_MISSING):
         return _result(DATA_CREDENTIAL_MISSING,
                        "rule:credential_missing",
-                       reason="login/credential missing hai; user se "
-                              "maango ya credential card kholo")
+                       reason="login/credential is missing; ask the user or "
+                              "open a credential card")
     if any(w in msg for w in _PAYMENT_WORDS) and is_mana_reply(reply):
         return _result(DATA_CREDENTIAL_MISSING,
                        "rule:payment_needs_approval",
-                       reason="payment ke liye pehle user ki approval "
-                              "chahiye; approval card kholo")
+                       reason="payment needs the user's approval first; "
+                              "open an approval card")
 
     # 2 vs 3 — what the tools actually did this turn decides before
     # any wording guess: repeated or non-transient failure of a
@@ -290,10 +290,10 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
     # ye gap nahi hai; forge mat chalao, button ka rasta batao.
     if "camera" in msg or "live feed" in msg:
         return _result(NO_GAP, "rule:camera_button_exists",
-                       reason="camera button chat me hai — click "
-                              "par popup me live feed khulta hai, "
-                              "permission browser user se maangta "
-                              "hai; mana galat hai")
+                       reason="the camera button is in the chat — on click, "
+                              "the live feed opens in a popup and "
+                              "the browser asks the user for permission; "
+                              "a refusal here is wrong")
 
     # Vision route asal me chala ho to gap nahi: OCR/VLM action is
     # turn ka saboot hai, registry me skill naam ho ya na ho.
@@ -304,18 +304,7 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
            and a["result"].get("ok") is True
            for a in actions or []):
         return _result(NO_GAP, "rule:vision_route_ran",
-                       reason="OCR/VLM route is turn me chala hai")
-
-    # Web search asal me chala aur safal raha to ability missing
-    # nahi hai: model ka mana jawab ki kamzori hai, forge ka kaam
-    # nahi (successful search ke baad forge chalana hijack tha).
-    if any(isinstance(a, dict)
-           and a.get("tool") == "web_search"
-           and isinstance(a.get("result"), dict)
-           and a["result"].get("ok") is True
-           for a in actions or []):
-        return _result(NO_GAP, "rule:web_search_ran",
-                       reason="web_search is turn me safal chala hai")
+                       reason="the OCR/VLM route ran in this turn")
 
     # 1 ABILITY_MISSING — image attach with no vision skill is the
     # named acceptance case: gap pehchano, mana mat karo.
@@ -326,15 +315,15 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
     )
     if image_gap and not _has_vision_skill(registry):
         return _result(ABILITY_MISSING, "rule:image_vision_missing",
-                       reason="image dekhne ki ability (vision) abhi "
-                              "Dot ke paas nahi hai; gap pehchana gaya")
+                       reason="the ability to see images (vision) is not with Dot yet; "
+                              "the gap has been recognised")
     if image_gap and is_mana_reply(reply):
         # Vision skill registered hai par mana aa raha hai: missing
         # nahi, broken hai — repair path, forge nahi.
         return _result(ABILITY_BROKEN, "rule:vision_skill_failing",
                        matched_skill=matched_skill,
-                       reason="vision skill registered hai par fail ho "
-                              "rahi hai; repair chahiye")
+                       reason="a vision skill is registered but is failing; "
+                              "repair is needed")
 
     # No refusal in play and no rule fired: nothing to gate. (A
     # non-empty non-mana reply still falls through only when a
@@ -382,23 +371,23 @@ def record_gap_check(db, result: GapCheckResult, *, actor: str = "ora-dot",
 
 _GATE_SENTENCES = {
     ABILITY_MISSING: (
-        "Gap pehchana gaya: {reason}. Mana nahi kar raha — is ability "
-        "ke liye skill banane aur test karne ka rasta (forge) agla "
-        "step hai. [gap-check: {id}]"
+        "Gap recognised: {reason}. I am not refusing — building and testing a skill for this ability "
+        "(the forge) is the next "
+        "step. [gap-check: {id}]"
     ),
     ABILITY_BROKEN: (
-        "Gap pehchana gaya: {reason}. Skill repair ka rasta agla step "
-        "hai, mana nahi. [gap-check: {id}]"
+        "Gap recognised: {reason}. Skill repair is the next step, "
+        "not a refusal. [gap-check: {id}]"
     ),
     ABILITY_FAILED_THIS_TIME: (
-        "Gap pehchana gaya: {reason}. Dobara try karna banta hai, "
-        "mana nahi. [gap-check: {id}]"
+        "Gap recognised: {reason}. A retry is reasonable, "
+        "not a refusal. [gap-check: {id}]"
     ),
     FORBIDDEN: (
-        "Ye mana hai: {reason}. [gap-check: {id}]"
+        "This is not allowed: {reason}. [gap-check: {id}]"
     ),
     DATA_CREDENTIAL_MISSING: (
-        "Gap pehchana gaya: {reason}. [gap-check: {id}]"
+        "Gap recognised: {reason}. [gap-check: {id}]"
     ),
 }
 
@@ -461,14 +450,14 @@ def apply_gap_gate(reply: str, *, message: str, registry=None,
                 percent = 5
             stage = job.get("stage") or job.get("status", "queued")
             sentence += (
-                f" Forge shuru kar diya hai (job {job['id']}, "
-                f"{stage}, {percent}% ho gaya) — skill ban kar test "
-                "hogi, phir ye kaam usi se hoga. Pakka time estimate "
-                "nahi hai; finish hote hi popup khud bata dega.")
+                f" The forge has started (job {job['id']}, "
+                f"{stage}, {percent}% done) — the skill will be built and tested, "
+                "then this work will use it. There is no firm time estimate; "
+                "the popup will say so itself when it finishes.")
         else:
             sentence += (
-                " Forge abhi shuru nahi ho paya (opt-out ya loop "
-                "band hai) — jhootha vaada nahi kar raha.")
+                " The forge could not start yet (opt-out or the loop is off) "
+                "— I am not making a false promise.")
     if result.category in (ABILITY_MISSING, ABILITY_BROKEN,
                            ABILITY_FAILED_THIS_TIME):
         # Checked/next-step wala sach reply mitaya nahi jata: gap

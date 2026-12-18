@@ -310,14 +310,15 @@ export default function SettingsPane({
           <div className="card">
             <b>Autonomy — {autonomy?.mode ?? "…"}</b>
             <span className="target">
-              Routine kaam Dot khud karega, hard gates (paisa, delete,
-              public, blacklist files) par hamesha tumhara tap.{" "}
+              Dot does routine work on its own; hard gates (money,
+              delete, public, blacklist files) always need your
+              tap.{" "}
               {autonomy
                 ? autonomy.kill_switch
-                  ? "Kill switch ON hai — sab auto band hai."
+                  ? "Kill switch is ON — all automation is off."
                   : autonomy.lanes_enabled
-                    ? "Lanes ON hain."
-                    : "Lanes band hain."
+                    ? "Lanes are ON."
+                    : "Lanes are off."
                 : ""}
             </span>
             <div className="row">
@@ -345,7 +346,7 @@ export default function SettingsPane({
                     saveAutonomy({ kill_switch: e.target.checked })
                   }
                 />{" "}
-                Sab auto band (kill switch)
+                Stop all automation (kill switch)
               </label>
             </div>
             <AutonomyDigest digest={digest} error={digestError} />

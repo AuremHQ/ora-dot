@@ -28,7 +28,7 @@ import {
  *   Creating a calendar event is the same — it happens through
  *   chat, behind an approval card naming the exact event.
  * - Deleting a server, a Gmail or Calendar connection, or a
- *   webhook asks twice (v2 rule 4): "Delete?" then "Pakka?" — one
+ *   webhook asks twice (v2 rule 4): "Delete?" then "Are you sure?" — one
  *   yes is never enough.
  * - No token ever appears here: the server returns account + status
  *   only. */
@@ -298,9 +298,9 @@ export default function ConnectorsPane() {
     setNotice("");
     setBusy(true);
     try {
-      // Server pehle SkillSpector scan chalata hai; SAFE bina add
-      // nahi hota. Token yahan kabhi nahi manga jata — sirf env
-      // naam preset me dikhta hai.
+      // The server runs a SkillSpector scan first; nothing is
+      // added without SAFE. A token is never asked for here — only
+      // the env name shows in the preset.
       const r = await api.mcp.addPreset(id, true, "");
       if (!r.ok) setError(r.error || "Could not add that preset.");
       else {
@@ -430,7 +430,7 @@ export default function ConnectorsPane() {
           {confirmingGmail ? (
             <div className="row">
               <span>
-                <b>Disconnect Gmail?</b> Pakka? Dot will forget the
+                <b>Disconnect Gmail?</b> Are you sure? Dot will forget the
                 stored sign-in.
               </span>
               <button className="danger" onClick={disconnectGmail}>
@@ -557,7 +557,7 @@ export default function ConnectorsPane() {
           {confirmingCalendar ? (
             <div className="row">
               <span>
-                <b>Disconnect Google Calendar?</b> Pakka? Dot will
+                <b>Disconnect Google Calendar?</b> Are you sure? Dot will
                 forget the stored sign-in. Gmail stays connected.
               </span>
               <button className="danger" onClick={disconnectCalendar}>
@@ -678,7 +678,7 @@ export default function ConnectorsPane() {
             {confirmingServer === s.name ? (
               <>
                 <span>
-                  <b>Remove this server?</b> Pakka?
+                  <b>Remove this server?</b> Are you sure?
                 </span>
                 <button className="danger" onClick={() => removeServer(s.name)}>
                   Yes, remove
@@ -762,7 +762,7 @@ export default function ConnectorsPane() {
           {confirmingHook === w.id ? (
             <div className="row">
               <span>
-                <b>Delete this webhook?</b> Pakka?
+                <b>Delete this webhook?</b> Are you sure?
               </span>
               <button className="danger" onClick={() => removeWebhook(w.id)}>
                 Yes, delete

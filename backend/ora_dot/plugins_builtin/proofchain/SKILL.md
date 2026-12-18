@@ -1,16 +1,16 @@
 # PROOFCHAIN v2.0 — Universal Proof-Driven Coding Skill
 
 > Version 2.0 · Owner: Teji · Hallucination locks H1–H10 + coding
-> rules C1–C12 + stickiness S1–S6. Language nahi — PROCESS hai.
+> rules C1–C12 + stickiness S1–S6. Not language — PROCESS.
 > Ships with Dot as a built-in plugin and as the `proofchain`
 > registry skill; installs through the Skills / Plugins loader
 > behind the SkillSpector scan gate.
 
-Ek sach pehle: koi prompt zero-hallucination guarantee nahi de
-sakta. Jo mil sakta hai wo hai — fabrication detectable aur
-mehngi. v1 ke locks niyat par the; v2 me har lock ke saath
-mechanism hai: `verifier.py` ledger ko mechanically check karta
-hai, taaki jhoot pakadna sasta aur jhoot bolna mehnga ho.
+One truth first: no prompt can guarantee zero hallucination.
+What is possible is this — fabrication becomes detectable and
+expensive. v1's locks rested on intent; in v2 every lock has a
+mechanism: `verifier.py` checks the ledger mechanically,
+so catching a lie is cheap and telling one is expensive.
 
 ## Card A — Core (chain, states, ledger)
 

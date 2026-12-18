@@ -23,10 +23,10 @@ LANES_ENABLED = True  # Teji order 2026-12-18: fully autonomous
 # Hard gates — ek jagah, machine-readable (pack §0). Tighten ho
 # sakte hain, loosen kabhi nahi; teeno modes me lagu.
 HARD_GATES = {
-    "money": "paisa kharch (payment/purchase/paid API spend)",
-    "irreversible_delete": "data/file jo wapas na aa sake",
-    "public_launch": "public repo push / live launch / teesre ko bhejna",
-    "blacklist": "blacklist-class file touch (draft PR + ek tap)",
+    "money": "spending money (payment/purchase/paid API spend)",
+    "irreversible_delete": "data/file that cannot be recovered",
+    "public_launch": "public repo push / live launch / sending to a third party",
+    "blacklist": "blacklist-class file touch (draft PR + one tap)",
 }
 
 # Blacklist classes (§0.4) — path patterns. Inme se koi file chhui
@@ -80,9 +80,9 @@ def decide(action: dict, mode: str = DEFAULT_MODE) -> dict:
                 "reason": HARD_GATES["blacklist"]}
     if mode == "SUPERVISED":
         return {"decision": "gate", "gate": "supervised",
-                "reason": "SUPERVISED mode: purana behaviour, har kaam card"}
+                "reason": "SUPERVISED mode: old behaviour, every action needs a card"}
     return {"decision": "auto", "gate": None,
-            "reason": "routine class, koi hard gate nahi"}
+            "reason": "routine class, no hard gate"}
 
 
 def get_settings(db: Database) -> dict:
@@ -114,22 +114,22 @@ def update_settings(db: Database, patch: dict) -> dict:
         return {"ok": False,
                 "error": f"unknown autonomy setting(s): {', '.join(unknown)}"}
     if "mode" in patch and patch["mode"] not in MODES:
-        return {"ok": False, "error": f"mode in {MODES} hona chahiye"}
+        return {"ok": False, "error": f"mode in {MODES} is required"}
     if "kill_switch" in patch and not isinstance(patch["kill_switch"], bool):
-        return {"ok": False, "error": "kill_switch true/false hona chahiye"}
+        return {"ok": False, "error": "kill_switch must be true/false"}
     caps_patch = patch.get("caps") or {}
     if not isinstance(caps_patch, dict):
-        return {"ok": False, "error": "caps object hona chahiye"}
+        return {"ok": False, "error": "caps must be an object"}
     for k, v in caps_patch.items():
         if k not in CAP_DEFAULTS:
             return {"ok": False, "error": f"unknown cap: {k}"}
         if not isinstance(v, int) or isinstance(v, bool) or v < 0:
-            return {"ok": False, "error": f"cap {k} non-negative number ho"}
+            return {"ok": False, "error": f"cap {k} must be a non-negative number"}
         if v > CAP_DEFAULTS[k]:
             return {"ok": False,
-                    "error": f"cap {k} loosen nahi ho sakta "
+                    "error": f"cap {k} cannot be loosened "
                              f"(max {CAP_DEFAULTS[k]}) — gates sirf "
-                             f"tighten hote hain"}
+                             f"only tightened"}
     if "mode" in patch:
         set_preference(db, _PREFIX + "mode", patch["mode"])
     if "kill_switch" in patch:
@@ -168,5 +168,5 @@ def ledger_entry(*, op: str, artifact_id: str, snapshot_ref: str,
     }
     for value in entry.values():
         if _SECRET_RE.search(str(value)):
-            raise ValueError("ledger entry secret-free hona chahiye")
+            raise ValueError("ledger entry must be secret-free")
     return entry

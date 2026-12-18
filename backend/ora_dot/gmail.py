@@ -251,7 +251,7 @@ def disconnect(settings: Settings, db: Database, *,
     if not (confirm and confirm_again):
         return {"ok": False,
                 "error": "disconnecting Gmail needs two confirmations — "
-                         "confirm once, then confirm again ('pakka?')"}
+                         "confirm once, then confirm again ('are you sure?')"}
     db.execute("DELETE FROM connector_tokens WHERE connector = ?",
                (CONNECTOR,))
     return {"ok": True, "disconnected": CONNECTOR}

@@ -267,7 +267,7 @@ def disconnect(settings: Settings, db: Database, *,
         return {"ok": False,
                 "error": "disconnecting Google Calendar needs two "
                          "confirmations — confirm once, then confirm "
-                         "again ('pakka?')"}
+                         "again ('are you sure?')"}
     db.execute("DELETE FROM connector_tokens WHERE connector = ?",
                (CONNECTOR,))
     return {"ok": True, "disconnected": CONNECTOR}

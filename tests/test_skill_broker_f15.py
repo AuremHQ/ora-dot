@@ -177,7 +177,7 @@ def test_timeout_kills_process_tree(tmp_path):
     assert not out["ok"] and out["error"] == "timeout"
     assert elapsed < 10
     time.sleep(3)  # child zinda hota to marker likh deta
-    assert not marker.exists(), "process tree kill fail: child zinda raha"
+    assert not marker.exists(), "process tree kill failed: child still alive"
 
 
 def test_cancel_kills_process_tree(tmp_path):

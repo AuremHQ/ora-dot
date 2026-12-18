@@ -54,8 +54,8 @@ async def register_forged_skill(request: Request):
                 f"{c['with']} ({', '.join(c['shared'])})"
                 for c in collisions)
             return _refused(RegistryError(
-                f"trigger collision: {shared} — purani skill ka "
-                "task churaana mana hai (P7)"))
+                f"trigger collision: {shared} — stealing an existing skill's "
+                "task is not allowed (P7)"))
         entry = lifecycle.register_with_history(
             _registry(request), clean,
             forge_cost=float(body.get("forge_cost", 0) or 0))
@@ -170,7 +170,7 @@ async def submit_forge_job(request: Request):
     gap_id = str(body.get("gap_id", "")).strip()
     description = str(body.get("description", "")).strip()
     if not gap_id or not description:
-        return _refused(RegistryError("gap_id aur description chahiye"))
+        return _refused(RegistryError("gap_id and description are required"))
     deadline = body.get("deadline_seconds")
     job = _loop(request).submit(
         gap_id, description,
