@@ -344,6 +344,10 @@ def apply_capability_guard(message: str, reply: str, *, checked: str,
         clean = (clean.rstrip() + "\n\n" + route_sentence) \
             if clean.strip() else route_sentence
     if checked and checked not in clean:
+        # F3: checked line pipeline ke andar ka signal hai (gap gate
+        # ise padhta hai); final boundary par channel_separation ise
+        # body se strip karke audit me bhejta hai — user ko nahi
+        # dikhti.
         clean = (clean.rstrip() + "\n" + checked).strip()
     return clean, info
 
