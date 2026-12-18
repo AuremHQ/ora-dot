@@ -48,8 +48,8 @@ def unified_diff(old: str | None, new: str, path: str,
     old_text = old or ""
     if old_text == new:
         return None
-    old_lines = old_text.splitlines()
-    new_lines = new.splitlines()
+    old_lines = old_text.splitlines(True)
+    new_lines = new.splitlines(True)
     lines = list(difflib.unified_diff(
         old_lines, new_lines,
         fromfile=f"a/{path}", tofile=f"b/{path}",
