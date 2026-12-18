@@ -33,6 +33,7 @@ from . import (
     auth_pause,
     bots,
     capability_routing,
+    channel_separation,
     citations,
     claim_guard,
     context,
@@ -2657,6 +2658,11 @@ async def _run_chat_async_core(
     # write behind it is dropped, not reported).
     structured = claim_guard.verify_structured(structured, actions)
     reply = claim_guard.sync_reply_to_structured(reply, structured)
+    # F3: internal meta lines sanitize se PEHLE pakdo — L3 sanitizer
+    # debug/reasoning sections chup-chaap gira deta hai; channel
+    # separation ka rule hai body se bahar, audit me mojood.
+    _pre_internal_lines = channel_separation.split_internal_lines(
+        reply)[1]
     # L3 leak sanitizer at the final-reply boundary: structured /
     # actions / audit keep the tool details as metadata; the saved
     # and returned reply is clean natural text only.
@@ -2726,6 +2732,25 @@ async def _run_chat_async_core(
         reply, message=message, registry=registry, actions=actions,
         matched_skill=skill.name, db=db, persist=persist, actor=actor,
         forge_starter=_forge_starter if persist else None)
+    # F3 channel separation (final boundary): internal meta lines
+    # (checked:..., debug, capability-audit, strike/artifact) body
+    # se bahar — audit me jati hain, user ko nahi dikhti. Whitelist
+    # footer (timing / what ran / sources) body me reh sakta hai.
+    # Gap gate ke BAAD, persistence se PEHLE: gate ko checked line
+    # signal ke roop me milti hai, notes me internal line nahi jati.
+    reply, _internal_lines = channel_separation.split_internal_lines(reply)
+    _internal_lines = list(dict.fromkeys(
+        _pre_internal_lines + _internal_lines))
+    if _internal_lines:
+        if not reply:
+            reply = ("I don't have a clean answer for that yet — "
+                     "please ask me again.")
+        if persist:
+            audit.log_event(
+                db, actor=actor, kind="channel_separation",
+                action="strip_internal", target=cid,
+                detail=json.dumps({"internal_lines": _internal_lines}),
+                status="ok", duration_ms=timer.ms())
     # Persistence Phase 1 (write-through): a clear artifact
     # (list/plan/decision/link-set/reference/work-summary) is saved
     # to the notes store + index in THIS turn, read-back confirmed,
@@ -2807,8 +2832,15 @@ async def _run_chat_async_core(
             "model_fallback": model_fallback,
             "gap_check": (_gap_result.public()
                           if _gap_result is not None else None),
-            "capability_check": {**_cap_info,
-                                 "checked_line": _cap_checked},
+            # F3: checked_line internal-only hai — audit me hai,
+            # result envelope me nahi. Envelope meta whitelist only:
+            # timing, what ran, source card.
+            "capability_check": dict(_cap_info),
+            "meta": channel_separation.meta_envelope(
+                timing_ms=timer.ms(),
+                what_ran=[a.get("tool") for a in actions
+                          if isinstance(a, dict)],
+                sources=checked_web["web_sources"]),
             "vision": (vision_result.get("results")
                        if vision_result else None),
             # Part E spec 8: no failure on a good turn.
