@@ -2821,7 +2821,9 @@ function AppMain() {
           >
             {sidebarHidden || sidebarCollapsed ? "»" : "«"}
           </button>
-          <img className="header-logo" src="/icon-192.png" alt="" />
+          {/* Teji 2026-12-17 22:48: top-left corner wala
+              teddy remove — Chat title waisa hi. Generating
+              wala teddy dock me rehta hai. */}
           <h1>{headerTitle}</h1>
           <div className="header-actions">
             {skillId !== "" || skillOpen ? (

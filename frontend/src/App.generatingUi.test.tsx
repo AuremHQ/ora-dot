@@ -9,6 +9,8 @@ import { installHealthyFetch } from "./test/mockFetch";
 //    hai — use nahi chhedna.
 // 2. Right side wala "Stop" text button REMOVE; stop emoji button
 //    "Generating" wording ke bilkul right, same line par.
+// 4. Top-left corner wala teddy ("Chat" title ke left) REMOVE;
+//    Generating wala teddy rehna hai.
 // 3. Teddy (reply-robo) neeche — Generating wording ke bilkul
 //    upar, dock ke andar; thread me door akela nahi.
 
@@ -109,5 +111,15 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     ).toBeTruthy();
     const thread = screen.getByRole("log", { name: "Chat history" });
     expect(thread.querySelector('[data-testid="reply-robo"]')).toBeNull();
+  });
+
+  it("top-left corner wala teddy gaya, Chat title waisa hi hai", async () => {
+    render(<App />);
+    await screen.findByLabelText("Ask Dot");
+    const header = document.querySelector("header.top");
+    expect(header).toBeTruthy();
+    expect(header!.querySelector("h1")?.textContent).toBe("Chat");
+    expect(header!.querySelector("img.header-logo")).toBeNull();
+    expect(header!.querySelector('img[src="/icon-192.png"]')).toBeNull();
   });
 });
