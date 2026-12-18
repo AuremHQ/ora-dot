@@ -273,6 +273,9 @@ function AppMain() {
   // card can Retry it without retyping; and the failure count per
   // prompt, so the second failure changes the offer.
   const runPromptRef = useRef("");
+  // AUTONOMY A2 yield wire: goal pause karke jawab diya gaya hai,
+  // jawab khatam hote hi ye goal resume hoga (ek hi baar).
+  const yieldGoalRef = useRef<string | null>(null);
   const retryCountRef = useRef(new Map<string, number>());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   // Composer auto-expand (Teji, 2026-12-14): grow with the text
@@ -1196,12 +1199,16 @@ function AppMain() {
           }
           setRunning(null);
           loadAudit();
+          // A2 yield: jawab aa gaya — pause kiya goal ab resume.
+          void resumeYieldedGoal();
         }
       } catch (e) {
         if (handledRunRef.current === runningId) return;
         clearInterval(t);
         setError(friendlyError(e));
         setRunning(null);
+        // A2 yield: poll fail ho tab bhi goal pause me na atke.
+        void resumeYieldedGoal();
       }
     }, 700);
     return () => clearInterval(t);
@@ -1828,6 +1835,36 @@ function AppMain() {
     }
   }
 
+  // AUTONOMY A2: yield se pause kiya goal resume karo + isi chat
+  // me ek note. Ref pehle clear — overlapping poll dobara resume
+  // ya duplicate note nahi bhej sakta. Resume fail ho to sach
+  // note me likho, dead-end kabhi nahi.
+  async function resumeYieldedGoal() {
+    const gid = yieldGoalRef.current;
+    if (!gid) return;
+    yieldGoalRef.current = null;
+    try {
+      const r = await api.goals.resume(gid);
+      setChat((c) => [
+        ...c,
+        {
+          role: "tool",
+          content: r.ok
+            ? "Goal dobara chal raha hai — jawab ke baad wahi se aage badha."
+            : `Goal resume nahi ho paya (${r.error || "error"}). 'aage chalao' bolo to phir try karunga.`,
+        },
+      ]);
+    } catch (e) {
+      setChat((c) => [
+        ...c,
+        {
+          role: "tool",
+          content: `Goal resume nahi ho paya (${friendlyError(e)}). 'aage chalao' bolo to phir try karunga.`,
+        },
+      ]);
+    }
+  }
+
   // Part E spec 8: start a run for a prompt. `appendUser` is false
   // for Retry — the user message is already in the thread, and
   // duplicating it would lie about what was asked. `force` is for
@@ -1845,7 +1882,7 @@ function AppMain() {
                             message_id: number | null;
                             snippet: string;
                           } | null = null) {
-    if (!text || sending || running || (ollamaDown && !force)) return;
+    if (!text || sending || running || (ollamaDown && !force)) return false;
     // Sending your own message re-pins to the bottom: you asked,
     // you watch the answer arrive.
     if (appendUser) {
@@ -1880,6 +1917,7 @@ function AppMain() {
         setReadOnly(false);
       }
       setRunning(r);
+      return true;
     } catch (e) {
       // Part E spec 8: a turn that never started gets a failure
       // card in the thread, not a banner — the prompt is preserved.
@@ -1902,6 +1940,7 @@ function AppMain() {
     } finally {
       setSending(false);
     }
+    return false;
   }
 
   // Clear the thread (preview's Clear button): messages go away and
@@ -2007,6 +2046,87 @@ function AppMain() {
     // quote agle message par chipka nahi rehta.
     const quote = replyQuote;
     setReplyQuote(null);
+    // AUTONOMY A2 yield wire: goal chal raha ho to chat message
+    // pehle goal ko jata hai — 'rok do' halt+save, 'aage chalao'
+    // resume signal, koi aur message = yield (goal pause, jawab
+    // isi chat me, phir goal resume). Goal check fail ho to
+    // normal chat — message kabhi atakta nahi.
+    if (text && inline.length === 0) {
+      const lower = text.toLowerCase();
+      try {
+        const act = await api.goals.active();
+        if (act.active) {
+          const m = await api.goals.message(text);
+          if (m.ok && m.action === "kill") {
+            pinnedToBottomRef.current = true;
+            setChat((c) => [
+              ...c,
+              { role: "user", content: text },
+              {
+                role: "tool",
+                content:
+                  "Goal rok diya — state save hai. 'aage chalao' bolo to wahi se resume hoga.",
+              },
+            ]);
+            return;
+          }
+          if (m.ok && m.action === "resume") {
+            pinnedToBottomRef.current = true;
+            setChat((c) => [
+              ...c,
+              { role: "user", content: text },
+              { role: "tool", content: "Goal pehle se chal raha hai." },
+            ]);
+            return;
+          }
+          if (m.ok && m.action === "yield") {
+            yieldGoalRef.current = act.active;
+            pinnedToBottomRef.current = true;
+            setChat((c) => [
+              ...c,
+              { role: "user", content: composed },
+              {
+                role: "tool",
+                content:
+                  "Goal pause kiya — pehle tumhara jawab, phir goal wahi se aage chalega.",
+              },
+            ]);
+            const started = await startRun(
+              composed, false, false, imageAttachments,
+              quote
+                ? { message_id: quote.messageId, snippet: quote.snippet }
+                : null,
+            );
+            // Turn start hi na ho to goal pause me na atke.
+            if (!started) await resumeYieldedGoal();
+            return;
+          }
+        } else if (["aage chalao", "resume karo", "chalao"].includes(lower)) {
+          // Paused goal live nahi hota — list se sabse naya paused
+          // goal resume karo. Paused goal na ho to normal chat.
+          const list = await api.goals.list();
+          const paused = list.goals.find((g) => g.status === "paused");
+          if (paused) {
+            const r = await api.goals.resume(paused.goal_id);
+            pinnedToBottomRef.current = true;
+            setChat((c) => [
+              ...c,
+              { role: "user", content: text },
+              {
+                role: "tool",
+                content: r.ok
+                  ? "Goal dobara chal raha hai — wahi se aage badha jahan ruka tha."
+                  : `Goal resume nahi ho paya (${r.error || "error"}). Goals page se resume kar sakte ho.`,
+              },
+            ]);
+            return;
+          }
+        }
+      } catch {
+        // Goal check fail — normal chat chalega, dead-end nahi.
+        yieldGoalRef.current = null;
+      }
+    }
     await startRun(
       composed, true, false, imageAttachments,
       quote
