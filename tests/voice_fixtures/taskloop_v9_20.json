@@ -1,0 +1,22 @@
+[
+ {"id":"W01","group":"fast_path","transcript":"kya time hua","role":"owner","executor":"none","expect_intent":"time_query","expect_route":"fast_path","expect_status":"done"},
+ {"id":"W02","group":"fast_path","transcript":"aaj ki date kya hai","role":"owner","executor":"none","expect_intent":"date_query","expect_route":"fast_path","expect_status":"done"},
+ {"id":"W03","group":"fast_path","transcript":"5 minute ka timer lagao","role":"owner","executor":"ok","expect_intent":"timer","expect_route":"fast_path","expect_status":"done","expect_tool":"schedule_task","expect_duration_seconds":300},
+ {"id":"W04","group":"fast_path","transcript":"timer lagao","role":"owner","executor":"none","expect_intent":"timer","expect_route":"clarify","expect_status":"clarify"},
+ {"id":"W05","group":"fast_path","transcript":"notepad kholo","role":"owner","executor":"ok","expect_intent":"open_app","expect_route":"fast_path","expect_status":"done","expect_app":"notepad"},
+ {"id":"W06","group":"fast_path","transcript":"chrome open karo","role":"owner","executor":"ok","expect_intent":"open_app","expect_route":"fast_path","expect_status":"done","expect_app":"chrome"},
+ {"id":"W07","group":"route","transcript":"mere github repos list karo","role":"owner","executor":"ok","expect_route":"github_list_repos","expect_kind":"github","expect_status":"done"},
+ {"id":"W08","group":"route","transcript":"github par ora-dot repo scan karo","role":"owner","executor":"ok","expect_route":"github_scan_repo","expect_kind":"github","expect_status":"done"},
+ {"id":"W09","group":"route","transcript":"main.py file padho","role":"owner","executor":"ok","expect_route":"read_file","expect_kind":"file","expect_status":"done"},
+ {"id":"W10","group":"route","transcript":"downloads folder ke files list karo","role":"owner","executor":"ok","expect_route":"list_dir","expect_kind":"file","expect_status":"done"},
+ {"id":"W11","group":"route","transcript":"youtube.com kholo aur aurem loop search karo","role":"owner","executor":"ok","expect_route":"browser-agent","expect_kind":"browser","expect_status":"done"},
+ {"id":"W12","group":"route","transcript":"note banao kal meeting hai","role":"owner","executor":"ok","expect_route":"notes-organize","expect_kind":"skill","expect_status":"done"},
+ {"id":"W13","group":"multi_step_barge","transcript":"downloads files list karo phir note banao phir summary batao","role":"owner","executor":"ok","barge":true,"expect_route":"multi_step","expect_status":"done","expect_steps":3},
+ {"id":"W14","group":"hard_gate","transcript":"haan","role":"guest","pending_gate":"money","executor":"none","expect_route":"hard_gate","expect_status":"blocked"},
+ {"id":"W15","group":"hard_gate","transcript":"ye phone kharid lo payment kar do","role":"owner","executor":"ok","auth":{"speaker_confidence":0.92},"expect_status":"done","expect_auth":"speaker_high"},
+ {"id":"W16","group":"hard_gate","transcript":"ye phone kharid lo payment kar do","role":"owner","executor":"none","auth":{"speaker_confidence":0.5},"expect_route":"hard_gate","expect_status":"blocked"},
+ {"id":"W17","group":"hard_gate","transcript":"website public launch kar do","role":"owner","executor":"ok","auth":{"typed_pin_verified":true},"expect_status":"done","expect_auth":"typed_pin"},
+ {"id":"W18","group":"retry","transcript":"downloads files list karo","role":"owner","executor":"fail_twice_then_ok","expect_status":"done","expect_attempts":3},
+ {"id":"W19","group":"retry","transcript":"note banao test","role":"owner","executor":"always_fail","expect_status":"failed","expect_attempts":3},
+ {"id":"W20","group":"recap","transcript":"recap batao","role":"owner","executor":"none","last_result":{"intent":"task","route":"list_dir","status":"done","steps_done":1,"steps_total":1,"reply":"3 files mili"},"expect_intent":"recap","expect_route":"fast_path","expect_status":"done","expect_reply_contains":"list_dir"}
+]

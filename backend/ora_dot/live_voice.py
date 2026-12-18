@@ -500,13 +500,15 @@ class LiveVoiceSession:
     events the handler must act on); completed utterances start a
     turn via :meth:`start_turn`, which runs in the background and
     posts its events (reply text, audio chunks, errors, latencies)
-    to :attr:`events` for the handler to send. Barge-in cancels the
-    turn task and the agent run behind it.
+    to :attr:`events` for the handler to send. Barge-in stops the
+    speech turn only — the task behind it is NOT cancelled (V9).
 
     Callbacks (all optional, all swallowed on error like voice.py):
-    ``on_stop_run`` — cancel the in-flight agent run (the handler
-    wires it to ``RunRegistry.request_stop``); ``on_playback_stop`` /
-    ``on_resume`` — the handler stops / restarts frontend playback.
+    ``on_playback_stop`` / ``on_resume`` — the handler stops /
+    restarts frontend playback. Barge-in stops the VOICE only
+    (V9, Teji 2026-12-18): it never cancels the running task, so
+    ``on_stop_run`` is accepted for compatibility and NOT called
+    on barge — explicit stop is the only task cancel.
     """
 
     def __init__(
@@ -540,6 +542,9 @@ class LiveVoiceSession:
         self.playback_rms: float = 0.0
         self.last_transcript: str | None = None
         self.last_reply: str | None = None
+        # V9 recap: pichle voice task-loop ka result (route/status/
+        # steps), "recap batao" isi se jawab deta hai.
+        self.last_task_result: dict | None = None
         self.failures: int = 0
         self._on_stop_run = on_stop_run
         self._on_playback_stop = on_playback_stop
@@ -709,11 +714,19 @@ class LiveVoiceSession:
         # STT ran before this call (in the handler), which stored its
         # timing on the session.
         stt_ms = float(getattr(self, "_last_stt_ms", 0.0) or 0.0)
-        # Lane B voice task-loop: intent -> route -> milestone.
-        # Fast-path / clarify / hard-gate command agent tak jaata hi
-        # nahi (guest ki haan approval nahi, owner ki bhi nahi —
-        # card tap hi approval hai); baaki kaam wahi purana agent
-        # path hai, sirf milestone events jud gaye hain.
+        # V9 voice task-loop: intent -> route -> milestone (pehla
+        # milestone turant, <=2s budget, at_ms sach timing).
+        # Time/date/stop/recap fast-path, clarify aur hard-gate
+        # agent tak jaata hi nahi (boli haan approval nahi; gate
+        # sirf owner HIGH speaker ya typed-PIN-verified flag se
+        # khulta hai). Timer/open-app fast intent hai par asal
+        # kaam agent ke tools (schedule_task / gui) se hoga —
+        # jhootha fast "ho gaya" nahi, isliye wo agent path par
+        # jaata hai.
+        # V7 speaker gate (main): gate laga ho to role aur
+        # confidence wahi se aata hai; mock embedding ka score
+        # hard-gate kabhi nahi kholta (fail closed). Gate na ho
+        # to settings wala injected confidence (purana behaviour).
         speaker_decision = None
         if self._speaker_gate is not None:
             speaker_decision = self._speaker_gate.authorize(
@@ -728,19 +741,39 @@ class LiveVoiceSession:
                 "detail": (f"{speaker_decision['mode']}/"
                            f"{speaker_decision['tier']}/"
                            f"{speaker_decision['reason']}")})
+        if speaker_decision is not None:
+            _conf = (speaker_decision.get("score")
+                     if speaker_decision.get("tier") == "HIGH"
+                     and not speaker_decision.get("mock") else None)
+        else:
+            _conf = self.settings.get("speaker_confidence")
+        auth = {
+            "speaker_confidence": _conf,
+            "typed_pin_verified":
+                self.settings.get("typed_pin_verified") is True,
+        }
         plan = voice_task_loop.plan_voice_command(
             transcript,
             role=(speaker_decision["role"] if speaker_decision
-                  else str(self.settings.get("role") or "owner")))
-        for kind, detail in (("intent", plan["intent"]),
-                             ("routed", plan["route"])):
+                  else str(self.settings.get("role") or "owner")),
+            auth=auth)
+
+        def _milestone(kind, detail):
             self.events.put_nowait({
                 "type": "voice_milestone", "kind": kind,
-                "detail": detail})
+                "detail": detail,
+                "at_ms": round(
+                    (time.monotonic() - t_think0) * 1000.0, 1)})
+
+        _milestone("intent", plan["intent"])
+        _milestone("routed", plan["route"])
+        short_circuit = plan["route"] in ("clarify", "hard_gate") \
+            or (plan["route"] == "fast_path" and not plan["steps"])
         if speaker_decision is not None \
                 and not speaker_decision["allowed"]:
             # Guest personal / hard-gate / guest haan: agent chalta
             # hi nahi, saaf refusal bolta hai.
+            short_circuit = True
             if speaker_decision["reason"] == "guest_haan_not_approval":
                 reply = ("Guest ki boli hui haan approval nahi hai. "
                          "Approval card par tap karo, tabhi aage "
@@ -755,21 +788,17 @@ class LiveVoiceSession:
                          "General sawal pooch sakte ho.")
             result = {"reply": reply, "status": "done",
                       "conversation_id": self.conversation_id}
-            self.events.put_nowait({
-                "type": "voice_milestone", "kind": "final",
-                "detail": "speaker_refused"})
-        elif plan["route"] in ("fast_path", "clarify", "hard_gate"):
+            _milestone("final", "speaker_refused")
+        elif short_circuit:
             out = voice_task_loop.run_voice_command(
-                transcript, role=plan["role"], executor=None)
+                transcript, role=plan["role"], executor=None,
+                auth=auth, last_result=self.last_task_result)
+            self.last_task_result = out
             result = {"reply": out["reply"], "status": "done",
                       "conversation_id": self.conversation_id}
-            self.events.put_nowait({
-                "type": "voice_milestone", "kind": "final",
-                "detail": out["status"]})
+            _milestone("final", out["status"])
         else:
-            self.events.put_nowait({
-                "type": "voice_milestone", "kind": "executing",
-                "detail": plan["route"]})
+            _milestone("executing", plan["route"])
             result = None
         try:
             if result is None:
@@ -782,6 +811,21 @@ class LiveVoiceSession:
             self.active_run_id = None
             return
         self.active_run_id = None
+        if result is not None and not short_circuit:
+            _status = (result.get("status")
+                       if isinstance(result, dict) else None)
+            _reply = (result.get("reply")
+                      if isinstance(result, dict) else None)
+            _done = bool(_reply) and _status not in (
+                "cancelled", "failed")
+            self.last_task_result = {
+                "intent": plan["intent"], "route": plan["route"],
+                "status": "done" if _done else "failed",
+                "steps_done": len(plan["steps"]) if _done else 0,
+                "steps_total": len(plan["steps"]),
+                "reply": _reply or "Agent jawab nahi de paya.",
+            }
+            _milestone("final", self.last_task_result["status"])
         think_ms = (time.monotonic() - t_think0) * 1000.0
         reply = (result or {}).get("reply") if isinstance(result, dict) else None
         status = (result or {}).get("status") if isinstance(result, dict) else None
@@ -951,18 +995,15 @@ class LiveVoiceSession:
     # -- barge-in callbacks ---------------------------------------------
 
     def _on_gate_trip(self) -> None:
-        """Stage 1 tripped: stop the agent run and the playback at
-        once, then wait for the stage-2 confirm."""
+        """Stage 1 tripped: stop the VOICE (speech turn + playback)
+        at once, then wait for the stage-2 confirm. V9: barge task
+        cancel NAHI karta — ``on_stop_run`` (agent run kill) yahan
+        call nahi hota; running task chalta rehta hai, cancel sirf
+        explicit stop se hota hai."""
         self.state = STATE_CONFIRMING
         self.detector.reset()
         if self._turn_task is not None and not self._turn_task.done():
             self._turn_task.cancel()
-        if self._on_stop_run is not None:
-            # A bad hook never breaks the audio loop. The hook is an
-            # arbitrary caller-supplied callback, so its failure
-            # modes are unbounded by construction.
-            with contextlib.suppress(Exception):
-                self._on_stop_run()
         if self._on_playback_stop is not None:
             with contextlib.suppress(Exception):
                 self._on_playback_stop()
