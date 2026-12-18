@@ -103,7 +103,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from . import silero_vad
+from . import silero_vad, tts_expression
 from .voice import BargeInController, pcm16_rms
 from .voice_settings import REPLY_LANGUAGES
 
@@ -784,7 +784,20 @@ class PiperEngine:
                 retryable=False)
         return model, config
 
-    def synthesize(self, text: str, voice_id: str) -> bytes:
+    def build_command(self, voice_id: str, preset, out_path: str):
+        """Piper CLI command; V5 preset speed/pause ride as
+        --length-scale / --sentence-silence (pitch is PCM-side)."""
+        model = self.voices_dir / f"{voice_id}.onnx"
+        config = self.voices_dir / f"{voice_id}.onnx.json"
+        cmd = [self.binary, "--model", str(model), "--config",
+               str(config), "--output_file", out_path]
+        if preset is not None:
+            cmd += ["--length-scale", f"{preset.length_scale:.6f}",
+                    "--sentence-silence", f"{preset.pause_s:.3f}"]
+        return cmd
+
+    def synthesize(self, text: str, voice_id: str,
+                   preset=None) -> bytes:
         if not self.binary:
             raise VoiceError(
                 "Piper is not installed",
@@ -799,8 +812,11 @@ class PiperEngine:
         model, config = self._voice_files(voice_id)
         with tempfile.TemporaryDirectory() as tmp:
             out_path = str(Path(tmp) / "reply.wav")
-            cmd = [self.binary, "--model", str(model), "--config",
-                   str(config), "--output_file", out_path]
+            cmd = self.build_command(voice_id, preset, out_path)
+            # _voice_files may have resolved the sole downloaded
+            # voice (Rohan) — keep that model/config, not voice_id's.
+            cmd[cmd.index("--model") + 1] = str(model)
+            cmd[cmd.index("--config") + 1] = str(config)
             try:
                 # No visible console for the Piper binary.
                 # PYTHONUTF8: the Piper CLI is a Python program that
@@ -1013,17 +1029,36 @@ class LiveTtsAdapter:
     def __init__(self, engine) -> None:
         self._engine = engine
         self.engine_name = engine.describe.get("engine", "local-tts")
+        # V5: one normalizer per adapter so the <=3 LU jump clamp
+        # works across consecutive replies, not just inside one.
+        self._loudness = tts_expression.LoudnessNormalizer()
+        self.last_emotion = "neutral-warm"
 
     def synthesize(self, text: str, voice: str, language: str):
         voice_id = resolve_tts_voice(
             language if language in REPLY_LANGUAGES else "en")
-        wav = self._engine.synthesize(text, voice_id)
-        # Piper medium voices (Rohan) output 22050 Hz WAV; the live
-        # protocol is 16000 Hz PCM16 — resample locally, never refuse.
-        pcm = wav_to_pcm16(wav, resample=True)
-        step = SAMPLE_RATE  # ~0.5 s of PCM16 per chunk
-        for i in range(0, len(pcm), step):
-            yield pcm[i:i + step]
+        # V5 expression: emotion preset + max one filler, then
+        # streaming chunks (first <=42 chars) synthesized one by
+        # one so first audio plays before the rest exists.
+        emotion = tts_expression.detect_emotion(text)
+        self.last_emotion = emotion
+        preset = tts_expression.PRESETS[emotion]
+        spoken = tts_expression.add_filler(text, emotion=emotion)
+        for chunk in tts_expression.split_streaming_chunks(spoken):
+            try:
+                wav = self._engine.synthesize(chunk, voice_id,
+                                              preset=preset)
+            except TypeError:
+                wav = self._engine.synthesize(chunk, voice_id)
+            # Piper medium voices (Rohan) output 22050 Hz WAV; the
+            # live protocol is 16000 Hz PCM16 — resample locally.
+            pcm = wav_to_pcm16(wav, resample=True)
+            pcm = tts_expression.pitch_shift_pcm(
+                pcm, preset.pitch_semitones)
+            pcm = self._loudness.normalize_pcm(pcm)
+            step = SAMPLE_RATE  # ~0.5 s of PCM16 per chunk
+            for i in range(0, len(pcm), step):
+                yield pcm[i:i + step]
 
 
 def wire_live_engines(data_dir, registry=None, register=None) -> bool:
