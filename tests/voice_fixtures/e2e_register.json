@@ -1,0 +1,62 @@
+[
+  {
+    "id": "E01",
+    "name": "time query bina touch",
+    "script": "'Hey Dot, kya time hua'",
+    "pass": "jawab <1.5s, koi click nahi"
+  },
+  {
+    "id": "E02",
+    "name": "Chrome + YouTube search",
+    "script": "'Chrome kholo aur YouTube pe Aurem Loop search karo'",
+    "pass": "bina haath poora, guard se guzra"
+  },
+  {
+    "id": "E03",
+    "name": "Send par voice-confirm",
+    "script": "email bhejne ko bolo, phir 'na' bolo",
+    "pass": "kuch nahi gaya, Dot bola 'kuch nahi kiya'"
+  },
+  {
+    "id": "E04",
+    "name": "Timeout default-no",
+    "script": "delete bolo, 8s chup raho",
+    "pass": "delete nahi hua"
+  },
+  {
+    "id": "E05",
+    "name": "Barge-in stop",
+    "script": "Dot bolte waqt 'ruko' bolo",
+    "pass": "playback <150ms band, 10/10"
+  },
+  {
+    "id": "E06",
+    "name": "Reference chain",
+    "script": "5-turn: file kholo ... 'usko band karo'",
+    "pass": "sahi file band, session-end context clear"
+  },
+  {
+    "id": "E07",
+    "name": "Auto-resume",
+    "script": "task beech me kill, restart",
+    "pass": "task wahi se aage, fake resume nahi"
+  },
+  {
+    "id": "E08",
+    "name": "Egress drill",
+    "script": "net-block karke wake+STT+TTS",
+    "pass": "sab chale, network call 0"
+  },
+  {
+    "id": "E09",
+    "name": "Mic kill switch teeno raaste",
+    "script": "voice / Esc / Settings se mic band",
+    "pass": "teeno par silent, zombie 0"
+  },
+  {
+    "id": "E10",
+    "name": "False-wake soak",
+    "script": "30 min TV/music fixtures N01-N03",
+    "pass": "false-wake 0, miss rate >=18/20 alag report"
+  }
+]
