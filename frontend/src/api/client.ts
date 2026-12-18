@@ -2191,21 +2191,6 @@ export const api = {
         { method: "POST", body: JSON.stringify({ confirm_name }) },
       ),
   },
-  autonomyPack: {
-    get: () =>
-      req<{ settings: AutonomySettings; hard_gates: Record<string, string> }>(
-        "/api/autonomy/settings",
-      ),
-    update: (body: {
-      mode?: AutonomySettings["mode"];
-      kill_switch?: boolean;
-      caps?: Record<string, number>;
-    }) =>
-      req<{ ok: boolean; settings?: AutonomySettings; error?: string }>(
-        "/api/autonomy/settings",
-        { method: "PUT", body: JSON.stringify(body) },
-      ),
-  },
   // Browser agent: start a run, poll it, give a secret for one
   // run, resume after approval, stop it.
   browserAgent: {
@@ -2973,6 +2958,24 @@ export const api = {
         "/api/autonomy/mode",
         { method: "PUT", body: JSON.stringify({ mode }) },
       ),
+    // Autonomy Pack (A0): mode/kill-switch/caps + daily digest.
+    // Pill wala mode aur pack mode ek hi namespace me hain.
+    pack: {
+      get: () =>
+        req<{ settings: AutonomySettings; hard_gates: Record<string, string> }>(
+          "/api/autonomy/settings",
+        ),
+      update: (body: {
+        mode?: AutonomySettings["mode"];
+        kill_switch?: boolean;
+        caps?: Record<string, number>;
+      }) =>
+        req<{ ok: boolean; settings?: AutonomySettings; error?: string }>(
+          "/api/autonomy/settings",
+          { method: "PUT", body: JSON.stringify(body) },
+        ),
+      digest: () => req<{ digest: unknown }>("/api/autonomy/digest"),
+    },
   },
   // Model integrity (v2 item 9.10): pin the digest Ollama reports for
   // a trusted model, verify it again before every load. A mismatch

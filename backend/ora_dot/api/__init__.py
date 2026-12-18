@@ -2355,6 +2355,15 @@ def get_autonomy_endpoint(request: Request):
             "modes": list(autonomy.MODES)}
 
 
+@settings_router.get("/api/autonomy/digest")
+def get_autonomy_digest_endpoint(request: Request):
+    """§6 daily digest base — auto-ops, breaker, undo-window,
+    evidence-tier label. Read-only; lanes flags OFF hi rehte hain."""
+    from .. import autonomy_wiring
+    root = Path(_settings(request).data_dir) / "autonomy"
+    return {"digest": autonomy_wiring.daily_digest(_db(request), root)}
+
+
 @settings_router.put("/api/autonomy/settings")
 def update_autonomy_endpoint(body: AutonomyUpdate, request: Request):
     if not access.is_desktop(request):
