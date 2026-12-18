@@ -1,0 +1,113 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import App from "./App";
+import { installHealthyFetch } from "./test/mockFetch";
+
+// Teji, 2026-12-17 22:44 (screenshot, red crosses + green box):
+// 1. Generating ke neeche wali 3 step bars (Queued / Reading
+//    documents / Generating) REMOVE. Bottom token-usage bar alag
+//    hai — use nahi chhedna.
+// 2. Right side wala "Stop" text button REMOVE; stop emoji button
+//    "Generating" wording ke bilkul right, same line par.
+// 3. Teddy (reply-robo) neeche — Generating wording ke bilkul
+//    upar, dock ke andar; thread me door akela nahi.
+
+function mockResponse(body: unknown): Response {
+  return {
+    ok: true,
+    status: 200,
+    clone: () => mockResponse(body),
+    json: async () => body,
+  } as Response;
+}
+
+function runBody() {
+  return {
+    run_id: "r1",
+    conversation_id: "c1",
+    status: "running",
+    stage: "generating",
+    stage_label: "Generating",
+    created_at: "2026-12-17T22:44:00Z",
+    stage_at: {},
+    partial_reply: "",
+    ttft_ms: null,
+    total_ms: null,
+    first_token_at: null,
+    context_usage: null,
+    result: null,
+  };
+}
+
+describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
+  let stopCalls: string[] = [];
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    stopCalls = [];
+    installHealthyFetch();
+    const healthy = globalThis.fetch;
+    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      const raw =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.pathname
+            : input.url;
+      const path = raw.split("?")[0];
+      if (path === "/api/chat") return mockResponse(runBody());
+      if (path === "/api/chat/runs/r1/stop") {
+        stopCalls.push(path);
+        return mockResponse({ ok: true });
+      }
+      if (path === "/api/chat/runs/r1") return mockResponse(runBody());
+      return healthy(input as never, init as never);
+    };
+  });
+  afterEach(() => cleanup());
+
+  async function startRun() {
+    render(<App />);
+    const input = (await screen.findByLabelText("Ask Dot")) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "go" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    return screen.findByTestId("generating-dock");
+  }
+
+  it("3 step bars gayab hain dock se", async () => {
+    const dock = await startRun();
+    expect(dock.querySelector(".bar")).toBeNull();
+  });
+
+  it("Stop emoji button Generating ke right, same line par; purana text button nahi", async () => {
+    const dock = await startRun();
+    const stop = screen.getByRole("button", { name: "Stop" });
+    // Emoji wala button, "Stop" text wala nahi.
+    expect(stop.textContent).toContain("🛑");
+    expect(stop.textContent?.trim()).not.toBe("Stop");
+    expect(stop.getAttribute("aria-label")).toBe("Stop");
+    // Same line: button aur Generating label ek hi head row me.
+    const head = stop.parentElement;
+    expect(head?.textContent).toContain("Generating");
+    expect(dock.contains(stop)).toBe(true);
+    // Click wahi stop function chalata hai.
+    fireEvent.click(stop);
+    await waitFor(() => expect(stopCalls).toEqual(["/api/chat/runs/r1/stop"]));
+  });
+
+  it("teddy dock me Generating ke bilkul upar hai, thread me nahi", async () => {
+    const dock = await startRun();
+    const teddy = dock.querySelector('[data-testid="reply-robo"]');
+    expect(teddy).toBeTruthy();
+    const label = Array.from(dock.querySelectorAll("b")).find(
+      (b) => b.textContent === "Generating",
+    );
+    expect(label).toBeTruthy();
+    // Teddy Generating se pehle (upar) aata hai.
+    expect(
+      teddy!.compareDocumentPosition(label!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const thread = screen.getByRole("log", { name: "Chat history" });
+    expect(thread.querySelector('[data-testid="reply-robo"]')).toBeNull();
+  });
+});

@@ -557,20 +557,24 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 .running .step { flex: 1; font-size: 14px; min-width: 0; }
 .running .step small { display: block; color: var(--muted); }
+/* Teji 2026-12-17 22:44: teddy Generating ke bilkul upar,
+ * stop emoji button Generating ke right same line par.
+ * Colours wahi purane vars — koi colour change nahi. */
+.generating-teddy { display: block; margin-bottom: 2px; }
+.generating-head { display: flex; align-items: center; gap: 8px; }
 .stop {
   background: var(--card);
   border: 1px solid var(--ink);
   color: var(--ink);
   font-weight: 600;
-  padding: 8px 14px;
-  min-height: var(--btn-h-lg);
+  padding: 6px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
 }
-.bar { display: flex; gap: 6px; margin-top: 8px; }
-.bar span { flex: 1; height: 4px; background: var(--line); border-radius: 4px; }
-.bar span.done { background: var(--accent); }
-.bar span.now { background: var(--running); box-shadow: 0 0 0 2px var(--accent-soft); }
 /* Generating dock (Teji, 2026-12-16): the status bar sticks to the
  * bottom card, outside the scrolling thread — the chat above it
  * scrolls free while Dot works. Existing vars only, no new colour. */
