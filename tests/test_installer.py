@@ -380,3 +380,39 @@ def test_watchdog_oneshot_backup_hang_gate():
     assert "dot-status.json" in w
     # No shipped-file reference that the installer does not ship.
     assert "dot-tray.ps1" not in w
+
+
+def test_watchdog_register_handles_pythonw_firewall_block():
+    # Dec 17 08:52 EST proof: Windows Firewall Block rules for
+    # pythonw.exe made the public/phone link 502 while local health
+    # stayed green (127.0.0.1 bypasses inbound rules), so the watchdog
+    # saw a healthy Dot and never fixed the real break. Fresh install
+    # must handle it: -Register ensures an inbound Allow rule scoped
+    # to the venv pythonw.exe + TCP 8898 and removes Block rules for
+    # that exact program; -Unregister removes our rule. Firewall
+    # changes need admin, installer is user-level: failure is logged
+    # and non-fatal (local-only use still works), never a failed
+    # install and never a silent skip.
+    w = (INSTALLER_DIR / "watchdog.ps1").read_text(encoding="utf-8")
+    assert "Ensure-FirewallRule" in w
+    assert "New-NetFirewallRule" in w
+    assert "ORA Dot (pythonw)" in w
+    assert "-LocalPort 8898" in w
+    assert "-Protocol TCP" in w
+    assert "-Direction Inbound" in w
+    # Block rules for our exact venv pythonw are removed, not just
+    # outvoted (Block wins over Allow in Windows Firewall).
+    assert "Get-NetFirewallRule" in w
+    assert "Remove-NetFirewallRule" in w
+    assert "-Action Block" in w or "Action -eq 'Block'" in w
+    # Register calls it, unregister cleans our rule up.
+    assert w.index("Ensure-FirewallRule") < w.index("Register-ScheduledTask")
+    assert "Remove-FirewallRule" in w
+    # Non-fatal + logged: the ensure body is try/catch with a Log line.
+    body = w[w.index("function Ensure-FirewallRule"):]
+    body = body[: body.index("\n}\n")]
+    assert "try" in body and "catch" in body
+    assert "firewall" in body.lower() and "Log" in body
+    # No broad rule: never allow all programs / all ports.
+    assert "-Program Any" not in w
+    assert "-LocalPort Any" not in w

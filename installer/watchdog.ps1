@@ -148,14 +148,60 @@ function Restart-Dot($code) {
   return $false
 }
 
+# Firewall: Windows pythonw.exe par Block rule laga de to phone/public
+# link 502 ho jata hai, par local health (127.0.0.1) green rehti hai -
+# watchdog ko Dot healthy dikhta hai, asal break kabhi fix nahi hota
+# (Dec 17 08:52 EST proof). -Register isliye venv pythonw ke Block
+# rules hatata hai (Block, Allow ko hara deta hai) aur TCP 8898 ke
+# liye scoped Allow rule banata hai. Firewall badalna admin ka kaam
+# hai, installer user-level hai: fail ho to log me sach likho, install
+# fail mat karo - local Dot phir bhi chalega.
+function Ensure-FirewallRule {
+  try {
+    $pyw = Join-Path $InstallDir 'venv\Scripts\pythonw.exe'
+    if (-not (Test-Path $pyw)) {
+      Log 'firewall: venv pythonw nahi mila, rule skip'
+      return
+    }
+    try {
+      Get-NetFirewallRule -Direction Inbound -Action Block -ErrorAction Stop | ForEach-Object {
+        $prog = ($_ | Get-NetFirewallApplicationFilter).Program
+        if ($prog -and $prog -ieq $pyw) {
+          $_ | Remove-NetFirewallRule
+          Log "firewall: pythonw Block rule hataya ($($_.DisplayName))"
+        }
+      }
+    } catch {
+      Log "firewall: Block rule check fail: $($_.Exception.Message)"
+    }
+    $existing = Get-NetFirewallRule -DisplayName 'ORA Dot (pythonw)' -ErrorAction SilentlyContinue
+    if (-not $existing) {
+      New-NetFirewallRule -DisplayName 'ORA Dot (pythonw)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8898 -Program $pyw -Profile Private,Public | Out-Null
+      Log 'firewall: ORA Dot (pythonw) Allow rule banaya (TCP 8898)'
+    }
+  } catch {
+    Log "firewall: Allow rule nahi ban paya (admin chahiye hoga): $($_.Exception.Message) - local Dot chalega, phone/public link block ho sakta hai"
+  }
+}
+
+function Remove-FirewallRule {
+  try {
+    Get-NetFirewallRule -DisplayName 'ORA Dot (pythonw)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  } catch {
+    Log "firewall: Allow rule hatana fail: $($_.Exception.Message)"
+  }
+}
+
 # Installer hooks: -Register dono tasks banata hai, -Unregister hatata hai.
 if ($Register -or $Unregister) {
   try {
     if ($Unregister) {
       Unregister-ScheduledTask -TaskName 'ORA Dot Watchdog' -Confirm:$false -ErrorAction SilentlyContinue
       Unregister-ScheduledTask -TaskName 'ORA Dot Watchdog Loop' -Confirm:$false -ErrorAction SilentlyContinue
+      Remove-FirewallRule
       exit 0
     }
+    Ensure-FirewallRule
     $self = Join-Path $InstallDir 'watchdog.ps1'
     # Task 1: one-shot backup - boot (S4U, login se pehle) + logon + har 1 min.
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$self`""
