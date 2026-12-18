@@ -111,6 +111,7 @@ from . import (
     persistence,
     scheduler,
     sentinel_hooks,
+    shell_envelope,
     shell_run,
     takeover,
     task_grants,
@@ -1516,6 +1517,9 @@ def _shell(db: Database, settings: Settings, args: dict) -> dict:
     # retried (fix_bot.py safety rule; approval gate untouched).
     if fix_bot.is_shell_mangling(r):
         r = fix_bot.retry_shell_mangling(settings, command, args, r)
+    # S2 standard envelope (exit_code propagated, error_class, head/
+    # tail) — result ke saath hamesha, taaki fail kabhi silent na ho.
+    r["envelope"] = shell_envelope.envelope_from_result(r)
     # Keep the model's context small: the combined `output` is the
     # answer; stdout is only repeated when stderr is also there.
     if not r.get("stderr"):
