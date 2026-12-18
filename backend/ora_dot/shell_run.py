@@ -509,7 +509,17 @@ def normalize_windows_command(command: str, shell: str = "auto",
         changed = changed or seg_changed
         translated.append((sep, new_segment))
     ps_syntax = looks_like_powershell(command)
-    if not changed and not ps_syntax:
+    # Semicolon chain (approval #151/#152, 2026-12-18): quotes ke
+    # bahar ka `;` PowerShell/bash ka separator hai, cmd.exe ka nahi
+    # — cmd me wo argument ban jata hai ("Unknown option:
+    # --version;"). Plain exe chain me na Unix translation hota hai
+    # na PowerShell syntax, isliye pehle wo auto (cmd) me reh jati
+    # thi. _split_separators quotes ke andar ka `;` pehle hi alag
+    # rakhta hai (python -c "a;b" chain nahi hai); aakhir me chipka
+    # `;` bhi separator hi hai, argument nahi.
+    semicolon_chain = any(sep == ";" for sep, _ in translated) \
+        or command.rstrip().endswith(";")
+    if not changed and not ps_syntax and not semicolon_chain:
         return {"ok": True, "command": command, "shell": shell,
                 "changed": command != original}
     if any(sep == "&" for sep, _ in translated):
