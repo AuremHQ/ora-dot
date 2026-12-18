@@ -854,6 +854,22 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "github_create_repo",
+            "description": "Create a NEW repository in the AuremHQ GitHub organisation (e.g. a new project like 'legacy-convert'). Private by default — public only when the user clearly asks for public. A change — the user approves the exact repo name + visibility on a card before anything runs. The repo is created with a README and a main branch so code can be pushed into it. If the saved GitHub token lacks the Repository creation permission, the tool fails closed and returns setup_steps naming the exact permission to add — tell the user those steps, never claim the repo was created. Never invent a repo URL — report exactly what the tool returns.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "description": "The new repository name, one name e.g. 'legacy-convert' — no slashes or spaces."},
+                    "description": {"type": "string", "description": "Optional one-line description of the project."},
+                    "visibility": {"type": "string", "description": "Exactly 'private' (default) or 'public'. Public only when the user clearly asked for a public repo."},
+                },
+                "required": ["repo"],
+            },
+        },
+    },
 ]
 
 
@@ -1851,6 +1867,35 @@ def _github_set_repo_visibility(db: Database, settings: Settings,
         str(args.get("visibility", "") or ""))
 
 
+# Lane 4 (2026-12-18): GitHub CREATE-repo tool. Same write route
+# as the visibility tool above: vault PAT only (never env), no
+# vault token -> plain "not connected", zero API calls. The
+# client locks the org to AuremHQ, defaults private, and fails
+# closed with CREATE_SETUP_STEPS when the PAT lacks the
+# Repository creation permission (today's documented PAT does).
+# Approval gating is not in this handler: the tool is in
+# gates.MUTATING_TOOLS + NEVER_AUTO_RUN, so a chat call holds
+# for Teji's approval card in every autonomy mode, and it is in
+# SCHEDULE_HELD_TOOLS, so a scheduled run never executes it.
+
+def _github_create_repo(db: Database, settings: Settings,
+                        args: dict) -> dict:
+    from . import vault as _vault
+
+    token = _vault.get_github_token(db, settings.data_dir)
+    if token is not None:
+        credential_check.touch_used(db, _vault.GITHUB_TOKEN_SITE)
+    if token is None:
+        return {"ok": False,
+                "error": "GitHub not connected — no token in the vault, "
+                         "so the GitHub create-repo tool cannot run",
+                "not_connected": True}
+    return github.GitHubClient(settings, token=token).create_repo(
+        str(args.get("repo", "") or ""),
+        description=str(args.get("description", "") or ""),
+        visibility=str(args.get("visibility", "") or "private"))
+
+
 _HANDLERS = {
     "read_file": _read_file,
     "write_file": _write_file,
@@ -1901,6 +1946,7 @@ _HANDLERS = {
     "github_get_repo": _github_get_repo,
     "github_scan_repo": _github_scan_repo,
     "github_set_repo_visibility": _github_set_repo_visibility,
+    "github_create_repo": _github_create_repo,
 }
 
 
@@ -2084,6 +2130,10 @@ SCHEDULE_HELD_TOOLS = {"browser_click", "browser_fill",
                        # draft instead (the approval card is Teji's
                        # standing rule; no standing grant, ever).
                        "github_set_repo_visibility",
+                       # Lane 4 (2026-12-18): creating a repo is
+                       # a public, external change — same rule,
+                       # held for review, approval card lazmi.
+                       "github_create_repo",
                        # Phase 4 (connected apps): creating a
                        # calendar event writes to the user's real
                        # Google Calendar — an external change an

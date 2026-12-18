@@ -11,7 +11,13 @@ plain steps to give Dot org access, so Dot can answer that itself
 instead of refusing. Write (T5-write): change one repo's visibility
 (public <-> private), approval-gated in tools.py, confirming the
 current visibility with a read first so a no-op never sends a
-write. The token is read from ``Settings.github_token``
+write. Create (2026-12-18, lane 4): make ONE new repo in the
+AuremHQ org, private by default, approval-gated the same way.
+Creating needs a PAT permission the documented Dot PAT does not
+have yet (Repository creation read/write — Contents + Pull
+requests on ora-dot alone gets a 403), so a refusal carries
+CREATE_SETUP_STEPS naming the exact missing permission instead
+of a false success. The token is read from ``Settings.github_token``
 (env ``GITHUB_TOKEN``, see config.py) for reads; the write path
 takes an explicit token — the PAT from the vault (vault.py) —
 passed as ``token=`` so an env token can never stand in for it.
@@ -73,6 +79,33 @@ SETUP_STEPS = [
     "chat",
     "If the org asks for approval, get the token approved by the AuremHQ org owner, "
     "then have Dot scan again",
+]
+
+# Repo CREATE needs a permission the read/scan + draft-PR PAT does
+# not carry: Contents + Pull requests read/write on ora-dot alone
+# (sentinel_github.WRITE_SETUP_STEPS) gets a 403 from
+# POST /orgs/AuremHQ/repos. Carried in every create refusal so Dot
+# tells Teji the exact missing link instead of refusing vaguely.
+CREATE_SETUP_STEPS = [
+    "GitHub par Dot wala fine-grained token kholo: "
+    "https://github.com/settings/personal-access-tokens "
+    "(naya banana hai to /new, Resource owner AuremHQ organisation)",
+    "Permissions me Repository creation: Read and write ON karo "
+    "(yehi permission naya repo banati hai; agar ye option na "
+    "dikhe to Administration: Read and write — wo zyada bada "
+    "hai, repo delete bhi kar sakta hai, isliye Repository "
+    "creation pehle pasand karo)",
+    "Repository access me All repositories rakho (naya repo "
+    "abhi exist nahi karta, sirf ora-dot selected token use "
+    "nahi bana sakta); Contents + Pull requests read/write "
+    "pehle jaise rehne do taaki draft PR lane chalta rahe",
+    "Agar org approval maange to AuremHQ org owner se approve "
+    "karwao, phir token Dot ko do: request_credential card "
+    "(service github, kind pat) ya Settings Secrets/vault me "
+    "github.com naam se — token chat me kabhi mat bhejo",
+    "Phir Dot ko dobara bolo repo banane ko; approval card par "
+    "exact naam + private/public dikhega, approve karne par hi "
+    "repo banega",
 ]
 
 _SCAN_ACTIONS = ("tree", "file", "search", "batch")
@@ -243,11 +276,11 @@ class GitHubClient:
                     "error": f"could not reach GitHub: {e}"}
         if not isinstance(data, (dict, list)):
             data = {}
-        if status == 200:
+        if status in (200, 201):
             return {"ok": True, "data": data,
                     "authenticated": token is not None}
         if status == 401 and token is not None:
-            return {"ok": False, "auth_failed": True,
+            return {"ok": False, "auth_failed": True, "status": status,
                     "error": "github token expired/invalid — GitHub "
                              "rejected it (401). Save a new token in the "
                              "card; GitHub work is paused until then",
@@ -264,7 +297,7 @@ class GitHubClient:
                                  "The steps for giving a token are in setup_steps; "
                                  "tell the user those",
                         "setup_steps": list(SETUP_STEPS)}
-            return {"ok": False, "auth_failed": True,
+            return {"ok": False, "auth_failed": True, "status": status,
                     "error": "github token expired/invalid ya "
                              "permission is insufficient — GitHub refused access "
                              f"({status}): the token cannot see this "
@@ -290,6 +323,14 @@ class GitHubClient:
         message = ""
         if isinstance(data, dict):
             message = str(data.get("message", "") or "")[:200]
+            # 422 carries the real reason in errors[] (e.g. repo
+            # name already exists) — surface it, capped, so the
+            # model reports GitHub's words, not a bare status.
+            for err in data.get("errors") or []:
+                if isinstance(err, dict) and err.get("message"):
+                    message = (f"{message} "
+                               f"{str(err['message'])[:200]}").strip()
+                    break
         detail = f": {message}" if message else ""
         return {"ok": False,
                 "error": f"GitHub request failed ({status}){detail}"}
@@ -624,3 +665,65 @@ class GitHubClient:
                              "for this repository"}
         return {"ok": True, "repository": _repo_view(data),
                 "previous_visibility": previous}
+
+    def create_repo(self, name: str, description: str = "",
+                    visibility: str = "private") -> dict:
+        """Create ONE new repository in the AuremHQ org.
+
+        Org is hardcoded (ORG) — no call can create a repo
+        anywhere else, whatever name is passed. Private is the
+        default; public only when visibility says so exactly.
+        ``auto_init`` gives the new repo a README + main branch,
+        so Dot can push a project into it straight away instead
+        of hitting an empty-repo wall. Approval gating is not
+        here: the tool is in gates.MUTATING_TOOLS +
+        NEVER_AUTO_RUN, so a chat call opens Teji's approval
+        card before this handler ever runs, and a scheduled run
+        holds it for review (tools.SCHEDULE_HELD_TOOLS).
+
+        A 403 means the PAT lacks the create permission (the
+        documented Dot PAT — Contents + Pull requests on
+        ora-dot — does not have it): fail closed, no repository
+        in the result, and CREATE_SETUP_STEPS names the exact
+        permission Teji must add. A 422 (name already exists)
+        reports GitHub's own words via _request.
+        """
+        name = (name or "").strip()
+        if not _valid_repo_name(name):
+            return {"ok": False,
+                    "error": "a repository name is one name, e.g. "
+                             "'legacy-convert' — no slashes, "
+                             "spaces or '..'"}
+        if visibility not in ("public", "private"):
+            return {"ok": False,
+                    "error": "visibility must be 'public' or 'private'"}
+        if self._token() is None:
+            return self._not_connected("write")
+        payload = {"name": name,
+                   "private": visibility == "private",
+                   "auto_init": True}
+        description = (description or "").strip()[:350]
+        if description:
+            payload["description"] = description
+        result = self._request(
+            "POST", f"{API_BASE}/orgs/{ORG}/repos", payload)
+        if not result.get("ok"):
+            if result.get("status") == 403:
+                # _request attached the read/scan steps; a create
+                # refusal must name the CREATE permission instead.
+                result = dict(result)
+                result["setup_steps"] = list(CREATE_SETUP_STEPS)
+                result["error"] = (
+                    "GitHub ne repo banane se mana kiya — Dot ke "
+                    "token me Repository creation permission nahi "
+                    "hai (sirf Contents + Pull requests se naya "
+                    "repo nahi banta). Repo NAHI bana. Exact "
+                    "steps setup_steps me hain; user ko wohi batao")
+            return result
+        data = result["data"]
+        if not isinstance(data, dict) or not data.get("name"):
+            return {"ok": False,
+                    "error": "GitHub returned an unexpected answer "
+                             "for this repository"}
+        return {"ok": True, "repository": _repo_view(data),
+                "created": True}

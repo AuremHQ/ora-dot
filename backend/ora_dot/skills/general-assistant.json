@@ -40,6 +40,7 @@
     "github_get_repo",
     "github_scan_repo",
     "github_set_repo_visibility",
+    "github_create_repo",
     "browser_snapshot",
     "browser_wait",
     "browser_click",

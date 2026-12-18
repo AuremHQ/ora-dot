@@ -252,6 +252,15 @@ _TOOL_CAPABILITY_WORDS = {
                                   "change, so it opens an approval card "
                                   "first and runs only after the user "
                                   "approves that exact change",
+    "github_create_repo": "create a new repository in the AuremHQ "
+                          "GitHub organisation, private by default "
+                          "(public only when clearly asked) — a "
+                          "change, so it opens an approval card "
+                          "first and runs only after the user "
+                          "approves the exact name and visibility; "
+                          "needs the token's Repository creation "
+                          "permission, and says so plainly with "
+                          "setup steps when that is missing",
     "delete_file": "delete files (needs two separate confirmations "
                    "from the user)",
     "gui_move": "move the mouse",
