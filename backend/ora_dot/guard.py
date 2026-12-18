@@ -63,6 +63,18 @@ def is_protected(settings, resolved: Path) -> bool:
         return False
 
 
+def _protected_basename(settings, name: str) -> bool:
+    low = str(name or "").lower()
+    if low in _PROTECTED_NAMES:
+        return True
+    try:
+        db_name = Path(settings.db_path).name.lower()
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return bool(db_name) and low in {
+        db_name + suf for suf in _DB_SUFFIXES}
+
+
 def foreign_account_path(settings, resolved: Path) -> bool:
     """True when ``resolved`` is inside ANOTHER account's folder.
 
@@ -108,6 +120,12 @@ def check_path(settings, resolved: Path | None, *,
     if resolved is None:
         return None
     if not listing and is_protected(settings, resolved):
+        return protected_refusal()
+    # Shell V2 S4: token/vault/env/DB files are walled by NAME, not
+    # only inside the data folder — `type desktop-token` or a copy
+    # under another folder is the same secret. Listing a folder that
+    # merely contains one stays allowed (names are not contents).
+    if not listing and _protected_basename(settings, resolved.name):
         return protected_refusal()
     if foreign_account_path(settings, resolved):
         return foreign_refusal(settings)
@@ -283,6 +301,10 @@ def _classify_step(step: str, depth: int) -> str:
             return "read"
         return "mutate"
     if word in _READ:
+        # Shell V2 S4: an environment dump is never read-free — it
+        # prints every secret the process holds. Card + masking.
+        if any(a.startswith("env:") or a == "env" for a in low):
+            return "mutate"
         if _has_redirect(step):
             return "mutate"
         # Pipeline scriptblock ke andar ka badlaav chhupa nahi rahega:
@@ -313,6 +335,80 @@ def classify(command: str, _depth: int = 0) -> str:
         if _RANK[risk] > _RANK[worst]:
             worst = risk
     return worst
+
+
+def _split_with_seps(command: str) -> list[tuple[str, str]]:
+    """[(step, separator_before)] — split_chain that remembers HOW
+    steps were joined, so a pipeline is never torn apart."""
+    out: list[tuple[str, str]] = []
+    buf: list[str] = []
+    quote = ""
+    sep = ""
+    text = str(command or "")
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+            buf.append(ch)
+        elif ch in ";|&\n":
+            if ch == "&" and buf and buf[-1] == ">":
+                buf.append(ch)                     # 2>&1
+            else:
+                step = "".join(buf).strip()
+                if step:
+                    out.append((step, sep))
+                buf = []
+                sep = ch
+                while i + 1 < n and text[i + 1] == ch and ch in "&|":
+                    sep += ch
+                    i += 1                         # && ||
+        else:
+            buf.append(ch)
+        i += 1
+    step = "".join(buf).strip()
+    if step:
+        out.append((step, sep))
+    return out
+
+
+def split_batch(command) -> dict | None:
+    """Shell V2 C5: a mixed read+write batch splits — read-only steps
+    run free, write steps get their own card. Only a read PREFIX
+    followed by a write SUFFIX splits, and only across ; && || or
+    newline joins: a pipeline feeds data between steps and an
+    interleaved order would change meaning, so those return None
+    (the whole command keeps one card, as before)."""
+    parts = _split_with_seps(str(command or ""))
+    if len(parts) < 2:
+        return None
+    if any(sep == "|" for _, sep in parts[1:]):
+        return None
+    risks = [classify(step) for step, _ in parts]
+    first_write = next((i for i, r in enumerate(risks) if r != "read"),
+                       None)
+    if first_write in (None, 0):
+        return None
+    if any(r == "read" for r in risks[first_write:]):
+        return None
+
+    def join(chunk):
+        text = chunk[0][0]
+        for step, sep in chunk[1:]:
+            sep = sep or ";"
+            text += (f"{sep} {step}" if sep in (";", "\n")
+                     else f" {sep} {step}")
+        return text
+
+    read_chunk, write_chunk = parts[:first_write], parts[first_write:]
+    return {"read_steps": [s for s, _ in read_chunk],
+            "write_steps": [s for s, _ in write_chunk],
+            "read_command": join(read_chunk),
+            "write_command": join(write_chunk)}
 
 
 # -- shell scope -----------------------------------------------------------------
