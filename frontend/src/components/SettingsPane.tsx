@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   api,
   type AppSettings,
+  type AutonomySettings,
   type Diagnostics,
   type Health,
   type Profile,
@@ -65,6 +66,7 @@ export default function SettingsPane({
   const [page, setPage] = useState<SettingsPage>("general");
   const [profile, setProfile] = useState<Profile | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [autonomy, setAutonomy] = useState<AutonomySettings | null>(null);
   const [voice, setVoice] = useState<VoiceSettings | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState("");
@@ -109,6 +111,10 @@ export default function SettingsPane({
       .get()
       .then((r) => setSettings(r.settings))
       .catch((e) => setError(String(e)));
+    api.autonomyPack
+      .get()
+      .then((r) => setAutonomy(r.settings))
+      .catch(() => undefined);
     api.voice
       .settings()
       .then((r) => setVoice(r.settings))
@@ -156,6 +162,24 @@ export default function SettingsPane({
         return;
       }
       setSettings(r.settings);
+      flashSaved();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function saveAutonomy(patch: {
+    mode?: AutonomySettings["mode"];
+    kill_switch?: boolean;
+  }) {
+    setError("");
+    try {
+      const r = await api.autonomyPack.update(patch);
+      if (!r.ok || !r.settings) {
+        setError(r.error || "Could not save.");
+        return;
+      }
+      setAutonomy(r.settings);
       flashSaved();
     } catch (e) {
       setError(String(e));
@@ -274,6 +298,42 @@ export default function SettingsPane({
               Switching modes arrives with the autonomy pill — this page
               shows the mode, it does not switch it.
             </span>
+          </div>
+          <div className="card">
+            <b>Autonomy — {autonomy?.mode ?? "…"}</b>
+            <span className="target">
+              Routine kaam Dot khud karega, hard gates (paisa, delete,
+              public, blacklist files) par hamesha tumhara tap. Lanes
+              abhi band hain — soak ke baad on hongi.
+            </span>
+            <div className="row">
+              <label>
+                Mode{" "}
+                <select
+                  aria-label="Autonomy mode"
+                  value={autonomy?.mode ?? "SEMI"}
+                  onChange={(e) =>
+                    saveAutonomy({
+                      mode: e.target.value as AutonomySettings["mode"],
+                    })
+                  }
+                >
+                  <option value="AUTO">AUTO</option>
+                  <option value="SEMI">SEMI</option>
+                  <option value="SUPERVISED">SUPERVISED</option>
+                </select>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={autonomy?.kill_switch ?? false}
+                  onChange={(e) =>
+                    saveAutonomy({ kill_switch: e.target.checked })
+                  }
+                />{" "}
+                Sab auto band (kill switch)
+              </label>
+            </div>
           </div>
           <div className="card">
             <b>

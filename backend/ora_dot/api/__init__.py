@@ -25,6 +25,7 @@ from .. import (
     agent,
     app_settings,
     approval_resume,
+    autonomy,
     audit,
     auth_pause,
     bot_tags,
@@ -2325,6 +2326,43 @@ def erase_all_endpoint(body: EraseAllRequest, request: Request):
                         f"{k}={v}" for k, v in sorted(deleted.items()) if v),
                     status="ok")
     return {"ok": True, "deleted": deleted}
+
+
+# Autonomy Pack A0: modes + hard gates + caps + kill switch.
+# Lanes abhi band hain (flags OFF) — ye sirf settings infra hai.
+class AutonomyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str | None = None
+    kill_switch: bool | None = None
+    caps: dict | None = None
+
+
+@settings_router.get("/api/autonomy/settings")
+def get_autonomy_endpoint(request: Request):
+    return {"settings": autonomy.get_settings(_db(request)),
+            "hard_gates": autonomy.HARD_GATES,
+            "modes": list(autonomy.MODES)}
+
+
+@settings_router.put("/api/autonomy/settings")
+def update_autonomy_endpoint(body: AutonomyUpdate, request: Request):
+    if not access.is_desktop(request):
+        return JSONResponse(
+            {"ok": False,
+             "error": "autonomy settings can only be changed on this computer"},
+            status_code=403,
+        )
+    db = _db(request)
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    result = autonomy.update_settings(db, patch)
+    if not result.get("ok"):
+        return JSONResponse(result, status_code=400)
+    audit.log_event(db, actor="user", kind="setup",
+                    action="autonomy_settings_update",
+                    target=",".join(sorted(patch)),
+                    detail=",".join(sorted(patch)), status="ok")
+    return result
 
 
 pairing_router = APIRouter()
