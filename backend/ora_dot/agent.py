@@ -2699,13 +2699,14 @@ async def _run_chat_async_core(
             action="integrity_lock_violation", target=cid,
             detail=str(_lock_info["violation"]),
             status="ok", duration_ms=timer.ms())
-    reply, _loop_info = reply_quality.apply_reply_quality(reply)
+    reply, _loop_info = reply_quality.apply_reply_quality(reply, user_message=message)
     if _loop_info is not None and persist:
         audit.log_event(
             db, actor=actor, kind="reply_quality",
             action="repetition_loop_cut", target=cid,
             detail=(f"sentence repeated {_loop_info['count']}x, cut to 1; "
-                    f"script_mix_fixed={_loop_info.get('script_fixed', 0)}"),
+                    f"script_mix_fixed={_loop_info.get('script_fixed', 0)}; "
+                    f"presentation_fixed={_loop_info.get('presentation_fixed', 0)}"),
             status="ok", duration_ms=timer.ms())
     # Capability guard (Fix 1/2/4/5): browser deferral, jhootha
     # "nahi", prose ijazat aur update sawaal final boundary par
