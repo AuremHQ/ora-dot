@@ -4668,13 +4668,39 @@ async def transcribe_voice(request: Request):
                         target=asr_language, detail=exc.reason,
                         status="failed")
         return exc.as_dict()
+    # V3 confidence repair wire: a low-confidence guess is banned
+    # at the API too — repair returns ok=False + "say it again"
+    # and empty text, so the pane can never send a guess to chat.
+    # Partial repair (some segments heard) keeps the heard text
+    # and flags repair_needed so the pane/user can see it.
+    repair = bool(result.get("repair_needed"))
+    heard = (result.get("text") or "").strip()
     audit.log_event(db, actor=access.request_actor(request),
                     kind="voice", action="transcribe",
                     target=asr_language,
-                    detail=f"chars={len(result['text'])}",
-                    status="ok")
+                    detail=(f"chars={len(heard)} repair={repair} "
+                            f"reason={result.get('repair_reason', '')}"),
+                    status="repair" if repair and not heard else "ok")
+    if repair and not heard:
+        return {"ok": False, "text": "", "language": None,
+                "error": result.get("repair_prompt")
+                or "Please say it again.",
+                "hint": "Say it again in any language, a little "
+                        "closer to the mic.",
+                "retryable": True, "repair_needed": True,
+                "repair_reason": result.get("repair_reason", ""),
+                "partial_transcript": "",
+                "asr_language": asr_language,
+                "engine": registry.stt.describe.get("engine"),
+                "local_only": True}
     return {"ok": True, "text": result["text"],
             "language": result["language"],
+            "languages": result.get("languages", []),
+            "repair_needed": repair,
+            "repair_reason": result.get("repair_reason", ""),
+            "repair_prompt": result.get("repair_prompt", ""),
+            "confidence": result.get("confidence"),
+            "weak_voice": result.get("weak_voice"),
             "asr_language": asr_language,
             "engine": registry.stt.describe.get("engine"),
             "local_only": True}
