@@ -29,10 +29,12 @@ import uuid
 from datetime import datetime
 
 from . import (
+    arch_facts,
     audit,
     auth_pause,
     bots,
     capability_routing,
+    channel_separation,
     citations,
     claim_guard,
     context,
@@ -1553,6 +1555,14 @@ async def _run_chat_async_core(
         + ". Repo/code work goes to shell/GitHub tools, never the "
         "Browser Agent. Never ask prose permission; a change opens "
         "an approval card.")
+    # ARCH_FACTS (truth pack F1): har bot ke system prompt appendix,
+    # live registries se generated — agents/skills/tools/connections
+    # ka sach, andaza nahi. Member ko owner ki architecture nahi
+    # dikhti (G1 Lock 1). Fail-soft: khaali aaye to kuch nahi judta.
+    if not _member:
+        _arch = arch_facts.live_arch_facts(db, settings)
+        if _arch:
+            system_prompt += "\n\n" + _arch.rstrip()
     _docs_route = capability_routing.docs_data_route(message)
     if _docs_route["route"] == "forge-darja2" and not _member:
         system_prompt += (
@@ -2660,6 +2670,11 @@ async def _run_chat_async_core(
     # write behind it is dropped, not reported).
     structured = claim_guard.verify_structured(structured, actions)
     reply = claim_guard.sync_reply_to_structured(reply, structured)
+    # F3: internal meta lines sanitize se PEHLE pakdo — L3 sanitizer
+    # debug/reasoning sections chup-chaap gira deta hai; channel
+    # separation ka rule hai body se bahar, audit me mojood.
+    _pre_internal_lines = channel_separation.split_internal_lines(
+        reply)[1]
     # L3 leak sanitizer at the final-reply boundary: structured /
     # actions / audit keep the tool details as metadata; the saved
     # and returned reply is clean natural text only.
@@ -2702,13 +2717,14 @@ async def _run_chat_async_core(
             action="integrity_lock_violation", target=cid,
             detail=str(_lock_info["violation"]),
             status="ok", duration_ms=timer.ms())
-    reply, _loop_info = reply_quality.apply_reply_quality(reply)
+    reply, _loop_info = reply_quality.apply_reply_quality(reply, user_message=message)
     if _loop_info is not None and persist:
         audit.log_event(
             db, actor=actor, kind="reply_quality",
             action="repetition_loop_cut", target=cid,
             detail=(f"sentence repeated {_loop_info['count']}x, cut to 1; "
-                    f"script_mix_fixed={_loop_info.get('script_fixed', 0)}"),
+                    f"script_mix_fixed={_loop_info.get('script_fixed', 0)}; "
+                    f"presentation_fixed={_loop_info.get('presentation_fixed', 0)}"),
             status="ok", duration_ms=timer.ms())
     # Capability guard (Fix 1/2/4/5): browser deferral, jhootha
     # "nahi", prose ijazat aur update sawaal final boundary par
@@ -2729,6 +2745,25 @@ async def _run_chat_async_core(
         reply, message=message, registry=registry, actions=actions,
         matched_skill=skill.name, db=db, persist=persist, actor=actor,
         forge_starter=_forge_starter if persist else None)
+    # F3 channel separation (final boundary): internal meta lines
+    # (checked:..., debug, capability-audit, strike/artifact) body
+    # se bahar — audit me jati hain, user ko nahi dikhti. Whitelist
+    # footer (timing / what ran / sources) body me reh sakta hai.
+    # Gap gate ke BAAD, persistence se PEHLE: gate ko checked line
+    # signal ke roop me milti hai, notes me internal line nahi jati.
+    reply, _internal_lines = channel_separation.split_internal_lines(reply)
+    _internal_lines = list(dict.fromkeys(
+        _pre_internal_lines + _internal_lines))
+    if _internal_lines:
+        if not reply:
+            reply = ("I don't have a clean answer for that yet — "
+                     "please ask me again.")
+        if persist:
+            audit.log_event(
+                db, actor=actor, kind="channel_separation",
+                action="strip_internal", target=cid,
+                detail=json.dumps({"internal_lines": _internal_lines}),
+                status="ok", duration_ms=timer.ms())
     # F2 SAVE-GATE (write-through Phase 1 ko hara diya): list/plan/
     # summary reply auto-save NAHI hoti, chahe artifact kitna bhi
     # clear ho. User ne save na manga ho aur is turn me koi
@@ -2800,8 +2835,15 @@ async def _run_chat_async_core(
             "model_fallback": model_fallback,
             "gap_check": (_gap_result.public()
                           if _gap_result is not None else None),
-            "capability_check": {**_cap_info,
-                                 "checked_line": _cap_checked},
+            # F3: checked_line internal-only hai — audit me hai,
+            # result envelope me nahi. Envelope meta whitelist only:
+            # timing, what ran, source card.
+            "capability_check": dict(_cap_info),
+            "meta": channel_separation.meta_envelope(
+                timing_ms=timer.ms(),
+                what_ran=[a.get("tool") for a in actions
+                          if isinstance(a, dict)],
+                sources=checked_web["web_sources"]),
             "vision": (vision_result.get("results")
                        if vision_result else None),
             # Part E spec 8: no failure on a good turn.
