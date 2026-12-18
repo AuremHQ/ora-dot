@@ -91,7 +91,8 @@ def test_multi_step_partial_failure_is_honest():
 
     def executor(step):
         seen.append(step["text"])
-        if len(seen) == 2:
+        # V9 retry max2: step 2 har attempt fail, tabhi partial fail.
+        if "note" in step["text"]:
             return {"status": "failed", "reply": ""}
         return {"status": "done", "reply": "ok"}
 
@@ -100,7 +101,9 @@ def test_multi_step_partial_failure_is_honest():
         role="owner", executor=executor)
     assert out["status"] == "failed"
     assert out["steps_done"] == 1 and out["steps_total"] == 3
-    assert len(seen) == 2, "fail ke baad agla step nahi chalna"
+    # step1 x1 + step2 x3 (1 + retry max2); step3 kabhi nahi chala.
+    assert len(seen) == 4 and out["attempts"] == 4
+    assert not any("summary" in t for t in seen)
 
 
 def test_plan_is_pure_and_fast_path_needs_no_executor():

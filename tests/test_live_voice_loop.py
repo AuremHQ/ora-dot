@@ -255,7 +255,9 @@ def test_session_barge_in_stops_then_confirms_interrupt():
     assert events[0]["type"] == "stopped"
     assert events[0]["reason"] == "barge_in"
     assert session.state == "confirming"
-    assert stopped == [1]
+    # V9 (Teji 2026-12-18): barge awaaz rokta hai, task cancel
+    # nahi — on_stop_run (agent run kill) call nahi hota.
+    assert stopped == []
     result = session.confirm(transcript="ruko, english mein batao")
     assert result["confirmed"] is True
     assert session.state == "listening"
