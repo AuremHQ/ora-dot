@@ -46,6 +46,11 @@ import {
   type VoiceSettings,
 } from "../api/client";
 import { useLiveVoice } from "../hooks/useLiveVoice";
+import {
+  dictationErrorMessage,
+  dictationLang,
+  shouldRetryDictation,
+} from "../hooks/dictation";
 
 /* Minimal speech-recognition typing (the prefixed constructor is not
  * in the TS DOM lib). Read off window with a cast — no global
@@ -146,6 +151,8 @@ export default function VoicePane({
   const [sentNote, setSentNote] = useState("");
   const [pttError, setPttError] = useState("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const pttStoppedRef = useRef(false);
+  const pttFinalRef = useRef(false);
   const pttSupported = speechRecognitionCtor() !== null;
   // Live conversation (lane I): the shared loop in hooks/useLiveVoice
   // (same loop the chat composer uses). The mic opens only while a
@@ -283,30 +290,50 @@ export default function VoicePane({
   };
 
   const startListening = () => {
-    const Ctor = speechRecognitionCtor();
-    if (!Ctor || recognitionRef.current) return;
+    if (recognitionRef.current) return;
     setPttError("");
     setSentNote("");
-    setInterim("");
+    setInterim("Sun raha hoon… bolo");
+    pttStoppedRef.current = false;
+    pttFinalRef.current = false;
+    setListening(true);
+    startListeningWindow(0);
+  };
+
+  // One listening window; no-speech auto-retries with a fresh
+  // window while the button is still held (Chrome's silence
+  // timeout cannot be configured).
+  const startListeningWindow = (attempt: number) => {
+    const Ctor = speechRecognitionCtor();
+    if (!Ctor) return;
     const rec = new Ctor();
-    rec.lang = settings?.asr_language ?? "en-IN";
+    rec.lang = dictationLang(settings?.asr_language);
     rec.interimResults = true;
     rec.continuous = false;
     rec.onstart = () => setListening(true);
     rec.onend = () => {
+      if (recognitionRef.current !== rec) return;
       setListening(false);
       recognitionRef.current = null;
     };
     rec.onerror = (e) => {
-      setListening(false);
-      recognitionRef.current = null;
-      if (e.error === "not-allowed") {
-        setPttError(
-          "Mic blocked — allow microphone access for this page, then try again.",
-        );
-      } else if (e.error !== "aborted") {
-        setPttError(`Speech recognition failed: ${e.error}.`);
+      if (
+        shouldRetryDictation(
+          e.error,
+          attempt,
+          pttFinalRef.current,
+          pttStoppedRef.current,
+        )
+      ) {
+        setInterim("Sun raha hoon… bolo");
+        startListeningWindow(attempt + 1);
+        return;
       }
+      if (recognitionRef.current === rec) recognitionRef.current = null;
+      setListening(false);
+      setInterim("");
+      const msg = dictationErrorMessage(e.error);
+      if (msg) setPttError(msg);
     };
     rec.onresult = (e) => {
       let interimText = "";
@@ -319,6 +346,7 @@ export default function VoicePane({
       }
       setInterim(interimText);
       if (finalText.trim()) {
+        pttFinalRef.current = true;
         const heardText = finalText.trim();
         setHeard(heardText);
         setInterim("");
@@ -336,12 +364,16 @@ export default function VoicePane({
     try {
       rec.start();
     } catch (err: unknown) {
-      recognitionRef.current = null;
-      setPttError(`Could not start listening: ${String(err)}`);
+      if (recognitionRef.current === rec) recognitionRef.current = null;
+      setListening(false);
+      setPttError(
+        `Sunna start nahi hua (${String(err)}) — Dobara try karo.`,
+      );
     }
   };
 
   const stopListening = () => {
+    pttStoppedRef.current = true;
     recognitionRef.current?.stop();
   };
 
@@ -627,7 +659,14 @@ export default function VoicePane({
       {interim && <p className="hint">Hearing: “{interim}”</p>}
       {heard && <p className="hint">Heard: “{heard}”</p>}
       {sentNote && <p className="hint">{sentNote}</p>}
-      {pttError && <p className="hint">{pttError}</p>}
+      {pttError && (
+        <p className="hint" role="alert">
+          {pttError}{" "}
+          <button type="button" className="btn" onClick={startListening}>
+            Dobara try karo
+          </button>
+        </p>
+      )}
       <div className="row">
         <button
           type="button"
