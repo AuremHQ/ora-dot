@@ -78,7 +78,7 @@ describe("Sidebar nav shrink (chunk 2b)", () => {
   it("brand shows Teji's Dot logo, rail keeps the logo alone", () => {
     mount();
     const logo = document.querySelector(".brand-logo");
-    expect(logo?.getAttribute("src")).toBe("/icon-192.png");
+    expect(logo?.getAttribute("src")).toBe("/logo-transparent.png");
     expect(document.querySelector(".brand")?.textContent).toContain("ORA Dot");
     cleanup();
     mount({ collapsed: true });

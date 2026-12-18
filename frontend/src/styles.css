@@ -370,6 +370,10 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   max-width: 100%;
 }
 .window-controls select { min-width: 0; }
+.window-tabs { display: flex; gap: 6px; flex-wrap: nowrap; max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.window-tabs::-webkit-scrollbar { display: none; }
+/* Icon-only stand-ins for header labels, mobile only (below). */
+.hdr-icon { display: none; }
 .icon-btn {
   min-height: var(--btn-h);
   padding: 5px 10px;
@@ -1459,6 +1463,20 @@ body, header.top, .side, .main, .card, .approval {
   .col, .composer { padding-left: 14px; padding-right: 14px; }
   .section, .pane { padding: 16px 14px; }
   .msg-user { max-width: 100%; }
+  /* Mobile header ONE line (Teji 2026-12-18 14:59 screenshot: the
+   * header took four rows). Long labels hide, icons/numbers stay,
+   * every control keeps its aria-label; the model dropdown is the
+   * only flexible piece and shrinks, so nothing goes off-screen. */
+  header.top { flex-wrap: nowrap; padding: 4px 6px; gap: 4px; min-height: 0; }
+  .hdr-label { display: none; }
+  .hdr-icon { display: inline; }
+  .menu-btn { padding: 5px 7px; }
+  .window-controls { flex-wrap: nowrap; flex: 1 1 auto; gap: 4px; }
+  .window-controls .btn { padding: 3px 7px; }
+  .window-tabs { gap: 4px; }
+  .window-controls select { min-width: 0; flex: 1 1 56px; width: 56px; font-size: 12px; }
+  .header-actions { flex-wrap: nowrap; gap: 4px; margin-left: 0; }
+  .jarvis-toggle { padding: 6px 7px; }
 }
 @media (max-width: 520px) {
   .model { display: none; }

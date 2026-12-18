@@ -3088,7 +3088,7 @@ function AppMain() {
             onClick={() => setSideOpen(true)}
             aria-label="Open navigation"
           >
-            ☰ Menu
+            ☰<span className="hdr-label"> Menu</span>
           </button>
           <button
             type="button"
@@ -3120,7 +3120,7 @@ function AppMain() {
               <span
                 role="tablist"
                 aria-label="Chat windows"
-                style={{ display: "flex", gap: 6, flexWrap: "wrap", maxWidth: "100%" }}
+                className="window-tabs"
               >
                 {windowTabs.map((w) => {
                   const st =
@@ -3146,7 +3146,7 @@ function AppMain() {
                               : `Window ${w.id}`
                         }
                       >
-                        Window {w.id}
+                        <span className="hdr-label">Window </span>{w.id}
                         {st === "working" ? " ●" : st === "done" ? " ✓" : ""}
                       </button>
                       {w.id !== activeWindowId && windowTabs.length > 1 && st !== "working" && (
@@ -3167,9 +3167,10 @@ function AppMain() {
                   type="button"
                   className="btn btn-sm"
                   onClick={openNewWindow}
+                  aria-label="+ New window"
                   title="Open a second chat window — the first window keeps working"
                 >
-                  + New window
+                  +<span className="hdr-label"> New window</span>
                 </button>
                 {installedModels.length > 0 && (
                   <select
@@ -3194,9 +3195,12 @@ function AppMain() {
                 type="button"
                 className="btn btn-sm"
                 onClick={newChat}
+                aria-label="New chat"
+                title="New chat"
                 disabled={chat.length === 0 && !conversationId}
               >
-                New chat
+                <span className="hdr-icon" aria-hidden="true">✎</span>
+                <span className="hdr-label">New chat</span>
               </button>
             </div>
           )}

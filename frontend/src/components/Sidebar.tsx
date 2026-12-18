@@ -60,9 +60,10 @@ export default function Sidebar({
           void clearBrowserCacheAndReload();
         }}
       >
-        {/* Teji's Dot logo (2026-12-16) — same mark as the PWA
-            home-screen icon; collapsed rail shows the logo alone. */}
-        <img className="brand-logo" src="/icon-192.png" alt="" />
+        {/* Teji's Dot logo — transparent background (2026-12-18
+            14:59: the white-box PWA icon looked wrong in the
+            sidebar); collapsed rail shows the logo alone. */}
+        <img className="brand-logo" src="/logo-transparent.png" alt="" />
         {!collapsed && (
           <span>{clearing ? "Clearing cache…" : "ORA Dot"}</span>
         )}
