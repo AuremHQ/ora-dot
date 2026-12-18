@@ -122,9 +122,60 @@ def _summary(count: int) -> str:
             f"20-20 karke paginate kar dunga.")
 
 
+def _split_fences(text: str):
+    """[(is_fence, chunk, closed)]. Fenced copy content alag rakho:
+    caps us par kabhi nahi (Teji screenshot 2026-12-17 19:14 —
+    40-line cap ne Scanner prompt fence ke andar kaat diya tha)."""
+    parts, buf, fence_len = [], [], 0
+    for line in text.split("\n"):
+        m = re.match(r"^\s*(`{3,})", line)
+        if fence_len == 0 and m:
+            if buf:
+                parts.append((False, "\n".join(buf), True)); buf = []
+            fence_len = len(m.group(1)); buf = [line]
+        elif fence_len and m and len(m.group(1)) >= fence_len \
+                and not line.strip().strip("`"):
+            buf.append(line)
+            parts.append((True, "\n".join(buf), True)); buf = []
+            fence_len = 0
+        else:
+            buf.append(line)
+    if buf:
+        parts.append((bool(fence_len), "\n".join(buf),
+                      fence_len == 0))
+    return parts
+
+
+def _fence_is_raw_dump(chunk: str) -> bool:
+    """Fence me lapeta raw filename dump phir bhi dump hai;
+    copy-prompt (prose-majority) nahi."""
+    tokens = _FILENAME_TOKEN_RE.findall(chunk)
+    words = chunk.split()
+    return len(tokens) >= 60 and words and \
+        len(tokens) / len(words) > 0.6
+
+
 def trim_raw_dump(reply: str):
-    """(clean, trimmed_count). Dump segment -> summary line only."""
+    """(clean, trimmed_count). Dump segment -> summary line only.
+    Fenced copy content verbatim; unclosed fence band karo."""
     text = reply or ""
+    if "```" in text:
+        out, trimmed = [], 0
+        for is_fence, chunk, closed in _split_fences(text):
+            if is_fence and not _fence_is_raw_dump(chunk):
+                out.append(chunk if closed else chunk + "\n```")
+            elif is_fence:
+                clean, n = _trim_prose(chunk)
+                out.append(clean); trimmed += n + 1
+            else:
+                clean, n = _trim_prose(chunk)
+                out.append(clean); trimmed += n
+        return "\n".join(out), trimmed
+    return _trim_prose(text)
+
+
+def _trim_prose(text: str):
+    text = text or ""
     trimmed = 0
     m = _DUMP_HEADER_RE.search(text)
     if m and len(_FILENAME_TOKEN_RE.findall(m.group("body"))) >= 11:
@@ -207,7 +258,25 @@ def finalize_streamed_reply(streamed: str, final: str) -> str:
 
 
 def apply_reply_quality(reply: str):
-    """(clean_reply, info_or_None). Normal reply untouched."""
+    """(clean_reply, info_or_None). Normal reply untouched.
+    Fenced copy content repetition/guard se bhi exempt — sirf
+    bahar ki prose check hoti hai, fence verbatim rehta hai."""
+    if "```" in (reply or ""):
+        out, infos = [], []
+        for is_fence, chunk, closed in _split_fences(reply or ""):
+            if is_fence and not _fence_is_raw_dump(chunk):
+                out.append(chunk if closed else chunk + "\n```")
+            else:
+                clean, info = apply_reply_quality(chunk)
+                out.append(clean)
+                if info:
+                    infos.append(info)
+        if not infos:
+            return "\n".join(out), None
+        merged = dict(infos[0])
+        merged["dump_trimmed"] = sum(
+            i.get("dump_trimmed", 0) for i in infos)
+        return "\n".join(out), merged
     reply, dump_count = trim_raw_dump(reply or "")
     reply, script_info = clean_script_mix(reply)
     if dump_count:

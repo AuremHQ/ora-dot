@@ -1493,8 +1493,11 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   border: 0;
   border-radius: 0 0 8px 8px;
   padding: 12px 14px;
-  overflow-x: auto;
-  white-space: pre;
+  /* Copy box: pura wrap, horizontal scroll kabhi nahi
+     (Teji screenshot 2026-12-17 19:14). */
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .markdown table {
   border-collapse: collapse;
