@@ -451,12 +451,15 @@ class FasterWhisperEngine:
                 "model": self.model_name, "device": self.device,
                 "compute_type": self.compute_type, "local_only": True}
 
+    def _make_model(self, device: str):
+        from faster_whisper import WhisperModel
+        return WhisperModel(
+            self.model_name, device=device,
+            compute_type=self.compute_type)
+
     def _load(self):
         if self._model is None:
-            from faster_whisper import WhisperModel
-            self._model = WhisperModel(
-                self.model_name, device=self.device,
-                compute_type=self.compute_type)
+            self._model = self._make_model(self.device)
         return self._model
 
     def transcribe(self, pcm: bytes, language: str | None) -> dict:
@@ -466,23 +469,52 @@ class FasterWhisperEngine:
                                   "then release.",
                              retryable=True)
         model = self._load()
-        wav = pcm16_to_wav(pcm)
-        with tempfile.NamedTemporaryFile(suffix=".wav",
-                                        delete=False) as tmp:
-            tmp.write(wav)
-            tmp_path = tmp.name
+        # Hand the model the samples directly, never a file path:
+        # a path makes faster-whisper decode through PyAV
+        # (av.open(..., metadata_errors=...)), and the PyAV build on
+        # Teji's PC rejects that kwarg — every live-voice transcribe
+        # died with "Local STT failed: open() got an unexpected
+        # keyword argument 'metadata_errors'" (2026-12-17). The mic
+        # already gives PCM16 mono 16 kHz, which is exactly the
+        # float32 array faster-whisper wants. numpy ships with
+        # faster-whisper, so this adds no new dependency.
+        import numpy as np
+
+        usable = pcm[:len(pcm) - (len(pcm) % 2)]
+        audio = (np.frombuffer(usable, dtype=np.int16)
+                 .astype(np.float32) / 32768.0)
+        def _run(m):
+            segments, info = m.transcribe(audio, language=language)
+            return "".join(s.text for s in segments).strip(), info
+
         try:
-            segments, info = model.transcribe(
-                tmp_path, language=language)
-            text = "".join(s.text for s in segments).strip()
+            text, info = _run(model)
         except Exception as exc:
-            raise VoiceError(
-                f"Local STT failed: {exc}",
-                hint="The faster-whisper model failed on this audio. "
-                     "Retry once; if it keeps failing, restart Dot.",
-                retryable=True) from exc
-        finally:
-            Path(tmp_path).unlink(missing_ok=True)
+            # GPU visible but its CUDA libraries missing (Teji's PC:
+            # "Library cublas64_12.dll is not found", 2026-12-17):
+            # encode dies on cuda while CPU works fine. Fall back
+            # once, flip device honestly, and stay on CPU.
+            msg = str(exc).lower()
+            cuda_dead = self.device != "cpu" and any(
+                k in msg for k in ("cublas", "cudnn", "cuda", ".dll"))
+            if not cuda_dead:
+                raise VoiceError(
+                    f"Local STT failed: {exc}",
+                    hint="The faster-whisper model failed on this "
+                         "audio. Retry once; if it keeps failing, "
+                         "restart Dot.",
+                    retryable=True) from exc
+            self.device = "cpu"
+            self._model = self._make_model("cpu")
+            try:
+                text, info = _run(self._model)
+            except Exception as exc2:
+                raise VoiceError(
+                    f"Local STT failed: {exc2}",
+                    hint="The faster-whisper model failed on this "
+                         "audio. Retry once; if it keeps failing, "
+                         "restart Dot.",
+                    retryable=True) from exc2
         return {"text": text, "language": info.language or language}
 
 
