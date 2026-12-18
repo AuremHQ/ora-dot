@@ -27,6 +27,7 @@ import ApprovalCard, {
   displayApprovalWhat,
 } from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
+import TeddyWalk from "./components/TeddyWalk";
 import BotRoster, { type BotDraft } from "./components/BotRoster";
 import { botInitial } from "./components/BotSelector";
 import OldChats from "./components/OldChats";
@@ -205,6 +206,10 @@ function AppMain() {
   const [skillOpen, setSkillOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
+  // Teji 2026-12-18: Done par bear end par rukta hai aur phool
+  // barste hain — dock ~2.6s aur rehta hai, phir band. Fail/
+  // cancel par celebration nahi, dock turant band (purana flow).
+  const [celebrating, setCelebrating] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   // Phase 1 (bot roster): the named bots in the sidebar and which
   // one is active. The active id lives in localStorage (a pointer,
@@ -1143,7 +1148,16 @@ function AppMain() {
                 })
                 .catch(() => {});
             }
-          } else if (s.status === "cancelled") {
+          }
+          if (
+            s.status === "done" &&
+            s.result?.reply &&
+            s.result.status !== "failed"
+          ) {
+            setCelebrating(true);
+            setTimeout(() => setCelebrating(false), 2600);
+          }
+          if (s.status === "cancelled") {
             // Lane A (1.15): Stop keeps the partial reply — the
             // streamed text so far, plus the marker. With no
             // streamed text, the marker alone (as before).
@@ -3802,45 +3816,49 @@ function AppMain() {
                 ))}
               </div>
             </div>
-            {running && (
+            {(running || celebrating) && (
               <div className="running-dock" data-testid="generating-dock">
                 <div className="running running-dock-inner">
                   <div className="step">
-                    {/* Teji 2026-12-17 22:44: teddy neeche,
-                        Generating wording ke bilkul upar (dock
-                        me) — thread me door akela nahi. Stop
-                        emoji button Generating ke right, same
-                        line; 3 step bars remove. */}
-                    {/* Teji 2026-12-17 23:13: teddy neeche green
-                        line par (Generating ke bilkul upar chipka),
-                        stop emoji chhota — green line se upar lekin
-                        teddy ke top se neeche. Dono ka bottom ek
-                        hi line par (flex-end), stop teddy se chhota
-                        hai isliye uska top neeche rehta hai. */}
-                    <div className="generating-top">
-                      <img
-                        className="header-logo generating-teddy"
-                        src="/icon-192.png"
-                        alt=""
-                        data-testid="reply-robo"
-                      />
-                      <button
-                        type="button"
-                        className="stop"
-                        onClick={stop}
-                        aria-label="Stop"
-                        title="Stop"
-                      >
-                        <span aria-hidden="true">🛑</span>
-                      </button>
-                    </div>
+                    {/* Teji 2026-12-18 01:10 (preview approved):
+                        asal healthy bear dheere asal chal se
+                        left se right — line/dots/labels nahi,
+                        nakli % nahi, asal stage floor + creep.
+                        Done par end par ruka bear + phoolon ki
+                        baarish. Stop emoji aur Generating text
+                        waisa hi. */}
                     <div className="generating-head">
-                      <b>{running.stage_label || running.stage}</b>
+                      <b>
+                        {celebrating
+                          ? "Done"
+                          : running?.stage_label || running?.stage}
+                      </b>
+                      {/* Teji 01:14: bear ka starting point wahi
+                          jahan "Generating" shabd khatam hota hai —
+                          text ke just baad se chal shuru, chhota
+                          start, chalte-chalte ~3 guna bada. */}
+                      <TeddyWalk
+                        stage={celebrating ? "done" : running?.stage ?? "generating"}
+                        done={celebrating}
+                      />
+                      {!celebrating && (
+                        <button
+                          type="button"
+                          className="stop"
+                          onClick={stop}
+                          aria-label="Stop"
+                          title="Stop"
+                        >
+                          <span aria-hidden="true">🛑</span>
+                        </button>
+                      )}
                     </div>
                     <small>
-                      {running.status === "queued"
-                        ? "Queued"
-                        : "Working — the first answer can take a minute."}
+                      {celebrating
+                        ? "Ho gaya 🎉"
+                        : running?.status === "queued"
+                          ? "Queued"
+                          : "Working — the first answer can take a minute."}
                     </small>
                   </div>
                 </div>
