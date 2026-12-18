@@ -89,9 +89,18 @@ AUTONOMY_LABELS = {
     "run-everything": "Run everything",
 }
 
+# F2 SAVE-GATE (Truth Pack, Teji): persistence mutation class —
+# save_note / save_document / remember-proposal (aur list-save
+# write-through, persistence.py). In par approval card HAMESHA:
+# koi autonomy mode, standing grant, task grant, schedule ya flag
+# card skip nahi kar sakta. Mechanical gate hai, prompt nahi.
+PERSISTENCE_TOOLS = {"save_note", "save_document", "remember"}
+
 # Reversible writes: the only tools auto-review lets run uncarded.
+# F2: save_document/save_note yahan se BAHAR — persistence kabhi
+# auto-review nahi.
 AUTO_REVIEW_TOOLS = {
-    "write_file", "save_document", "save_note",
+    "write_file",
     "media_banner", "media_image_resize", "media_video_trim",
     "media_audio_trim",
 }
@@ -99,6 +108,8 @@ AUTO_REVIEW_TOOLS = {
 # Tools that NEVER auto-run, in any mode.
 NEVER_AUTO_RUN = {
     "delete_file",
+    # F2 SAVE-GATE: persistence har mode me card mangta hai.
+    "save_note", "save_document", "remember",
     # T5-write (dot-gaps gap 5a): a repo visibility change is a
     # public, external change — Teji's decision is an approval card
     # every time, no auto-run in any autonomy mode.
@@ -120,10 +131,11 @@ READ_TOOLS = {
     "browser_snapshot", "browser_wait",
 }
 
-# Tools that change something. remember() only proposes a memory item
-# (the user approves it later in the Memory view), so it is not here.
+# Tools that change something. F2: remember() bhi yahan hai — proposal
+# bhi persistence hai, card pehle khulega, proposal baad me banege.
 MUTATING_TOOLS = {
-    "write_file", "save_document", "save_note", "shell", "delete_file",
+    "write_file", "save_document", "save_note", "remember",
+    "shell", "delete_file",
     "browser_click", "browser_fill", "browser_download",
     # P0: browser_close left MUTATING_TOOLS — closing the browser
     # changes nothing the user owns, so it runs without a card.
@@ -234,6 +246,8 @@ def auto_run_allowed(db: Database, tool: str, args: dict) -> bool:
     user's current autonomy mode? Deny rules are checked BEFORE this
     (in tools.run_tool), so a denial always wins. Deletes never
     auto-run; a credential fill never auto-runs."""
+    if tool in PERSISTENCE_TOOLS:
+        return False  # F2: koi mode persistence card skip nahi karta
     mode = get_autonomy_mode(db)
     if mode == AUTONOMY_DEFAULT:
         return False
@@ -324,7 +338,9 @@ def _col(row, name: str, default=None):
 # {"tool", "target", "label", "created_at"}. The label is stored at
 # creation so the Approvals pane can list grants without recomputing
 # paths. Revocation is a delete of that entry.
-GRANTABLE_TOOLS = {"write_file", "save_document", "save_note"}
+# F2: save_document/save_note grantable NAHI — purana grant pada ho
+# tab bhi has_standing_grant False dega, card khulega.
+GRANTABLE_TOOLS = {"write_file"}
 _GRANTS_KEY = "standing_approval_grants"
 
 
@@ -833,6 +849,12 @@ def describe_tool_call(tool: str, args: dict,
     if tool == "save_note":
         return (f"Save note '{args.get('title', '')}'",
                 "You asked Dot to save this note.",
+                [], "change")
+    if tool == "remember":
+        return ((f"Remember '{args.get('key', '')}': "
+                 f"{str(args.get('content', ''))[:120]}"),
+                ("You asked Dot to remember this. It is saved as a "
+                 "proposal and is not used until you approve it."),
                 [], "change")
     if tool == "browser_click":
         label = _dom_label(dom)

@@ -389,7 +389,11 @@ def test_agent_s1_reply_has_no_browser_offer_or_false_no(tmp_path):
     assert "browser agent" not in reply
     assert "tools nahi" not in reply
     assert "ijazat" not in reply
-    assert "checked:" in reply
+    # F3 channel separation: checked line body me nahi, audit me hai.
+    assert "checked:" not in reply
+    details = [r["detail"] or "" for r in
+               db.query("SELECT detail FROM audit_events")]
+    assert any("checked: shell" in d for d in details)
     assert result["capability_check"]["false_claim"] is True
 
 
