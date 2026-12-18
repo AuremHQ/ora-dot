@@ -113,8 +113,6 @@ import { useCompactSidebar } from "./hooks/useCompactSidebar";
  * exact action card and runs only on Approve; deletes need two
  * confirmations; approved changes get a 60-second Undo. */
 
-const RUN_STEPS = ["Queued", "Reading documents", "Generating"];
-
 /** One pending attachment (spec 23): a file or image dropped,
  * pasted, or picked into the chat, shown as a preview chip above
  * the composer before send. destination "message" sends the file
@@ -137,12 +135,6 @@ interface Attachment {
   width?: number;
   height?: number;
   destination: "message" | "documents";
-}
-
-function stepIndex(stage: string): number {
-  if (stage === "queued") return 0;
-  if (stage === "generating") return 2;
-  return 1;
 }
 
 // G3: /login, /invite, /reset par sirf AuthGate — baaki app
@@ -2829,7 +2821,9 @@ function AppMain() {
           >
             {sidebarHidden || sidebarCollapsed ? "»" : "«"}
           </button>
-          <img className="header-logo" src="/icon-192.png" alt="" />
+          {/* Teji 2026-12-17 22:48: top-left corner wala
+              teddy remove — Chat title waisa hi. Generating
+              wala teddy dock me rehta hai. */}
           <h1>{headerTitle}</h1>
           <div className="header-actions">
             {skillId !== "" || skillOpen ? (
@@ -3685,23 +3679,17 @@ function AppMain() {
                           text that is still arriving. Part E G46: the
                           stream is a live region, so screen readers
                           hear the reply as it arrives. */}
-                      {/* Teji 2026-12-17 18:44: reply start hote hi
-                          robo apni jagah place ho, phir likhna
-                          start. Live text wahi Markdown render jo
-                          final message ka hai — streaming aur final
-                          ka visualization ek jaisa, badalta nahi. */}
+                      {/* Live text wahi Markdown render jo final
+                          message ka hai — streaming aur final ka
+                          visualization ek jaisa, badalta nahi.
+                          Teddy ab dock me Generating ke upar hai
+                          (Teji 2026-12-17 22:44). */}
                       <div
                         style={{ marginTop: 8 }}
                         aria-live="polite"
                         aria-atomic="false"
                         aria-label="Dot is replying"
                       >
-                        <img
-                          className="header-logo"
-                          src="/icon-192.png"
-                          alt=""
-                          data-testid="reply-robo"
-                        />
                         {(liveText || running.partial_reply) && (
                           <>
                             <Markdown
@@ -3779,30 +3767,35 @@ function AppMain() {
               <div className="running-dock" data-testid="generating-dock">
                 <div className="running running-dock-inner">
                   <div className="step">
-                    <b>{running.stage_label || running.stage}</b>
+                    {/* Teji 2026-12-17 22:44: teddy neeche,
+                        Generating wording ke bilkul upar (dock
+                        me) — thread me door akela nahi. Stop
+                        emoji button Generating ke right, same
+                        line; 3 step bars remove. */}
+                    <img
+                      className="header-logo generating-teddy"
+                      src="/icon-192.png"
+                      alt=""
+                      data-testid="reply-robo"
+                    />
+                    <div className="generating-head">
+                      <b>{running.stage_label || running.stage}</b>
+                      <button
+                        type="button"
+                        className="stop"
+                        onClick={stop}
+                        aria-label="Stop"
+                        title="Stop"
+                      >
+                        <span aria-hidden="true">🛑</span>
+                      </button>
+                    </div>
                     <small>
                       {running.status === "queued"
                         ? "Queued"
                         : "Working — the first answer can take a minute."}
                     </small>
-                    <div className="bar" aria-hidden="true">
-                      {RUN_STEPS.map((s, i) => (
-                        <span
-                          key={s}
-                          className={
-                            i < stepIndex(running.stage)
-                              ? "done"
-                              : i === stepIndex(running.stage)
-                                ? "now"
-                                : ""
-                          }
-                        />
-                      ))}
-                    </div>
                   </div>
-                  <button type="button" className="stop" onClick={stop}>
-                    Stop
-                  </button>
                 </div>
               </div>
             )}
