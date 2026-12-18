@@ -63,6 +63,9 @@ export interface ChatMessage {
   // in the one shared thread (saved, so it survives a reload).
   bot_id?: string;
   bot_name?: string;
+  // Model clean-up: model that wrote this reply (client-side,
+  // captured at send time: window > bot > main).
+  model_name?: string;
   skill?: string;
   // The chat run id that produced this assistant message (client-side
   // only, set by App when the run finishes). In-thread approval cards
