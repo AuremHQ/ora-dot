@@ -132,3 +132,30 @@ describe("copy box never broken (Teji screenshot 2026-12-17 19:14)", () => {
     expect(container.querySelector("button.copy-code")).not.toBeNull();
   });
 });
+
+describe("inline fence chunk = one copy box (Teji video 2026-12-17 19:20)", () => {
+  it("fence in middle of line still makes a copy box, no plain wall", () => {
+    const body = Array.from(
+      { length: 30 },
+      (_, i) => `${i + 1}. Rule ${i + 1}: evidence do, guess banned hai.`,
+    ).join("\n");
+    const text =
+      "Neeche chunk 1/3 hai: **CHUNK 1/3 (part 1)** " +
+      "```markdown # SCANNER — SYSTEM INSTRUCTIONS (v2)\n" +
+      body +
+      "\nAKHRI LINE chunk ki. ``` **Chunk 2/3 ke liye \"next\" bolo.**";
+    const { container } = render(<Markdown text={text} />);
+    const code = container.querySelector(".codeblock pre code");
+    expect(code).not.toBeNull();
+    expect(code?.textContent).toContain("# SCANNER");
+    expect(code?.textContent).toContain("Rule 30");
+    expect(code?.textContent).toContain("AKHRI LINE");
+    expect(code?.textContent).not.toContain("Chunk 2/3");
+    expect(container.querySelector("button.copy-code")).not.toBeNull();
+    expect(container.textContent).toContain("Chunk 2/3");
+    // No inline-code wall: every inline code span stays short.
+    for (const c of container.querySelectorAll("p code, li code")) {
+      expect((c.textContent ?? "").length).toBeLessThan(120);
+    }
+  });
+});
