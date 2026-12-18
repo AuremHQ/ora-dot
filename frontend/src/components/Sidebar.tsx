@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { NAV_ITEMS, STATUS_TAG, type SectionId } from "../sections";
+import { clearBrowserCacheAndReload } from "../cacheClear";
 
 /** Left navigation — the 14 sections in the brief's order, in 4
  * groups. Expanded it is a 224px sidebar; collapsed it is a 60px
@@ -39,17 +40,33 @@ export default function Sidebar({
   collapsed: boolean;
   roster?: ReactNode;
 }) {
+  const [clearing, setClearing] = useState(false);
   return (
     <aside
       className={`side${collapsed ? " rail" : ""}`}
       aria-label="Main navigation"
     >
-      <div className="brand">
+      {/* Teji 02:06: teddy logo press = cache clear + refresh.
+          Sirf browser cache saaf hota hai, chat/data/settings nahi. */}
+      <button
+        type="button"
+        className={`brand brand-cache-btn${clearing ? " brand-clearing" : ""}`}
+        title="Cache clear + refresh"
+        aria-label="Cache clear + refresh"
+        aria-busy={clearing}
+        onClick={() => {
+          if (clearing) return;
+          setClearing(true);
+          void clearBrowserCacheAndReload();
+        }}
+      >
         {/* Teji's Dot logo (2026-12-16) — same mark as the PWA
             home-screen icon; collapsed rail shows the logo alone. */}
         <img className="brand-logo" src="/icon-192.png" alt="" />
-        {!collapsed && <span>ORA Dot</span>}
-      </div>
+        {!collapsed && (
+          <span>{clearing ? "Cache saaf ho raha hai…" : "ORA Dot"}</span>
+        )}
+      </button>
       {roster}
       <nav className="nav" aria-label="Sections">
         <div className="nav-group">
