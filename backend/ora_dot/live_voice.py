@@ -67,6 +67,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from . import voice_task_loop
 from .audit import now_iso
 from .database import Database
 from .voice import (
@@ -676,9 +677,37 @@ class LiveVoiceSession:
         # STT ran before this call (in the handler), which stored its
         # timing on the session.
         stt_ms = float(getattr(self, "_last_stt_ms", 0.0) or 0.0)
+        # Lane B voice task-loop: intent -> route -> milestone.
+        # Fast-path / clarify / hard-gate command agent tak jaata hi
+        # nahi (guest ki haan approval nahi, owner ki bhi nahi —
+        # card tap hi approval hai); baaki kaam wahi purana agent
+        # path hai, sirf milestone events jud gaye hain.
+        plan = voice_task_loop.plan_voice_command(
+            transcript,
+            role=str(self.settings.get("role") or "owner"))
+        for kind, detail in (("intent", plan["intent"]),
+                             ("routed", plan["route"])):
+            self.events.put_nowait({
+                "type": "voice_milestone", "kind": kind,
+                "detail": detail})
+        if plan["route"] in ("fast_path", "clarify", "hard_gate"):
+            out = voice_task_loop.run_voice_command(
+                transcript, role=plan["role"], executor=None)
+            result = {"reply": out["reply"], "status": "done",
+                      "conversation_id": self.conversation_id}
+            self.events.put_nowait({
+                "type": "voice_milestone", "kind": "final",
+                "detail": out["status"]})
+        else:
+            self.events.put_nowait({
+                "type": "voice_milestone", "kind": "executing",
+                "detail": plan["route"]})
+            result = None
         try:
-            result = await run_chat_fn(
-                transcript, self.conversation_id, self.voice_addendum())
+            if result is None:
+                result = await run_chat_fn(
+                    transcript, self.conversation_id,
+                    self.voice_addendum())
         except asyncio.CancelledError:
             # Barge-in cancelled the run: the "stopped" event already
             # went out; just end the task, stay in confirming.
