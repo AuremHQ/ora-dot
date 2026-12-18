@@ -69,7 +69,6 @@ _UPDATE_QUESTION = re.compile(
     r"(?i)(?:kya\s+(?:aapko\s+|tumhe\s+)?(?:ye\s+)?update\s+"
     r"(?:chaiye|chahiye)\s*\?|update\s+(?:chaiye|chahiye)\s*\?|"
     r"do you want (?:an? )?update\s*\?)")
-_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 _GITHUB_URL = re.compile(
     r"(?i)(?:https?://)?github\.com/([A-Za-z0-9_.-]+)/"
     r"([A-Za-z0-9_.-]+?)(?:\.git)?(?:\s|$|[,;)])")
@@ -147,9 +146,55 @@ def is_image_task(message: str) -> bool:
     return bool(_IMAGE_WORDS.search(text))
 
 
-def _sentences(reply: str) -> list[str]:
-    return [s.strip() for s in _SENTENCE_SPLIT.split(reply or "")
-            if s.strip()]
+def _strip_sentences(reply: str, should_strip):
+    """Matching sentence kaato, line/fence structure kabhi nahi.
+
+    Asal final-collapse source yahi tha (2026-12-17): purana
+    _sentences() _SENTENCE_SPLIT (\\n+ included) se poora reply
+    tod kar " ".join kar deta tha — commit_reply ke BAAD chalne
+    wala ye guard 65-line stream ko 1 line bana deta tha, copy
+    box toot jata tha aur approval tail usi line par chipak
+    jata tha. Ab: fence ke andar ka copy content verbatim,
+    bahar har line apni jagah, sirf matching sentence kata.
+    Kuch na kate to reply byte-for-byte waisa hi.
+    """
+    reply = reply or ""
+    out: list[str] = []
+    in_fence = False
+    stripped = False
+    for line in reply.split("\n"):
+        if line.lstrip().startswith("```"):
+            out.append(line)
+            in_fence = not in_fence
+            continue
+        if in_fence or not line.strip():
+            out.append(line)
+            continue
+        parts = [p.strip() for p in
+                 re.split(r"(?<=[.!?])\s+", line) if p.strip()]
+        kept = [p for p in parts if not should_strip(p)]
+        if len(kept) == len(parts):
+            out.append(line)
+            continue
+        stripped = True
+        if kept:
+            out.append(" ".join(kept))
+        # Poori line kat gayi to line hi gayi, baaki lines waisi.
+    if not stripped:
+        return reply, False
+    return "\n".join(out).strip(), True
+
+
+def _outside_fences(reply: str) -> str:
+    """Fence ke bahar ki prose — copy content guard trigger nahi."""
+    out, in_fence = [], False
+    for line in (reply or "").split("\n"):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out.append(line)
+    return "\n".join(out)
 
 
 def strip_browser_offer(message: str, reply: str):
@@ -158,31 +203,28 @@ def strip_browser_offer(message: str, reply: str):
             is_code_or_repo_task(message)
             or intent_rules.is_file_task(message)):
         return reply, {"stripped": False}
-    kept = [s for s in _sentences(reply) if not _BROWSER_OFFER.search(s)]
-    clean = " ".join(kept).strip()
-    return clean, {"stripped": clean != (reply or "").strip()}
+    clean, stripped = _strip_sentences(
+        reply, lambda s: bool(_BROWSER_OFFER.search(s)))
+    return clean, {"stripped": stripped}
 
 
 def strip_prose_permission(reply: str, pending_approvals=None):
     """Prose ijazat sawaal hatao; card hi permission hai."""
-    kept = [s for s in _sentences(reply)
-            if not _PERMISSION_QUESTION.search(s)]
-    clean = " ".join(kept).strip()
-    stripped = clean != (reply or "").strip()
+    clean, stripped = _strip_sentences(
+        reply, lambda s: bool(_PERMISSION_QUESTION.search(s)))
     if stripped:
-        if pending_approvals:
-            clean = (clean + " Approval card khul gaya hai — exact "
-                     "action wahi approve karo.").strip()
-        else:
-            clean = (clean + " Ye change approval card se hoga.").strip()
+        tail = ("Approval card khul gaya hai — exact action wahi "
+                "approve karo." if pending_approvals else
+                "Ye change approval card se hoga.")
+        clean = (clean.rstrip() + "\n\n" + tail) if clean.strip() \
+            else tail
     return clean, {"stripped": stripped}
 
 
 def strip_update_question(reply: str):
-    kept = [s for s in _sentences(reply)
-            if not _UPDATE_QUESTION.search(s)]
-    clean = " ".join(kept).strip()
-    return clean, {"stripped": clean != (reply or "").strip()}
+    clean, stripped = _strip_sentences(
+        reply, lambda s: bool(_UPDATE_QUESTION.search(s)))
+    return clean, {"stripped": stripped}
 
 
 def checked_line(*, tool_names=None, registry_names=None,
@@ -232,7 +274,9 @@ def routes_from(*, tool_names=None, registry_names=None,
 
 
 def has_missing_claim(reply: str) -> bool:
-    return bool(_MISSING_CLAIM.search(_clip(reply)))
+    # Fenced copy content ke andar ka "nahi" Dot ka daava nahi hai.
+    return bool(_MISSING_CLAIM.search(
+        _clip(_outside_fences(reply))))
 
 
 def apply_capability_guard(message: str, reply: str, *, checked: str,
@@ -278,7 +322,7 @@ def apply_capability_guard(message: str, reply: str, *, checked: str,
             "par VLM describe karega; forge sirf tab jab dono route "
             "asal me fail hon.")
     elif routes.get("shell") and re.search(
-            r"(?i)\btools?\s+nahi\b", clean):
+            r"(?i)\btools?\s+nahi\b", _outside_fences(clean)):
         info["false_claim"] = True
         info["route"] = "shell"
         route_sentence = (
@@ -287,15 +331,18 @@ def apply_capability_guard(message: str, reply: str, *, checked: str,
             "khulega.")
 
     if info["false_claim"]:
-        kept = [s for s in _sentences(clean)
-                if not _MISSING_CLAIM.search(s)
-                and not _BROWSER_OFFER.search(s)
-                and not _PERMISSION_QUESTION.search(s)]
-        # Purani galat salah ("login karo ya shell use karo") bhi
-        # route sentence se badal jati hai.
-        kept = [s for s in kept if not re.search(
-            r"(?i)login karo|shell use karo", s)]
-        clean = " ".join(kept + [route_sentence]).strip()
+        # Galat daava + purani galat salah ("login karo ya shell
+        # use karo") kate, par lines/fence apni jagah rahen —
+        # route sentence alag paragraph me judta hai.
+        clean, _stripped = _strip_sentences(
+            clean,
+            lambda s: bool(
+                _MISSING_CLAIM.search(s)
+                or _BROWSER_OFFER.search(s)
+                or _PERMISSION_QUESTION.search(s)
+                or re.search(r"(?i)login karo|shell use karo", s)))
+        clean = (clean.rstrip() + "\n\n" + route_sentence) \
+            if clean.strip() else route_sentence
     if checked and checked not in clean:
         clean = (clean.rstrip() + "\n" + checked).strip()
     return clean, info
