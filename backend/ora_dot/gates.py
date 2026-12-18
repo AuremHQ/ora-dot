@@ -230,9 +230,24 @@ def _iso(dt: datetime | None) -> str | None:
 
 
 def get_autonomy_mode(db: Database) -> str:
-    """The user's autonomy mode, "ask" when never set."""
+    """The user's autonomy mode, "ask" when never set.
+
+    Unify (Teji 2026-12-18): the Autonomy Pack switch
+    (``autonomy.mode`` = AUTO, kill switch off) is the ONE fully-
+    autonomous switch. It must also open this card gate as
+    "run-everything" — before this, AUTO was set on the pack key
+    while this gate kept reading the old ``autonomy_mode`` = "ask"
+    (2026-12-03), so every shell/write still opened a manual card
+    even in fully-autonomous mode. Hard gates are untouched:
+    deletes, persistence saves, credential fills and public GitHub
+    changes stay in NEVER_AUTO_RUN in every mode.
+    """
     from . import profile
 
+    pack_mode = profile.get_preference(db, "autonomy.mode", "")
+    kill = profile.get_preference(db, "autonomy.kill_switch", "false")
+    if pack_mode == "AUTO" and kill != "true":
+        return "run-everything"
     mode = profile.get_preference(db, AUTONOMY_MODE_KEY, AUTONOMY_DEFAULT)
     return mode if mode in AUTONOMY_MODES else AUTONOMY_DEFAULT
 
