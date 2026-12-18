@@ -307,6 +307,9 @@ def finalize_streamed_reply(streamed: str, final: str) -> str:
     """
     streamed = streamed or ""
     final = final or ""
+    if _is_newline_collapse(streamed, final) and \
+            len(streamed.splitlines()) >= 10:
+        return trim_raw_dump(streamed)[0]
     if not final.strip() and streamed.strip():
         return trim_raw_dump(streamed)[0]
     if _is_dump(final) and len(streamed.strip()) >= 80:
@@ -352,18 +355,29 @@ def apply_reply_quality(reply: str):
                            "script_fixed": script_info["fixed"]}
         return reply, None
     info = {**info, "script_fixed": script_info["fixed"]}
+    # Line structure kabhi mat todo (asal flow FAIL link2):
+    # purana " ".join(kept) saare newline kha gaya tha — stream
+    # 71 lines, final 3052 chars ki ek line, aur ye cut lock ke
+    # BAAD chalta hai isliye lock pakad hi nahi paya. Loop ki
+    # copies line ke andar se kaato, lines apni jagah rahen.
     seen = False
-    kept: list[str] = []
-    for part in re.split(r"(?<=[.!?])\s+|\n", reply):
-        part = part.strip()
-        if not part:
+    kept_lines: list[str] = []
+    for line in reply.split("\n"):
+        if info["unit"] not in _norm(line):
+            kept_lines.append(line)
             continue
-        if info["unit"] in _norm(part):
-            if seen:
-                continue  # loop ki baaki copies kaat do
-            seen = True
-        kept.append(part)
-    clean = " ".join(kept).strip()
+        parts = [p.strip() for p in
+                 re.split(r"(?<=[.!?])\s+", line) if p.strip()]
+        kept_parts = []
+        for part in parts:
+            if info["unit"] in _norm(part):
+                if seen:
+                    continue  # loop ki baaki copies kaat do
+                seen = True
+            kept_parts.append(part)
+        if kept_parts:
+            kept_lines.append(" ".join(kept_parts))
+    clean = "\n".join(kept_lines).strip()
     if not clean:
         clean = reply.split(".")[0].strip() + "."
     return clean, info
@@ -376,6 +390,26 @@ _GUARD_LINE = ("guard: final replace ho raha tha — draft restore "
                "kiya, bug report me likha.")
 
 
+def _is_newline_collapse(streamed: str, final: str) -> bool:
+    """Final ek lambi line, draft multi-line (asal flow FAIL
+    link2: stream 71 lines, final 3052 chars 1 line). Prefix
+    draft par startswith PASS de deta tha — collapse shape
+    startswith se upar hai."""
+    final = (final or "").strip()
+    if len(final) <= _LONG_LINE or len(final.splitlines()) > 2:
+        return False
+    return (len((streamed or "").splitlines()) >= 10
+            or final != (streamed or "").strip())
+
+
+def _reflow_collapsed(final: str) -> str:
+    """Draft na ho to collapsed 1-line ko sentence/numbered-item
+    par tod kar lines banao — content kata nahi, padhne layak."""
+    text = re.sub(r"\s+(?=\d+[.)]\s)", "\n", final.strip())
+    text = re.sub(r"(?<=[.!?])\s+(?=[A-Z0-9#])", "\n", text)
+    return text
+
+
 def pre_send_check(persona_active: bool, streamed: str,
                    final: str) -> dict:
     """3-point check: persona, stream==final, raw artifact absent."""
@@ -383,6 +417,8 @@ def pre_send_check(persona_active: bool, streamed: str,
     final = (final or "").strip()
     stream_ok = (not streamed or final == streamed
                  or final.startswith(streamed))
+    if _is_newline_collapse(streamed, final):
+        stream_ok = False
     checks = {
         "persona": bool(persona_active),
         "stream_eq_final": stream_ok,
@@ -400,6 +436,17 @@ def commit_reply(streamed: str, final: str,
     streamed = normalize_inline_fences(streamed or "")
     final = normalize_inline_fences(final or "")
     checks = pre_send_check(persona_active, streamed, final)
+    if _is_newline_collapse(streamed, final):
+        # Final 1-line collapse: multi-line draft hi final hai.
+        if len(streamed.splitlines()) >= 10:
+            draft = trim_raw_dump(streamed)[0].rstrip()
+            if len(draft.strip()) >= 80:
+                return (draft + "\n\n" + _GUARD_LINE,
+                        {"violation": "newline_collapse",
+                         "checks": checks})
+        return (_reflow_collapsed(final),
+                {"violation": "newline_collapse",
+                 "checks": checks})
     if streamed.strip() and not checks["stream_eq_final"]:
         draft = trim_raw_dump(streamed)[0].rstrip()
         if len(draft.strip()) >= 80:
