@@ -12,8 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot.house_rules import HOUSE_RULES  # noqa: E402
-from ora_dot.reply_quality import apply_reply_quality  # noqa: E402
+from ora_dot.house_rules import HOUSE_RULES
+from ora_dot.reply_quality import apply_reply_quality
 
 
 def _scanner_reply(lines=80):

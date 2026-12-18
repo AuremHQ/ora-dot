@@ -25,7 +25,7 @@ def test_raw_listing_dump_replaced_with_summary():
 
 def test_normal_reply_with_few_filenames_untouched():
     reply = "Files: agent.py, tools.py, config.py — teeno check ho gaye."
-    clean, info = apply_reply_quality(reply)
+    clean, _info = apply_reply_quality(reply)
     assert clean == reply
 
 

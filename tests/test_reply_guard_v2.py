@@ -32,14 +32,14 @@ def test_listing_lines_capped_15():
 
 def test_reply_cap_40_lines():
     reply = "\n".join(f"Line {i} kuch baat hai yahan." for i in range(80))
-    clean, info = apply_reply_quality(reply)
+    clean, _info = apply_reply_quality(reply)
     assert len(clean.splitlines()) <= 42
     assert "detail" in clean.lower()
 
 
 def test_item_block_over_10_truncated():
     reply = "Items: " + ", ".join(f"item{i}.txt" for i in range(30))
-    clean, info = apply_reply_quality(reply)
+    clean, _info = apply_reply_quality(reply)
     assert "item29.txt" not in clean
     assert "aur" in clean
 
@@ -47,12 +47,12 @@ def test_item_block_over_10_truncated():
 def test_raw_header_footer_banned():
     names = " ".join(f"f{i}.ps1" for i in range(80))
     reply = f"Ho gaya.\nC:\\Users\\tejis (80 items): {names}\nDone."
-    clean, info = apply_reply_quality(reply)
+    clean, _info = apply_reply_quality(reply)
     assert "f79.ps1" not in clean
     assert "(80 items):" not in clean
 
 
 def test_normal_short_reply_untouched():
     reply = "Ho gaya ✅\n- ek\n- do\nBas."
-    clean, info = apply_reply_quality(reply)
+    clean, _info = apply_reply_quality(reply)
     assert clean == reply

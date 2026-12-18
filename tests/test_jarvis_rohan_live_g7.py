@@ -1,6 +1,7 @@
 """G7 Jarvis: Rohan default + live engine registry wiring."""
 import sys
 import types
+from typing import ClassVar
 
 # Stub sibling modules so local_voice imports standalone in this tree.
 for name, attrs in {
@@ -16,12 +17,13 @@ for name, attrs in {
         setattr(mod, k, v)
     sys.modules.setdefault(name, mod)
 import pathlib
+
 pkg = types.ModuleType("ora_dot")
 pkg.__path__ = [str(pathlib.Path(__file__).resolve().parents[1]
                     / "backend" / "ora_dot")]
 sys.modules.setdefault("ora_dot", pkg)
 
-from ora_dot import local_voice as lv  # noqa: E402
+from ora_dot import local_voice as lv
 
 
 def test_hindi_default_is_rohan():
@@ -31,14 +33,14 @@ def test_hindi_default_is_rohan():
 
 
 class FakeStt:
-    describe = {"engine": "faster-whisper", "installed": True}
+    describe: ClassVar[dict] = {"engine": "faster-whisper", "installed": True}
 
     def transcribe(self, pcm, language):
         return {"text": "namaste", "language": language}
 
 
 class FakeTts:
-    describe = {"engine": "piper", "installed": True}
+    describe: ClassVar[dict] = {"engine": "piper", "installed": True}
 
     def synthesize(self, text, voice_id):
         self.voice_id = voice_id
