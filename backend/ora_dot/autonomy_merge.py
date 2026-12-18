@@ -53,8 +53,8 @@ _SAFE_SUFFIXES = (".md", ".rst", ".txt")
 
 @dataclass
 class LaneConfig:
-    enabled: bool = False            # flag OFF default (soak ke baad ON)
-    mode: str = "SEMI"               # AUTO | SEMI | SUPERVISED
+    enabled: bool = True             # Teji order 2026-12-18: fully autonomous
+    mode: str = "AUTO"               # AUTO | SEMI | SUPERVISED
     daily_cap: int = 3
     safe_cap_lines: int = 2000
     code_cap_lines: int = 400

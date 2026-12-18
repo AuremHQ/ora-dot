@@ -208,8 +208,8 @@ class CircuitBreaker:
 class DeployConfig:
     # Flags OFF default (AGENTS.md: new flags default OFF; pack §9:
     # AUTO default sirf A5 soak-pass ke baad, usse pehle SEMI).
-    enabled: bool = False
-    mode: str = "SEMI"
+    enabled: bool = True  # Teji order 2026-12-18
+    mode: str = "AUTO"
     revert_deadline_seconds: float = 600.0  # ≤10 min (§1.6)
 
 

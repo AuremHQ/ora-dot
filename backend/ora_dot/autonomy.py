@@ -3,8 +3,7 @@
 Teji, 2026-12-18 (pack v1.1 + v1.2 patch). A0 sirf infra hai:
 modes, hard gates (machine-readable), caps, global kill switch,
 ledger-entry base. KOI behaviour change nahi — lanes band hain
-(``LANES_ENABLED = False``); A1+ lanes layenge, AUTO default sirf
-soak-pass ke baad. Hard gates kisi mode me loosen nahi hote; caps
+(Teji order 2026-12-18: fully autonomous, lanes ON, AUTO default). Hard gates kisi mode me loosen nahi hote; caps
 sirf tighten ho sakte hain, kabhi loosen nahi.
 """
 
@@ -16,10 +15,10 @@ from .database import Database
 from .profile import get_preference, set_preference
 
 MODES = ("AUTO", "SEMI", "SUPERVISED")
-DEFAULT_MODE = "SEMI"  # soak ke baad hi AUTO default (pack §9 A5)
+DEFAULT_MODE = "AUTO"  # Teji order 2026-12-18: fully autonomous, soak wait hataya
 
 # A0: flags OFF. A1+ isse on karenge apne phase me, soak ke baad.
-LANES_ENABLED = False
+LANES_ENABLED = True  # Teji order 2026-12-18: fully autonomous
 
 # Hard gates — ek jagah, machine-readable (pack §0). Tighten ho
 # sakte hain, loosen kabhi nahi; teeno modes me lagu.
