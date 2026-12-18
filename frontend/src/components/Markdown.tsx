@@ -171,8 +171,70 @@ export function splitFences(
   return parts;
 }
 
+/** Inline fence -> apni line (Teji video 2026-12-17 19:20):
+ * model ne chunk prompt aise likha — '**CHUNK 1/3 (part 1)**
+ * ```markdown # SCANNER ...' aur band bhi line ke beech me.
+ * Fence line-start par nahi tha, box bana hi nahi, poora prompt
+ * inline-code/plain wall ban gaya. Inline fence ko apni line
+ * par lao; chhota mention ('``` code ```') untouched. */
+export function normalizeInlineFences(source: string): string {
+  const out: string[] = [];
+  let inFence = false;
+  let openedInline = false;
+  for (const line of source.split("\n")) {
+    if (!inFence) {
+      if (/^\s*`{3,}/.test(line)) {
+        inFence = true;
+        openedInline = false;
+        out.push(line);
+        continue;
+      }
+      const m = line.match(/(`{3,})([A-Za-z][\w+-]*)?[ \t]*/);
+      if (m && m.index !== undefined && m.index > 0 &&
+          line.slice(0, m.index).trim()) {
+        const rest = line.slice(m.index + m[0].length);
+        const close = rest.indexOf("```");
+        if (close >= 0 && close > 60) {
+          out.push(line.slice(0, m.index).trimEnd());
+          out.push(m[1] + (m[2] ?? ""));
+          out.push(rest.slice(0, close).trim());
+          out.push("```");
+          const suffix = rest.slice(close + 3).trim();
+          if (suffix) out.push(suffix);
+          continue;
+        }
+        if (m[2] || rest.length > 60) {
+          out.push(line.slice(0, m.index).trimEnd());
+          out.push(m[1] + (m[2] ?? ""));
+          if (rest.trim()) out.push(rest.trim());
+          inFence = true;
+          openedInline = true;
+          continue;
+        }
+      }
+      out.push(line);
+    } else if (/^\s*`{3,}\s*$/.test(line)) {
+      inFence = false;
+      openedInline = false;
+      out.push(line);
+    } else if (openedInline && line.includes("```")) {
+      const idx = line.indexOf("```");
+      const before = line.slice(0, idx);
+      const after = line.slice(idx + 3);
+      if (before.trim()) out.push(before.trimEnd());
+      out.push("```");
+      if (after.trim()) out.push(after.trim());
+      inFence = false;
+      openedInline = false;
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+
 export function normalizeReplyMarkdown(source: string): string {
-  const normalized = splitFences(source)
+  const normalized = splitFences(normalizeInlineFences(source))
     .map((part) => (part.code ? part.text : normalizeTextSegment(part.text)))
     .join("\n");
   return collapseSections(normalized);
