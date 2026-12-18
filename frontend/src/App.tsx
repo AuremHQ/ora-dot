@@ -249,10 +249,8 @@ function AppMain() {
   // Sidebar v3 chunk 1: an old per-bot thread is read-only.
   const [readOnly, setReadOnly] = useState(false);
   // Lane C — past chats / search / import panel (open from the
-  // composer actions). Branching a chat runs through handleBranch
-  // below; only messages loaded from the server carry an id.
+  // composer actions).
   const [histOpen, setHistOpen] = useState(false);
-  const [branchBusy, setBranchBusy] = useState(false);
   // Inline browser-task cards in the chat thread (Dec 13 2026):
   // run ids whose approval prompt is shown inside the thread card,
   // so the bottom dock never shows the same prompt twice. Cards
@@ -2313,7 +2311,7 @@ function AppMain() {
   }
 
   // Lane C — open a past conversation: the server returns the
-  // messages WITH their database ids, so each one can branch.
+  // messages WITH their database ids, so Edit/Retry can target one.
   async function openConversation(id: string) {
     try {
       const d = await api.conversations.get(id);
@@ -2341,26 +2339,6 @@ function AppMain() {
       setError("");
     } catch (e) {
       setError(friendlyError(e));
-    }
-  }
-
-  // Lane C — branch the open conversation from one message: the new
-  // chat holds the messages up to and including that message, and
-  // opens at once. The original is untouched.
-  async function handleBranch(messageId: number) {
-    if (!conversationId || branchBusy) return;
-    setBranchBusy(true);
-    try {
-      const r = await api.conversations.branch(conversationId, messageId);
-      if (!r.ok || !r.conversation) {
-        setError(r.error || "Could not branch this chat.");
-        return;
-      }
-      await openConversation(r.conversation.id);
-    } catch (e) {
-      setError(friendlyError(e));
-    } finally {
-      setBranchBusy(false);
     }
   }
 
@@ -3519,23 +3497,27 @@ function AppMain() {
                                 <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
                               </svg>
                             </button>
-                            {m.id != null && (
-                              <button
-                                type="button"
-                                className="btn btn-sm msg-action-btn"
-                                aria-label="Branch from here"
-                                onClick={() => handleBranch(m.id as number)}
-                                disabled={branchBusy}
-                                title="Continue this chat separately from this message"
-                              >
-                                <svg viewBox="0 0 24 24" aria-hidden="true">
-                                  <line x1="6" y1="3" x2="6" y2="15" />
-                                  <circle cx="18" cy="6" r="3" />
-                                  <circle cx="6" cy="18" r="3" />
-                                  <path d="M18 9a9 9 0 0 1-9 9" />
-                                </svg>
-                              </button>
-                            )}
+                            {/* Retry toggle (Teji 2026-12-18
+                                17:02): the branch/fork toggle is
+                                gone; Retry sits on the user's own
+                                task/message instead — click runs
+                                the same message again, no
+                                duplicate user bubble. Disabled
+                                while a run is already going. */}
+                            <button
+                              type="button"
+                              className="btn btn-sm msg-action-btn"
+                              aria-label="Retry"
+                              onClick={() => void retryTurn(m.content)}
+                              disabled={!!running}
+                              title="Retry — run this message again"
+                            >
+                              <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M23 4v6h-6" />
+                                <path d="M1 20v-6h6" />
+                                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                              </svg>
+                            </button>
                           </div>
                         </>
                       )}
@@ -4053,9 +4035,12 @@ function AppMain() {
                         bottoms on one line. Bear starts small,
                         grows ~3x as it walks slowly (01:14/01:15),
                         gait even slower (01:28). */}
-                    <div className="generating-top">
-                      {/* Stop at the bear's starting place, left of
-                          the bear (Teji 2026-12-18 13:46 red box). */}
+                    {/* Bear neeche (Teji 2026-12-18 17:02 red
+                        arrow): status row upar, bear sabse neeche
+                        — chat input card ke upar wali line par
+                        chalta hai. Dock ke neeche padding nahi,
+                        bear ke pair composer ki top border par. */}
+                    <div className="generating-head">
                       {!celebrating && (
                         <button
                           type="button"
@@ -4067,12 +4052,6 @@ function AppMain() {
                           <span aria-hidden="true">🛑</span>
                         </button>
                       )}
-                      <TeddyWalk
-                        stage={celebrating ? "done" : running?.stage ?? "generating"}
-                        done={celebrating}
-                      />
-                    </div>
-                    <div className="generating-head">
                       <b>
                         {celebrating
                           ? "Done"
@@ -4086,6 +4065,12 @@ function AppMain() {
                           ? "Queued"
                           : "Working — the first answer can take a minute."}
                     </small>
+                    <div className="generating-top">
+                      <TeddyWalk
+                        stage={celebrating ? "done" : running?.stage ?? "generating"}
+                        done={celebrating}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
