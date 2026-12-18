@@ -1,0 +1,10 @@
+{
+  "label": "MOCK / FAKE embedding fixture — asal speaker model NAHI hai, asal awaaz pehchan proof NAHI hai",
+  "mock": true,
+  "speakers": [
+    {"seed": "teji-mock-seed", "display_name": "Teji (mock)", "permission": "full"},
+    {"seed": "guest-mock-seed", "display_name": "Guest (mock)", "permission": "guest"},
+    {"seed": "family-mock-seed", "display_name": "Family (mock)", "permission": "custom", "allowed_scopes": ["general", "device"]}
+  ],
+  "unknown_seed": "ajnabi-mock-seed"
+}
