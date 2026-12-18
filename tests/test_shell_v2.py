@@ -3,6 +3,7 @@ output, separate stdout/stderr, process-group kill, PowerShell by
 parameter, secret-free audit, read-only commands free, dangerous = hard
 card, and the code skills getting the shell."""
 
+import base64
 import os
 import sys
 import threading
@@ -83,6 +84,12 @@ def test_head_tail_unicode_safe():
     assert cut and out.endswith("अंत")
 
 
+
+def _decoded_cmd(argv):
+    """EncodedCommand transport: asal command decode karke milegi."""
+    assert "-EncodedCommand" in argv, argv
+    return base64.b64decode(argv[-1]).decode("utf-16-le")
+
 # ---- unit: argv builder (PowerShell by parameter) -------------------------
 
 def test_build_argv_powershell_is_an_argv_list_not_a_string():
@@ -90,7 +97,7 @@ def test_build_argv_powershell_is_an_argv_list_not_a_string():
     assert isinstance(argv, list)
     assert argv[0].lower().startswith(("powershell", "pwsh"))
     assert "-NoProfile" in argv and "-NonInteractive" in argv
-    assert argv[-1] == "Get-ChildItem"
+    assert "Get-ChildItem" in _decoded_cmd(argv)
 
 
 def test_build_argv_default_is_plain_string_for_shell_true():
@@ -492,7 +499,7 @@ def test_auto_shell_routes_powershell_syntax_to_powershell():
     argv = shell_run.build_argv(_PS_110, "auto")
     assert isinstance(argv, list), argv
     assert argv[0].lower().startswith(("powershell", "pwsh"))
-    assert argv[-1] == _PS_110
+    assert _PS_110 in _decoded_cmd(argv)
 
 
 @pytest.mark.parametrize("cmd", [
@@ -504,7 +511,7 @@ def test_auto_shell_routes_powershell_syntax_to_powershell():
 ])
 def test_auto_shell_detects_common_powershell(cmd):
     argv = shell_run.build_argv(cmd, "auto")
-    assert isinstance(argv, list) and argv[-1] == cmd
+    assert isinstance(argv, list) and cmd in _decoded_cmd(argv)
 
 
 @pytest.mark.parametrize("cmd", [

@@ -1,0 +1,19 @@
+{
+  "runs": 20,
+  "shell": "bash",
+  "command": "echo ok",
+  "p50_ms": 3.5,
+  "p95_ms": 5.6,
+  "min_ms": 2.6,
+  "max_ms": 5.6,
+  "machine": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39",
+  "defender": "n/a (non-Windows)",
+  "detection": {
+    "found": {
+      "pwsh": null,
+      "powershell": null,
+      "cmd": null
+    },
+    "preference": "powershell"
+  }
+}
