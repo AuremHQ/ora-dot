@@ -33,10 +33,95 @@ export function getConnectionStatus(): ConnectionStatus {
   return status;
 }
 
-export function setConnectionStatus(next: ConnectionStatus): void {
+function applyStatus(next: ConnectionStatus): void {
   if (next === status) return;
   status = next;
   listeners.forEach((fn) => fn(status));
+}
+
+// ----------------------------------------------------------------
+// ONE connection state machine (Teji 2026-12-18 11:21, "sbb kuch
+// fix kro batter way se"). Pehle teen alag sources the: header
+// pill (har fetch ka sample), bottom Online pill (apna health
+// poll), error banner — teen jagah ek hi baat, alag-alag time par,
+// isliye fluctuation dikhta tha. Ab ek hi machine hai, ek hi
+// display pill hai (OnlineLight), aur har input — fetch success/
+// failure, health poll, browser online/offline — isi machine ko
+// sample deta hai.
+//
+// Hysteresis dono taraf, sample-based (timer-based nahi):
+// - slow me jaana: 2 slow samples lagataar. Ek slow fetch/poll
+//   flicker hai; alternating slow/fast kabhi slow nahi dikhayega.
+// - slow se wapas: 2 fast samples lagataar.
+// - offline: browser offline / gateway 502 / final fetch failure
+//   turant (asli proof hai); health poll fail ho to 2 lagataar
+//   fail par offline (ek relay hiccup jhootha offline nahi).
+// - offline se wapas: pehla success "reconnecting", dusra
+//   lagataar success "online" — online/offline flap impossible.
+// ----------------------------------------------------------------
+let slowStreak = 0;
+let fastStreak = 0;
+let failStreak = 0;
+let okStreak = 0;
+
+export const HEALTH_SLOW_MS = 2500;
+export const FETCH_SLOW_MS = 4000;
+
+/** Ek successful reply ka sample. latencyMs = reply time. */
+export function reportSuccess(
+  latencyMs: number,
+  slowMs: number = HEALTH_SLOW_MS,
+): void {
+  failStreak = 0;
+  const slow = latencyMs > slowMs;
+  if (status === "offline" || status === "reconnecting") {
+    okStreak += 1;
+    if (okStreak >= 2) {
+      okStreak = 0;
+      slowStreak = slow ? 1 : 0;
+      fastStreak = slow ? 0 : 1;
+      applyStatus(slow ? "slow" : "online");
+    } else {
+      applyStatus("reconnecting");
+    }
+    return;
+  }
+  okStreak = 0;
+  if (slow) {
+    slowStreak += 1;
+    fastStreak = 0;
+    if (slowStreak >= 2) applyStatus("slow");
+  } else {
+    fastStreak += 1;
+    slowStreak = 0;
+    if (status === "slow" && fastStreak >= 2) applyStatus("online");
+  }
+}
+
+/** Ek failed reply ka sample. hard = pakka proof (gateway/final). */
+export function reportFailure(hard = false): void {
+  okStreak = 0;
+  slowStreak = 0;
+  fastStreak = 0;
+  failStreak += 1;
+  if (hard || failStreak >= 2) applyStatus("offline");
+}
+
+/** Retry chal raha hai / browser wapas online — sirf offline se
+ * reconnecting; online/slow par koi change nahi (flicker nahi). */
+export function reportReconnecting(): void {
+  if (status === "offline") {
+    okStreak = 0;
+    applyStatus("reconnecting");
+  }
+}
+
+/** Compat shim: purane callers ke liye, machine ke through hi. */
+export function setConnectionStatus(next: ConnectionStatus): void {
+  if (next === "slow") reportSuccess(FETCH_SLOW_MS + 1, FETCH_SLOW_MS);
+  else if (next === "online") reportSuccess(0);
+  else if (next === "offline") reportFailure(true);
+  else reportReconnecting();
 }
 
 export function subscribeConnection(
@@ -48,6 +133,82 @@ export function subscribeConnection(
 
 export function resetConnectionForTests(): void {
   status = "online";
+  slowStreak = 0;
+  fastStreak = 0;
+  failStreak = 0;
+  okStreak = 0;
+}
+
+// Health monitor — machine ka heartbeat, ek hi jagah.
+// Numbers (reason ke saath): phone link DERP relay se jata hai,
+// latency aam taur par 600-1800ms, kabhi 3s se upar (2026-12-17
+// live probe). Isliye:
+// - timeout 6000ms: 3s wale slow reply se 2x headroom — slow
+//   network jhootha offline nahi bolega, par asli offline 6s me
+//   ek fail sample de dega.
+// - interval 8000ms, pichla poll khatam hone ke BAAD ginna: pehle
+//   setInterval 5s tha, 8s timeout ke saath polls overlap hote the
+//   aur unke jawab race karke state flip karte the. Ab overlap
+//   impossible hai, aur slow link par bojh bhi kam hai.
+// - offline 2 lagataar fail par: asli offline zyada se zyada
+//   ~20s me pakda jayega (6+8+6), browser offline/final fetch
+//   failure turant offline karte hain.
+export const HEALTH_POLL_MS = 8000;
+export const HEALTH_TIMEOUT_MS = 6000;
+
+let monitorStop: (() => void) | null = null;
+
+export function startConnectionMonitor(): () => void {
+  if (monitorStop) return monitorStop;
+  let alive = true;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const poll = async () => {
+    const controller = new AbortController();
+    const abortTimer = setTimeout(
+      () => controller.abort(),
+      HEALTH_TIMEOUT_MS,
+    );
+    const started = Date.now();
+    try {
+      const r = await fetch("/api/health", {
+        signal: controller.signal,
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = (await r.json()) as {
+        status?: string;
+        ollama_available?: boolean;
+      };
+      if (data.status !== "ok") throw new Error("health not ok");
+      if (!alive) return;
+      // Ollama down = slow sample (server hai, model nahi).
+      reportSuccess(
+        data.ollama_available
+          ? Date.now() - started
+          : HEALTH_SLOW_MS + 1,
+      );
+    } catch {
+      if (alive) reportFailure(false);
+    } finally {
+      clearTimeout(abortTimer);
+      if (alive) timer = setTimeout(() => void poll(), HEALTH_POLL_MS);
+    }
+  };
+
+  const off = () => reportFailure(true);
+  const on = () => reportReconnecting();
+  window.addEventListener("offline", off);
+  window.addEventListener("online", on);
+  void poll();
+
+  monitorStop = () => {
+    alive = false;
+    if (timer !== null) clearTimeout(timer);
+    window.removeEventListener("offline", off);
+    window.removeEventListener("online", on);
+    monitorStop = null;
+  };
+  return monitorStop;
 }
 
 /** 700ms, 1.4s, 2.8s … cap 5s. Deterministic (test-friendly). */
@@ -67,9 +228,10 @@ function sleep(ms: number): Promise<void> {
  * - The caller's AbortSignal always wins, the status does not change.
  * - On timeout/network/502/503/504/429 a GET is tried again
  *   (4 attempts in all); in between the status is "reconnecting".
- * - On final failure the status is "offline" and the real error is
- *   thrown; the caller turns it into friendly English.
- * - On success "online" ("slow" if it took over 4s).
+ * - On final failure the machine goes "offline" and the real
+ *   error is thrown; the caller turns it into friendly English.
+ * - On success one sample to the machine (slow if over 4s);
+ *   the machine's hysteresis decides what actually shows.
  */
 export async function fetchWithRetry(
   path: string,
@@ -85,7 +247,7 @@ export async function fetchWithRetry(
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     if (attempt > 1) {
-      setConnectionStatus("reconnecting");
+      reportReconnecting();
       await sleep(backoffMs(attempt - 1));
     }
     const ctrl = new AbortController();
@@ -103,9 +265,9 @@ export async function fetchWithRetry(
         continue;
       }
       if (GATEWAY_STATUSES.has(r.status)) {
-        setConnectionStatus("offline");
+        reportFailure(true);
       } else if (r.status < 500) {
-        setConnectionStatus(Date.now() - started > 4000 ? "slow" : "online");
+        reportSuccess(Date.now() - started, FETCH_SLOW_MS);
       }
       return r;
     } catch (e) {
@@ -119,6 +281,6 @@ export async function fetchWithRetry(
       caller?.removeEventListener("abort", onCallerAbort);
     }
   }
-  setConnectionStatus("offline");
+  reportFailure(true);
   throw lastError;
 }

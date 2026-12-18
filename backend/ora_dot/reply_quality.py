@@ -117,9 +117,10 @@ _LISTING_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S|^\S+\.[A-Za-z0-9]{1,8}\s
 
 
 def _summary(count: int) -> str:
-    return (f"{count} items hain — poori list chat me nahi, "
-            f"jo chahiye naam bolo, ya full list bolo to "
-            f"20-20 karke paginate kar dunga.")
+    # English (Teji 2026-12-18 — ye bhi #351 me chhut gaya tha).
+    return (f"There are {count} items — the full list is not in "
+            f"chat; name what you need, or ask for the full list "
+            f"and I will paginate it 20 at a time.")
 
 
 def _split_fences(text: str):
@@ -484,8 +485,24 @@ def apply_reply_quality(reply: str, user_message: str = ""):
 # Reply Integrity Lock v1 (Teji 2026-12-17 18:55): persona first,
 # STREAM == FINAL, finalize sirf COMMIT hai content badalna nahi,
 # stale overwrite discard, tool raw output body me kabhi nahi.
-_GUARD_LINE = ("guard: final replace ho raha tha — draft restore "
-               "kiya, bug report me likha.")
+# English (Teji 2026-12-18: all user-facing text English — ye line
+# #351 conversion me chhut gayi thi). Purani Hinglish line bhi
+# pehchani jati hai taaki saved draft se duplicate na bane.
+_GUARD_LINE = ("guard: the final was replacing the draft — draft "
+               "restored, noted in the bug report.")
+_OLD_GUARD_LINE = ("guard: final replace ho raha tha — draft restore "
+                   "kiya, bug report me likha.")
+
+
+def _with_guard_line(draft: str) -> str:
+    """Draft + guard line, sirf EK baar (Teji screenshot
+    2026-12-18 11:19: note do baar duplicate dikha tha — draft me
+    pehle se guard line thi aur commit ne dusri jod di). Purani
+    guard lines (Hinglish/English, kitni bhi) hata kar English
+    line ek baar lagti hai — double commit par bhi ek hi."""
+    kept = [ln for ln in draft.splitlines()
+            if ln.strip() not in (_GUARD_LINE, _OLD_GUARD_LINE)]
+    return "\n".join(kept).rstrip() + "\n\n" + _GUARD_LINE
 
 
 def _is_newline_collapse(streamed: str, final: str) -> bool:
@@ -539,7 +556,7 @@ def commit_reply(streamed: str, final: str,
         if len(streamed.splitlines()) >= 10:
             draft = trim_raw_dump(streamed)[0].rstrip()
             if len(draft.strip()) >= 80:
-                return (draft + "\n\n" + _GUARD_LINE,
+                return (_with_guard_line(draft),
                         {"violation": "newline_collapse",
                          "checks": checks})
         return (_reflow_collapsed(final),
@@ -548,7 +565,7 @@ def commit_reply(streamed: str, final: str,
     if streamed.strip() and not checks["stream_eq_final"]:
         draft = trim_raw_dump(streamed)[0].rstrip()
         if len(draft.strip()) >= 80:
-            return (draft + "\n\n" + _GUARD_LINE,
+            return (_with_guard_line(draft),
                     {"violation": "final_replace", "checks": checks})
     if _is_dump(final):
         clean = trim_raw_dump(final)[0]

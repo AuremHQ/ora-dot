@@ -8,6 +8,9 @@ describe("API error", () => {
     // The api module's transport fails: every request answers HTTP 500,
     // so api.health() rejects and App puts the error in its .error UI.
     // (Mocked at the fetch layer so the real req() error path runs.)
+    // Raw "HTTP 500 on /api/health" must never show (friendlyError) —
+    // the banner is the plain English server-error line. Connection
+    // status itself shows in one place only: the OnlineLight pill.
     installFailingFetch();
     // Desktop viewport so the sidebar brand reads "ORA Dot" (see App.test.tsx).
     Object.defineProperty(window, "innerWidth", {
@@ -18,7 +21,7 @@ describe("API error", () => {
     await waitFor(() => {
       const el = document.querySelector(".error");
       expect(el).not.toBeNull();
-      expect(el?.textContent).toMatch(/Dot server me kuch gadbad/);
+      expect(el?.textContent).toMatch(/Something went wrong in the Dot server/);
       expect(el?.textContent).not.toMatch(/HTTP 500/);
     });
     // The app shell is still there — an error state, not a blank page.
