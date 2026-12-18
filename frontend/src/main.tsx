@@ -10,7 +10,24 @@ import "./styles.css";
 // worker itself is network-first and never caches /api/ traffic.
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    navigator.serviceWorker
+      .register("/sw.js")
+      .then((reg) => {
+        // PWA background se wapas aane par navigation nahi hota,
+        // isliye browser khud SW update check nahi karta — naya
+        // worker (restart fallback jaisa fix) phone tak pahunche
+        // hi nahi. Foreground aate hi ek update check; naya
+        // worker skipWaiting+claim karega, page reload nahi
+        // hoga (reload loop nahi), agla load naya hoga.
+        const check = () => {
+          if (document.visibilityState === "visible") {
+            reg.update().catch(() => undefined);
+          }
+        };
+        document.addEventListener("visibilitychange", check);
+        window.addEventListener("pageshow", check);
+      })
+      .catch(() => undefined);
   });
 }
 
