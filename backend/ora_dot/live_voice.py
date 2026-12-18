@@ -67,7 +67,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from . import voice_task_loop
+from . import speaker_recognition, voice_task_loop
 from .audit import now_iso
 from .database import Database
 from .voice import (
@@ -552,12 +552,44 @@ class LiveVoiceSession:
         self._turn_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._db: Database | None = None
+        # V7 speaker gate (optional): bina gate purana behaviour.
+        # Asal embedding model Teji GO ke baad aayega; tab handler
+        # har utterance par set_speaker_embedding karega.
+        self._speaker_gate = None
+        self._speaker_embedding = None
+        self.speaker_audit_events: list[dict] = []
+        self.last_speaker_decision: dict | None = None
 
     # -- lifecycle ------------------------------------------------------
 
     def attach_db(self, db: Database) -> None:
         """Turn latencies are persisted when a DB is attached."""
         self._db = db
+
+    def attach_speaker_gate(
+            self, gate: speaker_recognition.SpeakerGate | None) -> None:
+        """V7: speaker permission gate lagao. Gate ke audit events
+        session list me bhi jate hain aur DB attached ho to audit
+        log me bhi (guest haan = NO wahi record hota hai)."""
+        self._speaker_gate = gate
+        if gate is not None and gate.audit_sink is None:
+            gate.audit_sink = self._speaker_audit
+
+    def _speaker_audit(self, event: dict) -> None:
+        self.speaker_audit_events.append(event)
+        if self._db is not None:
+            from . import audit as audit_mod
+
+            audit_mod.log_event(
+                self._db, actor="speaker_gate",
+                kind=event.get("kind", "speaker"),
+                action=event.get("kind", "speaker"),
+                detail=event.get("detail", ""), status="blocked")
+
+    def set_speaker_embedding(self, embedding) -> None:
+        """Is utterance ka embedding (embedder lane dega). Raw
+        audio yahan aata hi nahi — sirf vector."""
+        self._speaker_embedding = embedding
 
     def start(self) -> dict:
         self.state = STATE_LISTENING
@@ -687,20 +719,43 @@ class LiveVoiceSession:
         # Time/date/stop/recap fast-path, clarify aur hard-gate
         # agent tak jaata hi nahi (boli haan approval nahi; gate
         # sirf owner HIGH speaker ya typed-PIN-verified flag se
-        # khulta hai — dono settings se, speaker engine abhi nahi
-        # hai to confidence None = gate band, fail closed).
-        # Timer/open-app fast intent hai par asal kaam agent ke
-        # tools (schedule_task / gui) se hoga — jhootha fast
-        # "ho gaya" nahi, isliye wo agent path par jaata hai.
+        # khulta hai). Timer/open-app fast intent hai par asal
+        # kaam agent ke tools (schedule_task / gui) se hoga —
+        # jhootha fast "ho gaya" nahi, isliye wo agent path par
+        # jaata hai.
+        # V7 speaker gate (main): gate laga ho to role aur
+        # confidence wahi se aata hai; mock embedding ka score
+        # hard-gate kabhi nahi kholta (fail closed). Gate na ho
+        # to settings wala injected confidence (purana behaviour).
+        speaker_decision = None
+        if self._speaker_gate is not None:
+            speaker_decision = self._speaker_gate.authorize(
+                self._speaker_embedding,
+                scope=str(self.settings.get("speaker_scope")
+                          or "general"),
+                transcript=transcript,
+                pending_gate=self.settings.get("pending_gate"))
+            self.last_speaker_decision = speaker_decision
+            self.events.put_nowait({
+                "type": "voice_milestone", "kind": "speaker",
+                "detail": (f"{speaker_decision['mode']}/"
+                           f"{speaker_decision['tier']}/"
+                           f"{speaker_decision['reason']}")})
+        if speaker_decision is not None:
+            _conf = (speaker_decision.get("score")
+                     if speaker_decision.get("tier") == "HIGH"
+                     and not speaker_decision.get("mock") else None)
+        else:
+            _conf = self.settings.get("speaker_confidence")
         auth = {
-            "speaker_confidence":
-                self.settings.get("speaker_confidence"),
+            "speaker_confidence": _conf,
             "typed_pin_verified":
                 self.settings.get("typed_pin_verified") is True,
         }
         plan = voice_task_loop.plan_voice_command(
             transcript,
-            role=str(self.settings.get("role") or "owner"),
+            role=(speaker_decision["role"] if speaker_decision
+                  else str(self.settings.get("role") or "owner")),
             auth=auth)
 
         def _milestone(kind, detail):
@@ -714,7 +769,27 @@ class LiveVoiceSession:
         _milestone("routed", plan["route"])
         short_circuit = plan["route"] in ("clarify", "hard_gate") \
             or (plan["route"] == "fast_path" and not plan["steps"])
-        if short_circuit:
+        if speaker_decision is not None \
+                and not speaker_decision["allowed"]:
+            # Guest personal / hard-gate / guest haan: agent chalta
+            # hi nahi, saaf refusal bolta hai.
+            short_circuit = True
+            if speaker_decision["reason"] == "guest_haan_not_approval":
+                reply = ("Guest ki boli hui haan approval nahi hai. "
+                         "Approval card par tap karo, tabhi aage "
+                         "badhega. Abhi kuch nahi kiya gaya.")
+            elif speaker_decision["reason"] == "hard_gate_never_voice":
+                reply = ("Ye hard-gate ka kaam hai — voice se "
+                         "execute nahi hoga, approval card par tap "
+                         "karo. Abhi kuch nahi kiya gaya.")
+            else:
+                reply = ("Ye personal kaam hai aur awaaz guest mode "
+                         "me hai, isliye mana kar raha hoon. "
+                         "General sawal pooch sakte ho.")
+            result = {"reply": reply, "status": "done",
+                      "conversation_id": self.conversation_id}
+            _milestone("final", "speaker_refused")
+        elif short_circuit:
             out = voice_task_loop.run_voice_command(
                 transcript, role=plan["role"], executor=None,
                 auth=auth, last_result=self.last_task_result)
