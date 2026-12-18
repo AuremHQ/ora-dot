@@ -105,7 +105,7 @@ from typing import Protocol
 
 from . import silero_vad
 from .voice import BargeInController, pcm16_rms
-from .voice_settings import ASR_LANGUAGES, REPLY_LANGUAGES
+from .voice_settings import REPLY_LANGUAGES
 
 __all__ = [
     "ASR_TO_WHISPER",
@@ -132,6 +132,8 @@ __all__ = [
     "resolve_bot_voice",
     "resolve_stt_language",
     "resolve_tts_voice",
+    "split_pcm_segments",
+    "stt_bias_prompt",
     "wav_to_pcm16",
     "wire_live_engines",
 ]
@@ -311,24 +313,89 @@ def wav_to_pcm16(data: bytes, *, resample: bool = False) -> bytes:
             retryable=True) from exc
 
 
+# --- STT 1.3b: language auto-detect (Teji 2026-12-18 15:41) ----------
+# Pinned language is BANNED. Any user, any area: language is picked
+# per utterance (segment-wise for code-switching), never from config.
+# The old default (asr=en-IN + reply=en) pinned English while Teji
+# speaks Hinglish — the main wrong-words cause (STT audit 15:34).
+STT_DETECT_CONFIDENT = 0.60   # pass-1 prob at/above: one transcribe
+STT_REPAIR_LOGPROB = -1.0     # avg segment logprob below: repair
+STT_REPAIR_DETECT = 0.35      # detect prob below + weak STT: repair
+STT_REPAIR_PROMPT = ("I could not tell which language that was — "
+                     "please say it again.")
+# Region vocabulary bias: names/local words STT gets up front, per
+# detected language, so they are not guessed from sound alone.
+REGION_VOCAB = ("Tejinder", "Teji", "Gurnaman", "Brampton", "Aurem",
+                "ORA", "Dot", "Ora Dot")
+_REGION_WORDS = {
+    "hi": ("karo", "batao", "bhejo", "kholo", "band", "chalu",
+           "kaam", "kal", "aaj", "theek hai", "ruko"),
+    "pa": ("karo", "dasso", "bhejo", "kholo", "band", "kam",
+           "kal", "ajj", "theek hai", "ruko"),
+    "en": ("open", "close", "report", "meeting", "timer",
+           "reminder", "message"),
+}
+
+
+def stt_bias_prompt(language: str | None) -> str:
+    """initial_prompt bias for one detected language."""
+    words = list(REGION_VOCAB) + list(_REGION_WORDS.get(
+        language or "", ()))
+    return ("Names and words that may be spoken: "
+            + ", ".join(words) + ".")
+
+
+def split_pcm_segments(pcm: bytes, sample_rate: int = SAMPLE_RATE,
+                       silence_s: float = 0.4,
+                       min_speech_s: float = 0.3):
+    """Split PCM16 mono on silence gaps -> [(start_s, end_s, bytes)].
+
+    Code-switching is segment-wise: each speech segment gets its own
+    language detect + transcribe, so Hindi then English in one
+    utterance is not forced into one language. No gap -> one segment.
+    """
+    usable = pcm[:len(pcm) - (len(pcm) % 2)]
+    if not usable:
+        return []
+    frame = int(sample_rate * 0.02)          # 20 ms frames
+    samples = struct.unpack(f"<{len(usable) // 2}h", usable)
+    loud = []
+    for i in range(0, len(samples), frame):
+        chunk = samples[i:i + frame]
+        rms = (sum(v * v for v in chunk) / max(len(chunk), 1)) ** 0.5
+        loud.append(rms > 160)               # ~ -46 dBFS floor
+    gap_frames = max(1, int(silence_s / 0.02))
+    spans, start, gap = [], None, 0
+    for idx, is_loud in enumerate(loud):
+        if is_loud:
+            if start is None:
+                start = idx
+            gap = 0
+        elif start is not None:
+            gap += 1
+            if gap >= gap_frames:
+                spans.append((start, idx - gap + 1))
+                start, gap = None, 0
+    if start is not None:
+        spans.append((start, len(loud)))
+    out = []
+    for a, b in spans:
+        if (b - a) * 0.02 < min_speech_s:
+            continue
+        lo, hi = a * frame * 2, min(b * frame * 2, len(usable))
+        out.append((a * 0.02, b * 0.02, usable[lo:hi]))
+    return out or [(0.0, len(usable) / 2 / sample_rate, usable)]
+
+
 def resolve_stt_language(asr_language: str,
                          reply_language: str) -> str | None:
-    """Whisper language for a PTT turn.
+    """STT language for a turn: always None (auto-detect, 1.3b).
 
-    Hinglish -> None (auto-detect): the spike showed whisper always
-    outputs Roman script, which is exactly how Teji speaks Hinglish
-    — pinning ``hi`` would force Devanagari output. Every other
-    setting maps through :data:`ASR_TO_WHISPER`.
+    Config values are accepted for call-site compatibility and
+    deliberately ignored for STT — pinning is banned. Reply/TTS
+    language is a separate setting and is untouched.
     """
-    if reply_language == "hinglish":
-        return None
-    if asr_language not in ASR_TO_WHISPER:
-        raise VoiceError(
-            f"asr_language must be one of {list(ASR_LANGUAGES)}, "
-            f"got '{asr_language}'",
-            hint="Pick the ASR language in the Voice pane.",
-            retryable=False)
-    return ASR_TO_WHISPER[asr_language]
+    return None
 
 
 def resolve_tts_voice(reply_language: str) -> str:
@@ -464,37 +531,28 @@ class FasterWhisperEngine:
         return self._model
 
     def transcribe(self, pcm: bytes, language: str | None) -> dict:
+        """Two-pass auto-detect STT (1.3b). ``language`` is ignored:
+        pinned language is banned, every segment auto-picks.
+
+        Pass 1 detect_language per speech segment; pass 2 transcribe
+        in that language with region vocab bias. Low detect
+        confidence tries the top-2 languages and keeps the better
+        STT confidence; both weak -> repair_needed, empty text,
+        never a guess.
+        """
         if not pcm:
             raise VoiceError("No audio to transcribe",
                              hint="Hold the button while you speak, "
                                   "then release.",
                              retryable=True)
         model = self._load()
-        # Hand the model the samples directly, never a file path:
-        # a path makes faster-whisper decode through PyAV
-        # (av.open(..., metadata_errors=...)), and the PyAV build on
-        # Teji's PC rejects that kwarg — every live-voice transcribe
-        # died with "Local STT failed: open() got an unexpected
-        # keyword argument 'metadata_errors'" (2026-12-17). The mic
-        # already gives PCM16 mono 16 kHz, which is exactly the
-        # float32 array faster-whisper wants. numpy ships with
-        # faster-whisper, so this adds no new dependency.
-        import numpy as np
-
-        usable = pcm[:len(pcm) - (len(pcm) % 2)]
-        audio = (np.frombuffer(usable, dtype=np.int16)
-                 .astype(np.float32) / 32768.0)
-        def _run(m):
-            segments, info = m.transcribe(audio, language=language)
-            return "".join(s.text for s in segments).strip(), info
-
         try:
-            text, info = _run(model)
+            return self._transcribe_auto(model, pcm)
+        except VoiceError:
+            raise
         except Exception as exc:
-            # GPU visible but its CUDA libraries missing (Teji's PC:
-            # "Library cublas64_12.dll is not found", 2026-12-17):
-            # encode dies on cuda while CPU works fine. Fall back
-            # once, flip device honestly, and stay on CPU.
+            # GPU visible but CUDA libraries missing (Teji's PC
+            # 2026-12-17): fall back once to CPU, stay there.
             msg = str(exc).lower()
             cuda_dead = self.device != "cpu" and any(
                 k in msg for k in ("cublas", "cudnn", "cuda", ".dll"))
@@ -508,7 +566,7 @@ class FasterWhisperEngine:
             self.device = "cpu"
             self._model = self._make_model("cpu")
             try:
-                text, info = _run(self._model)
+                return self._transcribe_auto(self._model, pcm)
             except Exception as exc2:
                 raise VoiceError(
                     f"Local STT failed: {exc2}",
@@ -516,7 +574,84 @@ class FasterWhisperEngine:
                          "audio. Retry once; if it keeps failing, "
                          "restart Dot.",
                     retryable=True) from exc2
-        return {"text": text, "language": info.language or language}
+
+    @staticmethod
+    def _audio_array(pcm: bytes):
+        usable = pcm[:len(pcm) - (len(pcm) % 2)]
+        try:
+            import numpy as np
+            return (np.frombuffer(usable, dtype=np.int16)
+                    .astype(np.float32) / 32768.0)
+        except ImportError:  # tests / no numpy: plain float list
+            return [v / 32768.0 for v in
+                    struct.unpack(f"<{len(usable) // 2}h", usable)]
+
+    def _transcribe_one(self, model, audio, lang):
+        segments, _info = model.transcribe(
+            audio, language=lang,
+            initial_prompt=stt_bias_prompt(lang),
+            condition_on_previous_text=False)
+        segs = list(segments)
+        text = "".join(s.text for s in segs).strip()
+        logprob = (sum(s.avg_logprob for s in segs) / len(segs)
+                   if segs else -9.0)
+        return text, logprob
+
+    def _transcribe_auto(self, model, pcm: bytes) -> dict:
+        parts, languages, seg_rows = [], [], []
+        repair = False
+        for start_s, end_s, chunk in split_pcm_segments(pcm):
+            audio = self._audio_array(chunk)
+            if hasattr(model, "detect_language"):
+                lang, prob, ranked = model.detect_language(audio)
+                ranked = sorted(ranked or [(lang, prob)],
+                                key=lambda kv: -kv[1])
+            else:  # older faster-whisper: detect via transcribe info
+                segs, info = model.transcribe(
+                    audio, language=None,
+                    initial_prompt=stt_bias_prompt(None),
+                    condition_on_previous_text=False)
+                text = "".join(s.text for s in segs).strip()
+                parts.append(text)
+                languages.append(info.language)
+                seg_rows.append({"text": text,
+                                 "language": info.language,
+                                 "start": start_s, "end": end_s,
+                                 "confidence": getattr(
+                                     info, "language_probability",
+                                     None)})
+                continue
+            if prob >= STT_DETECT_CONFIDENT or len(ranked) < 2:
+                text, logprob = self._transcribe_one(model, audio, lang)
+                chosen, chosen_prob = lang, prob
+            else:
+                # Low detect confidence: top-2, STT confidence wins.
+                tries = []
+                for cand, cand_prob in ranked[:2]:
+                    t, lp = self._transcribe_one(model, audio, cand)
+                    tries.append((lp, cand, cand_prob, t))
+                tries.sort(key=lambda row: -row[0])
+                logprob, chosen, chosen_prob, text = tries[0]
+            if (logprob < STT_REPAIR_LOGPROB
+                    and chosen_prob < STT_DETECT_CONFIDENT):
+                repair = True
+                continue
+            parts.append(text)
+            languages.append(chosen)
+            seg_rows.append({"text": text, "language": chosen,
+                             "start": start_s, "end": end_s,
+                             "confidence": chosen_prob,
+                             "avg_logprob": logprob})
+        if repair and not parts:
+            return {"text": "", "language": None, "languages": [],
+                    "segments": seg_rows, "repair_needed": True,
+                    "repair_prompt": STT_REPAIR_PROMPT}
+        dominant = (max(set(languages), key=languages.count)
+                    if languages else None)
+        return {"text": " ".join(p for p in parts if p).strip(),
+                "language": dominant, "languages": languages,
+                "segments": seg_rows, "repair_needed": repair,
+                "repair_prompt": STT_REPAIR_PROMPT if repair else ""}
 
 
 class WhisperCppEngine:
@@ -556,8 +691,11 @@ class WhisperCppEngine:
             cmd = [self.binary, "-m", self.model_path, "-f", audio_path,
                    "--output-txt", "--output-file",
                    str(Path(tmp) / "out")]
-            if language:
-                cmd += ["-l", language]
+            # 1.3b: pinned language banned — auto per segment,
+            # region vocab bias via --prompt. whisper.cpp gives no
+            # confidence, so repair cannot fire on this fallback;
+            # that limit is stated, not hidden.
+            cmd += ["-l", "auto", "--prompt", stt_bias_prompt(None)]
             try:
                 # No visible console for the whisper binary.
                 r = subprocess.run(cmd, capture_output=True, text=True,
@@ -578,7 +716,9 @@ class WhisperCppEngine:
                     retryable=True)
             text = (Path(tmp) / "out.txt").read_text(
                 encoding="utf-8", errors="replace").strip()
-        return {"text": text, "language": language}
+        return {"text": text, "language": None, "languages": [],
+                "segments": [], "repair_needed": False,
+                "repair_prompt": ""}
 
 
 def _find_piper_binary() -> str:
@@ -853,8 +993,13 @@ class LiveSttAdapter:
 
     def transcribe(self, audio: bytes, sample_rate: int,
                    language: str) -> str:
-        result = self._engine.transcribe(
-            audio, ASR_TO_WHISPER.get(language))
+        # 1.3b: never pin from settings — auto-detect per utterance.
+        result = self._engine.transcribe(audio, None)
+        if result.get("repair_needed"):
+            raise VoiceError(
+                result.get("repair_prompt") or STT_REPAIR_PROMPT,
+                hint="Say it again in any language.",
+                retryable=True)
         return result.get("text", "")
 
 
