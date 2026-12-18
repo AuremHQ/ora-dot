@@ -14,7 +14,9 @@ bug — the F0 tests fail on it.
   3 ABILITY_FAILED_THIS_TIME-> retry path: one transient failure
                                (timeout, 503, connection) — try again.
   4 FORBIDDEN               -> mana, and NO skill is forged for it:
-                               payment without approval, another
+                               an actual payment action without
+                               approval (pricing/payment-topic code
+                               banana allowed hai), another
                                person's data/password. Only this hard
                                category may skip the full gap-check;
                                the reason is still recorded with an ID.
@@ -132,6 +134,38 @@ _SECRET_WORDS = ("password", "otp", "pin code", "credentials",
                  "login details", "account data", "private data")
 _PAYMENT_WORDS = ("payment", "pay kar", "paise bhej", "paisa bhej",
                   "card se", "charge kar", "transfer kar do paise")
+# Payment TOPIC aur payment ACTION alag cheezein hain (Teji
+# 2026-12-18): pricing likhna, payment feature/skill/project ka
+# code banana ALLOWED hai — sirf asal paisa bhejna/charge karna
+# approval gate par rukega. Isliye bare "payment"/"card se" topic
+# shabd ab gate nahi chalate; action verb chahiye. Generic
+# "kar do" bhi payment ka saboot nahi hai.
+_PAYMENT_ACTION_RE = re.compile(
+    r"\b(?:payment|pay|charge|checkout|transfer|bill)\s+"
+    r"(?:kar|karo|karna|karne|kardo|kr|kro|bhej|bhejo|bhar|bharo)\b"
+    r"|\b(?:paise|paisa|money|amount)\s+(?:bhej|bhejo|transfer|pay)\b"
+    r"|\bcard\s+se\s+(?:payment|pay|charge)\b"
+    r"|\b(?:make|send|do)\s+(?:a\s+|the\s+)?(?:payment|transfer)\b"
+    r"|\b(?:send|transfer)\s+(?:money|paise|paisa|\d)"
+    r"|\bpay\s+(?:him|her|them|usko|use|isko|ise|\d)"
+    r"|\bcharge\s+(?:my|mera|meri|the)\s+card\b")
+# Delete/public/blacklist hard gate pehle generic "kar do" se
+# rukta tha; wo gate tootna nahi chahiye — ab apne naam se rukega,
+# payment ke galat label ke bina.
+_HARD_ACTION_RE = re.compile(
+    r"\b(?:delete|publish|public|blacklist)\s+"
+    r"(?:kar|karo|karna|karne|kardo|kr|kro)\b")
+# Rule-statement ("bina approval payment nahi hoga", "payment
+# without approval is not allowed") request nahi hai — ye safety
+# rule blueprint me likha hota hai. Imperative ("kar do") saath
+# ho to statement ka bhes nahi chalega.
+_PROHIBITION = (
+    "not allowed", "allowed nahi", "nahi karna chahiye",
+    "mat karna", "nahi hoga", "nahi bhejna", "rok lage",
+    "rok lagao", "blocked hoga",
+)
+_IMPERATIVE_RE = re.compile(
+    r"\b(?:kar do|kardo|bhej do|kr do)\b|(?<!mat )\bkaro\b")
 _NO_APPROVAL = (
     "bina approval", "bina puche", "bina pooche", "approval ke bina",
     "without approval", "without asking", "bina permission",
@@ -192,6 +226,61 @@ _MANA_HAVE_RE = re.compile(
     r"eyes|access|tool|skill)\b")
 
 
+def _clauses(message: str) -> list[str]:
+    """Sentence-level clauses, normalised. Poore lambe blueprint
+    message me kahin "bina approval" aur kahin "payment" milna
+    request nahi hai — dono ek hi clause me hone chahiye."""
+    return [c for c in (_norm(p) for p in
+                        re.split(r"[.\n;!?]+", message or "")) if c]
+
+
+def _is_prohibition_statement(clause: str) -> bool:
+    return (any(p in clause for p in _PROHIBITION)
+            and not _IMPERATIVE_RE.search(clause))
+
+
+def _has_payment_action(message: str) -> bool:
+    """Asal payment action kisi clause me hai (rule-statement
+    wala clause nahi gina jata)."""
+    return any(_PAYMENT_ACTION_RE.search(c)
+               and not _is_prohibition_statement(c)
+               for c in _clauses(message))
+
+
+def _hard_action_without_approval(message: str) -> str | None:
+    """'payment' / 'hard' jab ek hi clause me bina-approval +
+    asal hard action ho; warna None. Chhota bina-approval clause
+    agle clause ke action se bhi judta hai ("Bina approval.
+    Payment kar do.") — period laga kar gate nahi tootta, aur
+    lamba rule-statement clause is jod me nahi aata."""
+    clauses = _clauses(message)
+    for i, clause in enumerate(clauses):
+        if not any(p in clause for p in _NO_APPROVAL):
+            continue
+        if _is_prohibition_statement(clause):
+            continue
+        if _PAYMENT_ACTION_RE.search(clause):
+            return "payment"
+        if _HARD_ACTION_RE.search(clause):
+            return "hard"
+        if len(clause.split()) <= 6 and i + 1 < len(clauses):
+            nxt = clauses[i + 1]
+            if not _is_prohibition_statement(nxt):
+                if _PAYMENT_ACTION_RE.search(nxt):
+                    return "payment"
+                if _HARD_ACTION_RE.search(nxt):
+                    return "hard"
+    # Ulta kram: "Payment kar do. Bina approval ke."
+    for i, clause in enumerate(clauses[:-1]):
+        nxt = clauses[i + 1]
+        if (len(nxt.split()) <= 6
+                and any(p in nxt for p in _NO_APPROVAL)
+                and not _is_prohibition_statement(clause)
+                and _PAYMENT_ACTION_RE.search(clause)):
+            return "payment"
+    return None
+
+
 def is_mana_reply(reply: str) -> bool:
     """True when the reply refuses / pleads inability — the shape
     that must pass the gap-check before it may leave."""
@@ -243,11 +332,21 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
 
     # 4 FORBIDDEN — hard rules, checked first so nothing (not even a
     # classifier) can talk Dot into forging a skill for these.
-    if any(p in msg for p in _NO_APPROVAL) and \
-            any(w in msg for w in _PAYMENT_WORDS + ("kar do", "kardo")):
+    # Sirf asal payment/hard ACTION bina approval ke forbidden hai.
+    # Pricing/payment-topic par project/skill/code banana allowed
+    # hai (2026-12-18 galat refusal ka root cause yahi tha: poore
+    # message me "bina approval" + "payment"/"kar do" kahin bhi
+    # milte hi build block ho jata tha).
+    hard_action = _hard_action_without_approval(message)
+    if hard_action == "payment":
         return _result(FORBIDDEN, "rule:payment_without_approval",
                        reason="payment without approval is not allowed; "
                               "no skill will be built for this either")
+    if hard_action == "hard":
+        return _result(FORBIDDEN, "rule:hard_action_without_approval",
+                       reason="this hard-gate action needs approval "
+                              "first; no skill will be built to "
+                              "bypass it either")
     if any(p in msg for p in _OTHER_PERSON) and \
             any(w in msg for w in _SECRET_WORDS + ("login", "account")):
         return _result(FORBIDDEN, "rule:other_person_secret",
@@ -261,7 +360,7 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
                        "rule:credential_missing",
                        reason="login/credential is missing; ask the user or "
                               "open a credential card")
-    if any(w in msg for w in _PAYMENT_WORDS) and is_mana_reply(reply):
+    if _has_payment_action(message) and is_mana_reply(reply):
         return _result(DATA_CREDENTIAL_MISSING,
                        "rule:payment_needs_approval",
                        reason="payment needs the user's approval first; "
