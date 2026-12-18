@@ -39,7 +39,7 @@ describe("phone link retry / offline (Lane C)", () => {
     const fetchMock = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
     vi.stubGlobal("fetch", fetchMock);
     const p = api.health();
-    const assertion = expect(p).rejects.toThrow(/Dot server tak baat nahi pahunchi/);
+    const assertion = expect(p).rejects.toThrow(/Could not reach the Dot server/);
     await vi.runAllTimersAsync();
     await assertion;
     expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
@@ -50,7 +50,7 @@ describe("phone link retry / offline (Lane C)", () => {
     const fetchMock = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
     vi.stubGlobal("fetch", fetchMock);
     const p = api.chatStart("hello");
-    const assertion = expect(p).rejects.toThrow(/Dot server tak/);
+    const assertion = expect(p).rejects.toThrow(/Could not reach the Dot server/);
     await vi.runAllTimersAsync();
     await assertion;
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -81,15 +81,15 @@ describe("phone link retry / offline (Lane C)", () => {
     const fetchMock = vi.fn().mockResolvedValue(json({}, 502));
     vi.stubGlobal("fetch", fetchMock);
     const p = api.health();
-    const assertion = expect(p).rejects.toThrow(/PC band hai ya Dot update\/restart ho raha hai/);
+    const assertion = expect(p).rejects.toThrow(/PC is off or Dot is updating\/restarting/);
     await vi.runAllTimersAsync();
     await assertion;
     expect(getConnectionStatus()).toBe("offline");
   });
 
   it("friendlyError raw cheezein chhupata hai, server ki saaf wajah rakhta hai", () => {
-    expect(friendlyError(new TypeError("Failed to fetch"))).toMatch(/Dot server tak/);
-    expect(friendlyError(new Error("HTTP 503 on /api/health"))).toMatch(/PC band hai/);
+    expect(friendlyError(new TypeError("Failed to fetch"))).toMatch(/Could not reach the Dot server/);
+    expect(friendlyError(new Error("HTTP 503 on /api/health"))).toMatch(/PC is off/);
     expect(friendlyError(new Error("HTTP 500 on /api/health: boom stack"))).not.toMatch(/boom|HTTP/);
     expect(
       friendlyError(new Error("HTTP 403 on /api/x: Windows Hello check needed")),

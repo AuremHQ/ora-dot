@@ -162,8 +162,19 @@ export function startConnectionMonitor(): () => void {
   if (monitorStop) return monitorStop;
   let alive = true;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight = false;
+
+  const schedule = () => {
+    if (!alive || timer !== null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      void poll();
+    }, HEALTH_POLL_MS);
+  };
 
   const poll = async () => {
+    if (!alive || inFlight) return;
+    inFlight = true;
     const controller = new AbortController();
     const abortTimer = setTimeout(
       () => controller.abort(),
@@ -174,7 +185,18 @@ export function startConnectionMonitor(): () => void {
       const r = await fetch("/api/health", {
         signal: controller.signal,
       });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (GATEWAY_STATUSES.has(r.status) || r.status >= 500) {
+        throw new Error(`HTTP ${r.status}`);
+      }
+      if (!r.ok) {
+        // 401/403/404: server ne jawab diya hai, sirf login ya
+        // member gate laga hai (member ko /api/health 404 milta
+        // hai, access.py). Ye "server band" nahi hai — pehle ye
+        // light ko hamesha ke liye offline kar deta tha jabki
+        // Dot zinda tha (Teji 2026-12-18 17:04 mobile).
+        if (alive) reportSuccess(Date.now() - started);
+        return;
+      }
       const data = (await r.json()) as {
         status?: string;
         ollama_available?: boolean;
@@ -191,14 +213,38 @@ export function startConnectionMonitor(): () => void {
       if (alive) reportFailure(false);
     } finally {
       clearTimeout(abortTimer);
-      if (alive) timer = setTimeout(() => void poll(), HEALTH_POLL_MS);
+      inFlight = false;
+      schedule();
     }
   };
 
+  // Phone foreground wapas / browser online: frozen timer ka
+  // intezaar mat karo, turant ek poll. In-flight guard se
+  // overlap phir bhi impossible hai.
+  const wake = () => {
+    if (!alive) return;
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    void poll();
+  };
   const off = () => reportFailure(true);
-  const on = () => reportReconnecting();
+  const on = () => {
+    reportReconnecting();
+    wake();
+  };
+  const onVisible = () => wake();
   window.addEventListener("offline", off);
   window.addEventListener("online", on);
+  window.addEventListener("pageshow", onVisible);
+  document.addEventListener("visibilitychange", onVisible);
   void poll();
 
   monitorStop = () => {
@@ -206,6 +252,8 @@ export function startConnectionMonitor(): () => void {
     if (timer !== null) clearTimeout(timer);
     window.removeEventListener("offline", off);
     window.removeEventListener("online", on);
+    window.removeEventListener("pageshow", onVisible);
+    document.removeEventListener("visibilitychange", onVisible);
     monitorStop = null;
   };
   return monitorStop;
