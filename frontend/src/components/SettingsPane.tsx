@@ -111,7 +111,7 @@ export default function SettingsPane({
       .get()
       .then((r) => setSettings(r.settings))
       .catch((e) => setError(String(e)));
-    api.autonomyPack
+    api.autonomy.pack
       .get()
       .then((r) => setAutonomy(r.settings))
       .catch(() => undefined);
@@ -174,7 +174,7 @@ export default function SettingsPane({
   }) {
     setError("");
     try {
-      const r = await api.autonomyPack.update(patch);
+      const r = await api.autonomy.pack.update(patch);
       if (!r.ok || !r.settings) {
         setError(r.error || "Could not save.");
         return;

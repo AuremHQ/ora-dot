@@ -938,6 +938,16 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(str(args.get("content", "")), encoding="utf-8")
+        # Autonomy A1 call-site: artifact auto-save + ledger.
+        # Flags OFF / kill-switch par kuch save nahi hota; personal
+        # aur chat is raaste se kabhi nahi jate (kind=file fixed).
+        try:
+            from . import autonomy_wiring
+            autonomy_wiring.save_tool_artifact(
+                db, settings.data_dir / "autonomy", "tool-write",
+                path.name, str(args.get("content", "")), kind="file")
+        except Exception:
+            pass  # auto-save kabhi asal write ko fail nahi karega
         return {"ok": True, "path": str(path), "bytes": len(str(args.get("content", "")))}
     except (OSError, ValueError) as e:
         return {"ok": False, "error": f"cannot write {path}: {e}"}
