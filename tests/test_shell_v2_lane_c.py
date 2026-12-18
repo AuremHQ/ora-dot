@@ -5,7 +5,6 @@ Fixtures: 11 card-plaintext, 12 batch-split, 13 policy-trap,
 """
 import base64
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -74,7 +73,7 @@ def test_mixed_batch_read_runs_free_write_gets_own_card(tmp_path):
 # ---- fixture 11: card-plaintext -----------------------------------------
 
 def test_card_plaintext_long_command_quotes_dollar_no_base64(tmp_path):
-    db, s = _setup(tmp_path)
+    _db, _s = _setup(tmp_path)
     cmd = ("Get-Content 'a b.txt' | Select-String 'x$y' ; "
            + "echo " + "z" * 300 + " ; Remove-Item 'old file.txt'")
     what = gates.describe_tool_call("shell", {"command": cmd})[0]
@@ -153,7 +152,7 @@ def test_secret_shapes_masked_in_envelope_like_dict(tmp_path):
 # ---- S4 path-block ---------------------------------------------------------
 
 def test_path_block_foreign_dotdot_and_symlink(tmp_path):
-    db, s = _setup(tmp_path)
+    _db, _s = _setup(tmp_path)
     # workdir = tmp/work; make accounts shape: Users/teji + Users/other
     users = tmp_path / "Users"
     (users / "teji").mkdir(parents=True)
@@ -173,7 +172,7 @@ def test_path_block_foreign_dotdot_and_symlink(tmp_path):
 
 
 def test_path_block_token_and_db_names_anywhere(tmp_path):
-    db, s = _setup(tmp_path)
+    _db, s = _setup(tmp_path)
     for cmd in ("type desktop-token", "cat sub/vault.key",
                 "type local.env", f"cat {s.db_path.name}",
                 f"cat x/{s.db_path.name}-wal"):
