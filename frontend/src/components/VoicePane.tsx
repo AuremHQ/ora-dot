@@ -877,6 +877,18 @@ export default function VoicePane({
             : ": no voice turn measured yet — p95 appears after the first live conversation."}
           {` Barge-in stop decision: ${bargeInMs !== undefined ? `${bargeInMs.toFixed(1)} ms` : "measuring…"} (target ≤ 200 ms).`}
         </p>
+        <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
+          Echo cancellation:{" "}
+          {live.echoProof === null
+            ? "not checked yet — start a live conversation and Dot reads the microphone settings back."
+            : live.echoProof.proven
+              ? "on (confirmed from the microphone settings)."
+              : "asked for, but this browser did not confirm it — Dot's own voice guard is still active."}{" "}
+          Interrupt-by-voice (barge-in) is{" "}
+          {live.bargeInEnabled
+            ? "on."
+            : "off until a 10-minute music/TV test passes with zero false stops — tap Stop any time instead."}
+        </p>
         {live.state !== "off" && (
           <p style={{ color: "#5b6472", fontSize: 14, lineHeight: 1.6, maxWidth: 460, margin: "0 auto 16px" }}>
             {live.state === "listening" && "Listening… just speak."}

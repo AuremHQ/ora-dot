@@ -21,6 +21,12 @@ import {
   micWorkletSource,
   openMicrophone,
 } from "../voice/voiceInput";
+import {
+  BargeInGate,
+  EchoGuard,
+  verifyEchoCancellation,
+  type EchoCancellationProof,
+} from "../voice/echoGuard";
 
 /* AudioWorklet processor: the VOICE V0 order contract (AEC ->
  * denoise stub -> AGC -> normalize -> 16 kHz mono -> VAD -> STT)
@@ -59,6 +65,12 @@ export interface UseLiveVoice {
   note: string;
   error: string;
   muted: boolean;
+  /** V1: browser echoCancellation read back via getSettings()
+   * (null until the mic has opened once). */
+  echoProof: EchoCancellationProof | null;
+  /** V1 fail-safe: false until a 10-minute soak with 0 false
+   * stops is on record — Dot never stops itself while false. */
+  bargeInEnabled: boolean;
   /** Fill element of the live level meter (width set directly).
    * Attach with ref={setLevelFill} (a callback ref — React 19's
    * useRef().current is read-only, so the element lives in a plain
@@ -97,6 +109,17 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
+  const [echoProof, setEchoProof] = useState<EchoCancellationProof | null>(
+    null,
+  );
+  // V1 ECHO + BARGE-IN: reference-correlation guard fed with Dot's
+  // own TTS audio. The barge-in gate starts OFF (no soak result is
+  // stored yet); it can only be constructed enabled from a proven
+  // 10-minute, 0-false-stop soak. Echo frames are silenced before
+  // they reach the socket either way.
+  const echoGuardRef = useRef(new EchoGuard());
+  const bargeGateRef = useRef(new BargeInGate());
+  const speakingRef = useRef(false);
   const levelEl = useRef<{ el: HTMLDivElement | null }>({ el: null });
   const setLevelFill = useCallback((el: HTMLDivElement | null) => {
     levelEl.current.el = el;
@@ -126,6 +149,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
     refreshStatus();
   }, [refreshStatus]);
 
+  const stopPlaybackRef = useRef<() => void>(() => undefined);
   const stopPlayback = useCallback(() => {
     for (const source of sourcesRef.current) {
       try {
@@ -137,6 +161,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
     sourcesRef.current = [];
     nextPlayRef.current = 0;
   }, []);
+  stopPlaybackRef.current = stopPlayback;
 
   const stopMeter = useCallback(() => {
     if (levelEl.current.el) levelEl.current.el.style.width = "0%";
@@ -167,6 +192,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
         loadStoredMicrophoneId(),
       );
       stream = opened.stream;
+      const track = stream.getAudioTracks()[0];
+      if (track) setEchoProof(verifyEchoCancellation(track));
     } catch {
       return false;
     }
@@ -191,9 +218,28 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
         showLevel(event.data.rmsDbfs);
         if (mutedRef.current) return;
         const s = socketRef.current;
-        if (s && s.readyState === WebSocket.OPEN) {
-          s.send(event.data.pcm.buffer);
+        if (!s || s.readyState !== WebSocket.OPEN) return;
+        // V1 stage 2: is this frame Dot's own voice coming back?
+        const floats = new Float32Array(event.data.pcm.length);
+        for (let i = 0; i < floats.length; i += 1) {
+          floats[i] = (event.data.pcm[i] ?? 0) / 32768;
         }
+        const verdict = echoGuardRef.current.processFrame(floats, {
+          dotSpeaking: speakingRef.current,
+        });
+        if (
+          bargeGateRef.current.observe(verdict.bargeCandidate)
+        ) {
+          stopPlaybackRef.current();
+          setNote("You interrupted Dot — listening to what you said…");
+        }
+        // Echo is silenced (timing kept); anything else flows on
+        // exactly as before, Hinglish recognition untouched.
+        s.send(
+          verdict.isEcho
+            ? new Int16Array(event.data.pcm.length).buffer
+            : event.data.pcm.buffer,
+        );
       };
       source.connect(node);
       micNodeRef.current = { source, node };
@@ -223,6 +269,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
     }
     const floats = new Float32Array(pcm.length);
     for (let i = 0; i < pcm.length; i++) floats[i] = pcm[i] / 32768;
+    // V1: Dot's own voice is the echo reference signal.
+    echoGuardRef.current.feedReference(floats);
     const buffer = ctx.createBuffer(1, floats.length, 16000);
     buffer.copyToChannel(floats, 0);
     const source = ctx.createBufferSource();
@@ -329,6 +377,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
       }
       if (data.type === "state") {
         const next = String(data.state ?? "live") as LiveVoiceState;
+        speakingRef.current = next === "speaking";
         setState(next);
         if (next === "speaking") chime(ctx);
       } else if (data.type === "transcript") {
@@ -417,6 +466,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
     note,
     error,
     muted,
+    echoProof,
+    bargeInEnabled: bargeGateRef.current.enabled,
     setLevelFill,
     start,
     end,
