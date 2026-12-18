@@ -4,8 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot.house_rules import HOUSE_RULES  # noqa: E402
-from ora_dot.reply_quality import commit_reply, pre_send_check  # noqa: E402
+from ora_dot.house_rules import HOUSE_RULES
+from ora_dot.reply_quality import commit_reply, pre_send_check
 
 STREAMED = ("## SCANNER v2\n\n- Har finding evidence ke saath.\n"
             "- Raw tool output dump nahi hoga.\n") * 3
@@ -54,6 +54,6 @@ def test_pre_send_three_checks():
 def test_house_rule_15_lock_and_honesty():
     for needle in ("15.", "REPLY INTEGRITY LOCK", "persona",
                    "STREAM == FINAL", "commit",
-                   "prompt-layer guard pass, leak renderer/commit "
-                   "layer me hai"):
+                   ("prompt-layer guard pass, leak renderer/commit "
+                    "layer me hai")):
         assert needle in HOUSE_RULES, needle

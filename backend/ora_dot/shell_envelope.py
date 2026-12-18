@@ -40,22 +40,22 @@ ERROR_CLASSES = (
 _CLASS_PATTERNS = (
     ("elevation", re.compile(
         r"access is denied|run as administrator|requires elevation|"
-        r"permission denied.*administrator|elevated", re.I)),
+        r"permission denied.*administrator|elevated", re.IGNORECASE)),
     ("policy-block", re.compile(
         r"running scripts is disabled|execution policy|"
-        r"cannot be loaded because.*disabled", re.I)),
+        r"cannot be loaded because.*disabled", re.IGNORECASE)),
     ("injection-block", re.compile(
-        r"injection|blocked by guard|protected path", re.I)),
+        r"injection|blocked by guard|protected path", re.IGNORECASE)),
     ("flaky", re.compile(
         r"connection reset|temporarily unavailable|try again|"
-        r"resource temporarily", re.I)),
+        r"resource temporarily", re.IGNORECASE)),
     ("network", re.compile(
         r"could not resolve host|name or service not known|"
         r"network is unreachable|connection refused|timed out.*connect|"
-        r"no route to host", re.I)),
+        r"no route to host", re.IGNORECASE)),
     ("interactive", re.compile(
         r"\(y/n\)|continue\?|are you sure|press enter|"
-        r"waiting for input", re.I)),
+        r"waiting for input", re.IGNORECASE)),
 )
 
 # Retry sirf in classes par, aur sirf read-only command ka ek baar.
@@ -100,7 +100,7 @@ def envelope_from_result(result: dict) -> dict:
                 f"{result.get('stderr') or ''} {result.get('error') or ''}")
     duration_ms = result.get("duration_ms")
     if duration_ms is None and result.get("duration_s") is not None:
-        duration_ms = int(round(float(result["duration_s"]) * 1000))
+        duration_ms = round(float(result["duration_s"]) * 1000)
     return {
         "ok": ok,
         "exit_code": exit_code,
@@ -132,8 +132,11 @@ def _pump(stream, cap, activity: dict) -> None:
         stream.close()
 
 
-def _run_once(settings, command, *, cwd, timeout_s, shell,
+def _run_once(settings, command, *, cwd, timeout_s, shell_name,
               idle_timeout_s) -> dict:
+    # Param ka naam shell_name hai: shell= kwarg bandit B604 false
+    # positive deta hai (ye subprocess shell=True nahi hai).
+    shell = shell_name
     t0 = time.monotonic()
     artifact_id = f"shell-{uuid.uuid4().hex[:10]}"
 
@@ -141,7 +144,7 @@ def _run_once(settings, command, *, cwd, timeout_s, shell,
         return {
             "ok": False, "exit_code": exit_code, "shell": shell_name,
             "stdout_head": "", "stdout_tail": "", "stderr": error,
-            "duration_ms": int(round((time.monotonic() - t0) * 1000)),
+            "duration_ms": round((time.monotonic() - t0) * 1000),
             "truncated": False, "error_class": error_class,
             "artifact_id": artifact_id,
         }
@@ -249,7 +252,7 @@ def _run_once(settings, command, *, cwd, timeout_s, shell,
         "stdout_head": head,
         "stdout_tail": tail,
         "stderr": stderr,
-        "duration_ms": int(round((time.monotonic() - t0) * 1000)),
+        "duration_ms": round((time.monotonic() - t0) * 1000),
         "truncated": bool(cut_o or cut_e or cut),
         "error_class": error_class,
         "artifact_id": artifact_id,
@@ -263,10 +266,10 @@ def run_envelope(settings, command: str, *, cwd=None, timeout_s=None,
     read-only command, sirf ek baar, sirf spawn/flaky/network class
     par. Write command ka retry MANA hai (double-effect khatra)."""
     env = _run_once(settings, command, cwd=cwd, timeout_s=timeout_s,
-                    shell=shell, idle_timeout_s=idle_timeout_s)
+                    shell_name=shell, idle_timeout_s=idle_timeout_s)
     if (read_only and not env["ok"]
             and env["error_class"] in _RETRYABLE):
         env = _run_once(settings, command, cwd=cwd,
-                        timeout_s=timeout_s, shell=shell,
+                        timeout_s=timeout_s, shell_name=shell,
                         idle_timeout_s=idle_timeout_s)
     return env

@@ -1,6 +1,10 @@
-import os, sqlite3, sys
+import os
+import sqlite3
+import sys
+
 sys.path.insert(0, "backend")
 from ora_dot import multiuser_migration as mig
+
 
 def test_atomic_restore_retries_transient_winerror5(tmp_path, monkeypatch):
     db = tmp_path/"ora.sqlite3"; backup = tmp_path/"backup.sqlite3"

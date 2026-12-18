@@ -1507,7 +1507,9 @@ def _shell(db: Database, settings: Settings, args: dict) -> dict:
     command = str(args.get("command", "")).strip()
     if not command:
         return {"ok": False, "error": "command is empty"}
-    r = shell_run.run(
+    # shell= names the shell for shell_run (argv-built, guarded
+    # upstream) — not subprocess shell=True. Same as fix_bot.py.
+    r = shell_run.run(  # nosec B604
         settings, command, cwd=args.get("cwd"),
         timeout_s=args.get("timeout_s"),
         shell=str(args.get("shell") or "auto"))

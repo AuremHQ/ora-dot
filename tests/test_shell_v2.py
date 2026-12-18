@@ -540,6 +540,6 @@ def test_guard_text_agrees_with_auto_powershell_routing():
 
 def test_explicit_cmd_with_powershell_syntax_also_reroutes():
     argv = shell_run.build_argv(_PS_110, "cmd")
-    assert isinstance(argv, list) and argv[-1] == _PS_110
+    assert isinstance(argv, list) and _PS_110 in _decoded_cmd(argv)
     text = shell_run.guard_text({"command": _PS_110, "shell": "cmd"})
     assert text.startswith('powershell -Command "')
