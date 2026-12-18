@@ -1759,6 +1759,16 @@ def goals_stop(request: Request):
     return {"ok": True}
 
 
+@tools_router.post("/api/goals/message")
+def goals_message(body: GoalAnswerRequest, request: Request):
+    """AUTONOMY A2: 'rok do' halt+save, 'aage chalao' resume signal,
+    koi aur message = yield (task pause, jawab pehle)."""
+    r = goal_runner.live_runner()
+    if r is None:
+        return {"ok": False, "error": "no goal is running"}
+    return {"ok": True, "action": r.user_message(body.text)}
+
+
 @tools_router.post("/api/goals/answer")
 def goals_answer(body: GoalAnswerRequest, request: Request):
     r = goal_runner.live_runner()
