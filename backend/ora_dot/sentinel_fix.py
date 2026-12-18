@@ -237,6 +237,16 @@ def _clean(text, limit=1000):
     return out[:limit]
 
 
+def _test_infra_error(result):
+    """True when pytest never ran the test body (setup/collection
+    error). That is sandbox infra, not RED reproduction and not a
+    GREEN patch failure (G2 live proof 2026-12-18)."""
+    out = str((result or {}).get("output") or "")
+    return ("ERROR at setup" in out
+            or "ERROR collecting" in out
+            or "error during collection" in out)
+
+
 def diagnose_job(job):
     """Structured, deterministic diagnosis from the job record."""
     event = job.get("event") or {}
@@ -679,6 +689,21 @@ class SentinelFixer:
                    "SYSTEMROOT")}
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["ORA_DOT_SCHEDULER"] = "0"
+        # G2 live proof 2026-12-18 (job d1f5ece483e3e808): Dot
+        # runs from C:\Windows\System32 with no TEMP/TMP/HOME in
+        # its env, and the whitelist above strips them anyway.
+        # tests/conftest.py has an autouse tmp_path fixture, so
+        # every sandbox test died at setup (RED and GREEN both)
+        # while the same test passed from a shell. Give the
+        # sandbox its own temp/home inside the sandbox copy:
+        # hermetic, writable, and never the host profile.
+        tmp_dir = Path(sandbox) / ".sentinel-tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        env["TEMP"] = str(tmp_dir)
+        env["TMP"] = str(tmp_dir)
+        env["TMPDIR"] = str(tmp_dir)
+        env.setdefault("HOME", str(tmp_dir))
+        env["USERPROFILE"] = str(tmp_dir)
         # ora_dot lives under backend/, and the env whitelist
         # above strips the host PYTHONPATH: without this the
         # sandbox test dies at collection with ModuleNotFoundError
@@ -691,8 +716,12 @@ class SentinelFixer:
                 list(test_command), cwd=sandbox, env=env, text=True,
                 capture_output=True, check=False,
                 timeout=self.budget.test_timeout_seconds)
+            # Tail, not head: pytest puts the root error at the
+            # END; head-capping hid it (G2 2026-12-18 setup error
+            # was invisible in the stored 2000 chars).
             return {"exit_code": proc.returncode, "timed_out": False,
-                    "output": _clean(proc.stdout + proc.stderr, 2000),
+                    "output": _clean(
+                        (proc.stdout + proc.stderr)[-2000:], 2000),
                     "duration_seconds": round(time.monotonic() - started, 3)}
         except subprocess.TimeoutExpired as exc:
             return {"exit_code": None, "timed_out": True,
@@ -854,6 +883,10 @@ class SentinelFixer:
         result["red"] = red
         if red["timed_out"]:
             return retryable("RED test timed out within budget")
+        if _test_infra_error(red):
+            return retryable(
+                "RED test infra error (setup/collection), "
+                "bug not reproduced")
         if red["exit_code"] == 0:
             return finish("escalated",
                           "RED not reproduced: test passes before patch")
@@ -888,6 +921,10 @@ class SentinelFixer:
         result["green"] = green
         if green["timed_out"]:
             return retryable("GREEN test timed out within budget")
+        if _test_infra_error(green):
+            return retryable(
+                "GREEN test infra error (setup/collection), "
+                "patch not judged")
         if green["exit_code"] != 0:
             return retryable("GREEN failed after patch")
         return finish("draft_ready",
