@@ -3827,16 +3827,13 @@ function AppMain() {
                         Done par end par ruka bear + phoolon ki
                         baarish. Stop emoji aur Generating text
                         waisa hi. */}
-                    <div className="generating-head">
-                      <b>
-                        {celebrating
-                          ? "Done"
-                          : running?.stage_label || running?.stage}
-                      </b>
-                      {/* Teji 01:14: bear ka starting point wahi
-                          jahan "Generating" shabd khatam hota hai —
-                          text ke just baad se chal shuru, chhota
-                          start, chalte-chalte ~3 guna bada. */}
+                    {/* Teji 01:28: teddy + stop wapas purani
+                        position par (#319) — Generating ke upar
+                        wali line, stop emoji bear ke right me
+                        chhota, dono ka bottom ek line par. Bear
+                        chhota shuru, dheere chalte hue ~3 guna
+                        bada (01:14/01:15), chal aur slow (01:28). */}
+                    <div className="generating-top">
                       <TeddyWalk
                         stage={celebrating ? "done" : running?.stage ?? "generating"}
                         done={celebrating}
@@ -3852,6 +3849,13 @@ function AppMain() {
                           <span aria-hidden="true">🛑</span>
                         </button>
                       )}
+                    </div>
+                    <div className="generating-head">
+                      <b>
+                        {celebrating
+                          ? "Done"
+                          : running?.stage_label || running?.stage}
+                      </b>
                     </div>
                     <small>
                       {celebrating
