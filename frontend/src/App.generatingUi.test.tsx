@@ -139,6 +139,30 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     expect(Number(stopCss.match(/font-size:\s*(\d+)px/)?.[1] ?? 999)).toBeLessThanOrEqual(16);
   });
 
+  it("teddy dance karta hai generating me; stop static (Teji 2026-12-18)", async () => {
+    const dock = await startRun();
+    const teddy = dock.querySelector('[data-testid="reply-robo"]')!;
+    expect(teddy.className).toContain("generating-teddy");
+    const css = readFileSync("src/styles.css", "utf8");
+    // Dance keyframes: bounce + sway, pair line par tike rahen
+    // (transform-origin bottom center).
+    expect(css).toMatch(/@keyframes\s+teddy-dance\s*\{/);
+    const frames = css.match(/@keyframes\s+teddy-dance\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(frames).toMatch(/translateY\(/);
+    expect(frames).toMatch(/rotate\(/);
+    const teddyCss = css.match(/\.generating-teddy\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(teddyCss).toMatch(/animation:\s*teddy-dance\s+[\d.]+s[^;]*infinite/);
+    expect(teddyCss).toMatch(/transform-origin:\s*bottom\s+center/);
+    // Stop tap target hilna nahi chahiye.
+    const stopCss = css.match(/\.stop\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(stopCss).not.toMatch(/animation/);
+    // Reduced motion par dance band.
+    const reduced = css.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/g,
+    )?.join("\n") ?? "";
+    expect(reduced).toMatch(/\.generating-teddy\s*\{[^}]*animation:\s*none/);
+  });
+
   it("top-left corner wala teddy gaya, Chat title waisa hi hai", async () => {
     render(<App />);
     await screen.findByLabelText("Ask Dot");
