@@ -6,24 +6,14 @@ import {
   type ConnectionStatus,
 } from "../api/connection";
 
-/** Corner connection pill — the ONE place connection status shows
- * (Teji 2026-12-18 11:21, "sbb kuch fix kro batter way se").
- *
- * Pehle teen jagah ek hi baat bolti thi: header pill (har fetch ka
- * sample), ye bottom pill (apna alag health poll), error banner —
- * alag-alag time par flip hote the, screen fluctuate karta tha.
- * Ab ek hi state machine hai (api/connection.ts): fetch samples,
- * health monitor aur browser online/offline sab usi ko feed karte
- * hain, hysteresis dono taraf hai, aur ye pill sirf display hai.
- * Header pill hata diya gaya; error banner sirf asli action-fail
- * par aata hai, connection status ke liye nahi.
- *
- * Fixed width + fixed position: label badalne par pill hilta nahi,
- * layout shift zero. .approval class nahi hai — uski card-expand
- * animation + neumorphism shadow pill ko right edge se bahar
- * dhakelti thi (screenshot 11:19, pill aadha kata tha). Colours
- * wahi: card bg, line border, warn left bar, dot green/yellow/red.
- * z-index popups se neeche. */
+/** Connection light only (Teji 2026-12-18 13:46, screenshot):
+ * no Online/Offline text, no corner pill — just the light next
+ * to the "Chat" title in the top-left header. The state still
+ * comes from the one state machine (api/connection.ts) with
+ * hysteresis both ways, so the light does not flap; this is
+ * display only. The words live in the aria-label and title.
+ * Colours unchanged: dot green/yellow/red. Fixed 10px size:
+ * a status change can never shift the header layout. */
 
 const LABEL: Record<ConnectionStatus, string> = {
   online: "Online",
@@ -34,7 +24,7 @@ const LABEL: Record<ConnectionStatus, string> = {
 
 const TITLE: Record<ConnectionStatus, string> = {
   online: "Online — the Dot server and Ollama are both replying",
-  slow: "Slow — replies are coming late, or Ollama is down",
+  slow: "Slow — the reply came late, or Ollama is down",
   reconnecting: "Reconnecting — waiting for Dot to reply again",
   offline: "Offline — the Dot server is not replying",
 };
@@ -61,7 +51,7 @@ export default function OnlineLight() {
   }, []);
 
   return (
-    <div
+    <span
       role="status"
       aria-live="polite"
       aria-label={`Connection: ${LABEL[status]}`}
@@ -69,48 +59,13 @@ export default function OnlineLight() {
       data-connection-status={status}
       title={TITLE[status]}
       style={{
-        position: "fixed",
-        right: "max(12px, env(safe-area-inset-right))",
-        maxWidth: "calc(100vw - 24px)",
-        animation: "none",
-        background: "var(--card)",
-        border: "1px solid var(--line)",
-        borderLeft: "3px solid var(--warn)",
-        borderRadius: 8,
-        // Above the composer, in the corner.
-        // Above the Generating dock (Stop) + composer — at 110
-        // before it collided with the Stop button (video proof).
-        bottom: 196,
-        // Below the popups (forge 9999, menus 60).
-        zIndex: 30,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        // Fixed width: label badalne par pill ki width jump nahi
-        // karti (sabse lamba label "Reconnecting" bhi fit hai).
-        width: 118,
-        boxSizing: "border-box",
-        pointerEvents: "none",
-        contain: "layout paint",
-        gap: 6,
-        padding: "4px 10px",
-        margin: 0,
-        fontSize: 12,
-        fontWeight: 600,
-        whiteSpace: "nowrap",
+        display: "inline-block",
+        width: 10,
+        height: 10,
+        borderRadius: "50%",
+        background: DOT_COLOUR[status],
+        flex: "none",
       }}
-    >
-      <span
-        aria-hidden="true"
-        style={{
-          width: 10,
-          height: 10,
-          borderRadius: "50%",
-          background: DOT_COLOUR[status],
-          flex: "none",
-        }}
-      />
-      {LABEL[status]}
-    </div>
+    />
   );
 }

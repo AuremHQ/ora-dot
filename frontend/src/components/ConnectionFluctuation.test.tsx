@@ -94,8 +94,8 @@ describe("connection state machine (one source of truth)", () => {
   });
 });
 
-describe("single status pill (layout shift zero, inside viewport)", () => {
-  it("fixed pill, fixed width, no animation class, inside screen", () => {
+describe("single status light (layout shift zero)", () => {
+  it("light only: fixed 10px dot, no text, no fixed pill (Teji 2026-12-18 13:46)", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => ({
@@ -109,15 +109,14 @@ describe("single status pill (layout shift zero, inside viewport)", () => {
     ) as HTMLElement;
     expect(pill).not.toBeNull();
     expect(pill.className).not.toContain("approval");
-    expect(pill.style.position).toBe("fixed");
-    expect(pill.style.width).toBe("118px");
-    expect(pill.style.maxWidth).toContain("100vw");
-    expect(pill.style.animation).toBe("none");
-    expect(pill.style.whiteSpace).toBe("nowrap");
-    expect(pill.textContent).toContain("Online");
+    expect(pill.style.position).not.toBe("fixed");
+    expect(pill.style.width).toBe("10px");
+    expect(pill.style.height).toBe("10px");
+    expect(pill.textContent?.trim()).toBe("");
+    expect(pill.getAttribute("aria-label")).toMatch(/^Connection: /);
   });
 
-  it("label change does not change pill width or position", () => {
+  it("status change does not change light size or position", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => ({
@@ -135,7 +134,8 @@ describe("single status pill (layout shift zero, inside viewport)", () => {
       bottom: pill.style.bottom,
     };
     act(() => reportFailure(true));
-    expect(pill.textContent).toContain("Offline");
+    expect(pill.textContent?.trim()).toBe("");
+    expect(pill.getAttribute("aria-label")).toBe("Connection: Offline");
     expect(pill.style.width).toBe(before.width);
     expect(pill.style.right).toBe(before.right);
     expect(pill.style.bottom).toBe(before.bottom);
