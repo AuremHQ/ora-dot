@@ -1725,7 +1725,7 @@ export const api = {
   // through chatRun() once the run is done. botId is the roster bot
   // the turn runs as (Phase 1); an existing conversation's bot wins
   // over it, and an unknown id is a 400.
-  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null, image_attachments: ChatImageAttachment[] = [], reply_to?: { message_id: number | null; snippet: string } | null) =>
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null, image_attachments: ChatImageAttachment[] = [], reply_to?: { message_id: number | null; snippet: string } | null, model?: string | null, num_gpu?: number | null) =>
     req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
@@ -1742,6 +1742,11 @@ export const api = {
         speaker: speaker || undefined,
         temporary,
         image_attachments,
+        // Second chat window: this window's own model. num_gpu 0 =
+        // CPU only, so the fast model stays loaded next to the big
+        // main model and both windows answer at once.
+        model: model || undefined,
+        num_gpu: num_gpu ?? undefined,
       }),
     }),
   // Vision link (2026-12-16): attached/camera photo bytes are saved

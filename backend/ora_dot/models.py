@@ -132,6 +132,12 @@ class OllamaAdapter:
             options["num_predict"] = int(self.num_predict)
         if self.num_gpu is not None and self.num_gpu >= 0:
             options["num_gpu"] = self.num_gpu
+        # Second window CPU model: cap its threads so it does not
+        # thrash every core against the big main model (measured
+        # 2026-12-18: uncapped parallel CPU generation crawled).
+        num_thread = getattr(self, "num_thread", None)
+        if num_thread:
+            options["num_thread"] = int(num_thread)
         return options
 
     def is_available(self) -> bool:
