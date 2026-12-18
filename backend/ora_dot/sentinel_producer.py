@@ -277,6 +277,17 @@ class ModelProducer:
             except ProducerError as exc:
                 if attempt == 2:
                     raise
+                # G2 live proof 2026-12-17/18: patch old-text
+                # mismatch (file pehle hi badal chuki, job stale)
+                # sandbox apply par fail hota tha, retry ka mauka
+                # hi nahi milta tha. Ab parse stage par refusal +
+                # retry me file ki FRESH asal content dobara padh
+                # kar bhejte hain, taaki old verbatim copy ho.
+                fresh = "\n\n".join(
+                    f"--- {rel} ---\n{text}"
+                    for rel, text in self._context_files(
+                        diagnosis, repo_root)) \
+                    or "(no suspected file content available)"
                 messages = messages + [
                     {"role": "assistant",
                      "content": _clean(content, 2000)},
@@ -294,7 +305,15 @@ class ModelProducer:
                      '"content": "..."}} lazmi hai, code edits '
                      "ke sath. Edit paths suspected-file header "
                      "se exact copy karo, backend/ prefix samet, "
-                     "forward slashes only."}]
+                     "forward slashes only. Har edit ka old "
+                     "current file content se verbatim copy karo "
+                     "— old file me exactly ek baar milna "
+                     "chahiye, purana/stale old chalega nahi. "
+                     "Agar current content me bug pehle hi fixed "
+                     "dikhe to bhi edit current content ke "
+                     "hisab se minimal rakho.\n\n"
+                     "Current suspected file content (fresh, "
+                     "redacted):\n" + fresh}]
 
 
 def _normalize_rel_path(raw, repo_root):
@@ -531,6 +550,49 @@ def _check_imports(text, path, repo_root, added):
                     f"refused import {root!r} in {path}: only "
                     "stdlib, pytest and ora_dot imports allowed")
 
+def _check_patch_old_text(clean_edits, repo_root):
+    """Har old/new edit ka old current file me exactly-once ho.
+
+    G2 live proof 2026-12-17/18 (job a567789b800bf9ec): ye check
+    sirf sandbox apply (sentinel_fix._apply_edits) me tha, isliye
+    stale old text wala proposal parse paar karke poora job
+    attempt jala deta tha — corrective retry ka mauka hi nahi
+    milta tha. Parse stage par refusal = propose() ki existing
+    EK corrective retry exact error + fresh content ke sath.
+    Content add-edit (nayi regression file) aur old khaali wala
+    naya-file edit is check se bahar hai. Edits sequential
+    simulate hote hain (sandbox apply jaisa): ek hi file par
+    pehla edit dusre edit ka old bana sakta hai."""
+    simulated = {}
+    for item in clean_edits:
+        rel = item["path"]
+        if "content" in item:
+            simulated[rel] = item["content"]
+            continue
+        if not item.get("old"):
+            simulated[rel] = item.get("new", "")
+            continue
+        if rel not in simulated:
+            target = Path(repo_root) / rel
+            if not target.is_file():
+                raise ProducerError(f"patch file missing: {rel}")
+            try:
+                simulated[rel] = target.read_text(
+                    encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                raise ProducerError(
+                    f"patch file unreadable: {rel}") from None
+        text = simulated[rel]
+        found = text.count(item["old"])
+        if found != 1:
+            raise ProducerError(
+                "patch old text not found exactly once in "
+                f"{rel} (found {found}); copy old verbatim "
+                "from the current file content")
+        simulated[rel] = text.replace(
+            item["old"], item.get("new", ""), 1)
+
+
 def parse_proposal(content, repo_root, fingerprint=None):
     """Strict JSON proposal -> patch + validated test_path."""
     if not isinstance(content, str) or not content.strip():
@@ -593,6 +655,7 @@ def parse_proposal(content, repo_root, fingerprint=None):
             _check_imports(item.get("content")
                            or item.get("new") or "", item["path"],
                            repo_root, added)
+    _check_patch_old_text(clean_edits, repo_root)
     if is_new_regression and not (
             Path(repo_root) / test_path).is_file() and not any(
             e["path"] == test_path
