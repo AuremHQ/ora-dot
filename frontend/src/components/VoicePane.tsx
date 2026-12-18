@@ -51,6 +51,12 @@ import {
   dictationLang,
   shouldRetryDictation,
 } from "../hooks/dictation";
+import MicrophoneSettings from "./MicrophoneSettings";
+import {
+  loadStoredMicrophoneId,
+  openMicrophone,
+  processVoiceUtterance,
+} from "../voice/voiceInput";
 
 /* Minimal speech-recognition typing (the prefixed constructor is not
  * in the TS DOM lib). Read off window with a cast — no global
@@ -181,7 +187,8 @@ export default function VoicePane({
   const localCtxRef = useRef<AudioContext | null>(null);
   const localProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const localSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-  const localChunksRef = useRef<Float32Array[]>([]);
+  const localChunksRef = useRef<Float32Array[][]>([]);
+  const localRateRef = useRef(16000);
   const localSttInstalled = engines?.stt.installed ?? false;
   const localTtsInstalled = engines?.tts.installed ?? false;
 
@@ -439,16 +446,32 @@ export default function VoicePane({
     setLocalHeard("");
     localChunksRef.current = [];
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-      });
-      const ctx = new AudioContext({ sampleRate: 16000 });
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      processor.onaudioprocess = (e) => {
-        localChunksRef.current.push(
-          new Float32Array(e.inputBuffer.getChannelData(0)),
+      // Chosen microphone + AEC / noise-suppression constraints
+      // (VOICE V0 order contract); a vanished device falls back
+      // to the system default and says so.
+      const opened = await openMicrophone(
+        navigator.mediaDevices,
+        loadStoredMicrophoneId(),
+      );
+      const stream = opened.stream;
+      if (opened.fellBack) {
+        setSentNote(
+          "Your saved microphone is not connected, so the system default was used.",
         );
+      }
+      // Capture at the browser's real rate; the pipeline resamples
+      // to true 16 kHz mono. Requesting a 16 kHz context and
+      // trusting it could send mislabelled audio.
+      const ctx = new AudioContext();
+      localRateRef.current = ctx.sampleRate;
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 2, 1);
+      processor.onaudioprocess = (e) => {
+        const channels: Float32Array[] = [];
+        for (let ch = 0; ch < e.inputBuffer.numberOfChannels; ch += 1) {
+          channels.push(new Float32Array(e.inputBuffer.getChannelData(ch)));
+        }
+        localChunksRef.current.push(channels);
       };
       source.connect(processor);
       processor.connect(ctx.destination);
@@ -479,24 +502,36 @@ export default function VoicePane({
     localCtxRef.current = null;
     localProcessorRef.current = null;
     localSourceRef.current = null;
-    // Float32 (-1..1) -> PCM16 mono, then straight to local STT.
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    const pcm = new Int16Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-      for (let i = 0; i < chunk.length; i += 1) {
-        const v = Math.max(-1, Math.min(1, chunk[i] ?? 0));
-        pcm[at] = v < 0 ? Math.round(v * 32768) : Math.round(v * 32767);
-        at += 1;
+    // VOICE V0 pipeline: AGC -> normalize (weak voice amplified
+    // to the loudness target, silence left alone) -> 16 kHz mono
+    // PCM16, then straight to local STT (VAD -> STT on the PC).
+    const channelCount = Math.max(0, ...chunks.map((c) => c.length));
+    const channels: Float32Array[] = [];
+    for (let ch = 0; ch < channelCount; ch += 1) {
+      const totalCh = chunks.reduce(
+        (n, c) => n + (c[ch]?.length ?? 0),
+        0,
+      );
+      const joined = new Float32Array(totalCh);
+      let at = 0;
+      for (const chunk of chunks) {
+        const part = chunk[ch];
+        if (part) {
+          joined.set(part, at);
+          at += part.length;
+        }
       }
+      channels.push(joined);
     }
-    if (total === 0) {
+    const processed = processVoiceUtterance(channels, localRateRef.current);
+    const pcm = processed.pcm16;
+    if (pcm.length === 0) {
       setLocalPttError("Nothing heard — hold the button while you speak.");
       return;
     }
     try {
       const result = await api.voice.transcribeLocal(
-        new Blob([pcm.buffer], { type: "audio/x-pcm16" }),
+        new Blob([pcm.buffer as ArrayBuffer], { type: "audio/x-pcm16" }),
         settings?.asr_language ?? "en-IN",
       );
       if (!result.ok || !result.text?.trim()) {
@@ -630,6 +665,8 @@ export default function VoicePane({
           </button>
         </div>
       )}
+
+      <MicrophoneSettings />
 
       <h3>Push-to-talk — Live</h3>
       <p className="hint">
