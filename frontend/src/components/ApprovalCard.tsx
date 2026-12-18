@@ -165,7 +165,10 @@ export function resultLine(approval: Approval): string {
       : pick(r.stdout) || pick(r.message) || pick(r.path);
   if (
     /is not recognized as an internal or external command/i.test(line) ||
-    /is not recognized as the name of a cmdlet/i.test(line)
+    /is not recognized as the name of a cmdlet/i.test(line) ||
+    /ParserError|ExpectedExpression|An expression was expected after/i.test(
+      line,
+    )
   ) {
     line =
       "command Windows par nahi chali — Dot ko PowerShell me dobara likhna hoga";

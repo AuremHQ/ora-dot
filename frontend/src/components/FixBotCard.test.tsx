@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import FixBotCard from "./FixBotCard";
@@ -61,6 +61,17 @@ describe("FixBotCard", () => {
     expect(
       (await screen.findAllByText(/approval chahiye/i)).length,
     ).toBeGreaterThan(0);
+  });
+
+  it("needs_approval: Approvals kholne ka button, click par callback", async () => {
+    mockFetch([ev({ status: "needs_approval" })]);
+    const onOpenApprovals = vi.fn();
+    render(<FixBotCard onOpenApprovals={onOpenApprovals} />);
+    const btn = await screen.findByRole("button", {
+      name: /approvals kholo/i,
+    });
+    fireEvent.click(btn);
+    expect(onOpenApprovals).toHaveBeenCalledTimes(1);
   });
 
   it("empty: renders null", async () => {

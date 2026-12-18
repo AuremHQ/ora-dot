@@ -4363,7 +4363,12 @@ function AppMain() {
       {/* Forge progress (Teji 2026-12-16): gap fill hote waqt
           top-middle compact popup, finish par vanish. */}
       <ForgeProgressPopup />
-      <FixBotCard />
+      <FixBotCard
+        onOpenApprovals={() => {
+          setSection("approvals");
+          loadApprovals();
+        }}
+      />
       {/* Corner online light (Teji 2026-12-17): real /api/health
           heartbeat, green/yellow/red, hamesha corner me. */}
       <OnlineLight />

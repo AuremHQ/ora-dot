@@ -65,7 +65,10 @@ def _visible_detail(detail: Any) -> str:
     text = _short(detail, _MAX_RESULT)
     low = text.lower()
     if "is not recognized as an internal or external command" in low \
-            or "is not recognized as the name of a cmdlet" in low:
+            or "is not recognized as the name of a cmdlet" in low \
+            or "parsererror" in low \
+            or "expectedexpression" in low \
+            or "an expression was expected after" in low:
         return ("command Windows par nahi chali — Dot ko wahi kaam "
                 "PowerShell me dobara likhna hoga")
     return text

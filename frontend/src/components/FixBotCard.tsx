@@ -40,7 +40,14 @@ function statusLine(ev: FixBotEvent): string {
   return "🛠️ fix kar raha hai";
 }
 
-export default function FixBotCard() {
+export default function FixBotCard({
+  onOpenApprovals,
+}: {
+  // needs_approval par user atke nahi: popup se seedha Approvals
+  // pane khule jahan card par GO/Deny milta hai (approval #137 —
+  // Teji ne pucha tha approval kahan du, popup me button hi nahi tha).
+  onOpenApprovals?: () => void;
+} = {}) {
   const [events, setEvents] = useState<FixBotEvent[]>([]);
   const [minimized, setMinimized] = useState(false);
   const [vanished, setVanished] = useState<Set<string>>(new Set());
@@ -158,6 +165,16 @@ export default function FixBotCard() {
             {statusLine(ev)}
             {ev.step ? <><br />{ev.step}</> : null}
           </p>
+          {ev.status === "needs_approval" && onOpenApprovals ? (
+            <button
+              type="button"
+              className="ghost"
+              onClick={onOpenApprovals}
+              style={{ marginTop: 6, padding: "4px 10px" }}
+            >
+              Approvals kholo — wahan GO do
+            </button>
+          ) : null}
         </div>
       ))}
     </div>
