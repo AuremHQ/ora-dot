@@ -71,6 +71,10 @@ export interface UseLiveVoice {
   /** V1 fail-safe: false until a 10-minute soak with 0 false
    * stops is on record — Dot never stops itself while false. */
   bargeInEnabled: boolean;
+  /** V6 gaps choreography: last choreo event kind (backchannel,
+   * thinking_filler, followup_open, presence_paused, repair,
+   * speech_stopped, turn_yield, ...), "" before the first. */
+  choreoKind: string;
   /** Fill element of the live level meter (width set directly).
    * Attach with ref={setLevelFill} (a callback ref — React 19's
    * useRef().current is read-only, so the element lives in a plain
@@ -109,6 +113,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
+  const [choreoKind, setChoreoKind] = useState("");
   const [echoProof, setEchoProof] = useState<EchoCancellationProof | null>(
     null,
   );
@@ -407,6 +412,31 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
         );
       } else if (data.type === "resumed") {
         setNote("Dot is continuing the reply.");
+      } else if (data.type === "voice_choreo") {
+        // V6 gaps choreography: timing cues only — note text badalta
+        // hai, colours/layout untouched. Filler/backchannel ki asal
+        // awaaz TTS lane se aayegi; yahan cue dikhta hai.
+        const kind = String(data.kind ?? "");
+        setChoreoKind(kind);
+        const detail = String(data.detail ?? "");
+        if (kind === "thinking_filler" || kind === "backchannel") {
+          if (detail) setNote(detail + "…");
+        } else if (kind === "followup_open") {
+          setNote("Bol sakte ho — follow-up window khula hai.");
+        } else if (kind === "presence_paused") {
+          stopPlayback();
+          setNote("Pause — wapas aane par yahin se chalega.");
+        } else if (kind === "presence_resumed") {
+          setNote("Wapas aa gaye — sun raha hu.");
+        } else if (kind === "speech_stopped") {
+          stopPlayback();
+          setNote("Bolna ruka, kaam chal raha hai — bolo.");
+        } else if (kind === "repair" && detail) {
+          setNote(detail);
+        }
+      } else if (data.type === "voice_rhythm") {
+        // Rhythm plan (300-800ms pauses) TTS scheduling ke liye hai;
+        // UI par kuch nahi badalta.
       } else if (data.type === "turn_latency") {
         opts.onTurnLatency?.(
           (data.latency ?? {}) as Record<string, unknown>,
@@ -468,6 +498,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
     muted,
     echoProof,
     bargeInEnabled: bargeGateRef.current.enabled,
+    choreoKind,
     setLevelFill,
     start,
     end,
