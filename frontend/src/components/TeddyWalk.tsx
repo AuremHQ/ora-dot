@@ -21,6 +21,15 @@ const CREEP_CAP = 88;
 // Asal chal ki speed: ~2.2%/second. Bhagna/jump nahi, pairon ki
 // animation se match (preview me Teji ne yahi approve kiya).
 const CREEP_PER_TICK = 1.1;
+// Teji 01:14: start size Generating text ki height jitna chhota
+// (bear width 38px ~ 21px uncha), end par lagbhag 3 guna bada.
+// Growth pos ke saath smooth — chal ke saath-saath, jump nahi.
+export const TEDDY_START_W = 38;
+export const TEDDY_END_W = 114;
+export function teddyWidth(pos: number): number {
+  const t = Math.min(1, Math.max(0, (pos - 4) / (TEDDY_END - 4)));
+  return Math.round(TEDDY_START_W + t * (TEDDY_END_W - TEDDY_START_W));
+}
 const TICK_MS = 500;
 
 export function stageFloor(stage: string): number {
@@ -58,18 +67,18 @@ export default function TeddyWalk({
   const posRef = useRef(pos);
   posRef.current = pos;
 
-  // Stage aaya to floor aage — bear peeche kabhi nahi jata.
+  // Teji 01:15: stage aane par bhi jump nahi — position aur
+  // size dono dheere-dheere, poori journey me phaila hua badhte
+  // hain. Stage floor sirf manzil hai, bear asal chal se wahan
+  // pahunchta hai; peeche kabhi nahi jata.
   useEffect(() => {
     if (done) {
       setPos(TEDDY_END);
       return;
     }
-    const floor = stageFloor(stage);
-    if (posRef.current < floor) setPos(floor);
-  }, [stage, done]);
+    if (reduced) setPos(stageFloor(stage));
+  }, [stage, done, reduced]);
 
-  // Lambi task: dheere creep, cap tak. Atka hua nahi lagta,
-  // aur end ka jhootha vaada bhi nahi karta.
   useEffect(() => {
     if (done || reduced) return;
     const t = setInterval(() => {
@@ -86,9 +95,15 @@ export default function TeddyWalk({
         data-testid="teddy-walk-bear"
         data-pos={pos}
         data-still={still ? "true" : "false"}
+        data-size={teddyWidth(pos)}
         src={still ? TEDDY_STILL_SRC : TEDDY_WALK_SRC}
         alt=""
-        style={{ left: `${pos}%` }}
+        style={{
+          left: `${pos}%`,
+          width: teddyWidth(pos),
+          // Done par end tak bhi smooth chal, sudden bada nahi.
+          transitionDuration: done ? "1.8s, 1.8s" : undefined,
+        }}
         draggable={false}
       />
       {done && !reduced && (

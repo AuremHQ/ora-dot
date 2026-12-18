@@ -655,19 +655,19 @@ body, header.top, .side, .main, .card, .approval {
  * ke andar hi rehta hai, left % bear ke center par hai). */
 .teddy-walk {
   position: relative;
-  height: 76px;
-  margin: 0 4px;
+  flex: 1;
+  min-width: 0;
+  height: 64px;
   overflow: visible;
 }
 .teddy-walk-bear {
   position: absolute;
   bottom: 0;
-  width: 130px;
-  max-width: 42vw;
+  max-width: 34vw;
   transform: translateX(-50%);
   /* Creep tick (500ms) se match — ruk-ruk ke jump nahi, lagatar
-   * asal chal. Stage floor par bhi yahi speed, bhagna nahi. */
-  transition: left 0.55s linear;
+   * asal chal. Size bhi chal ke saath smooth badhta hai. */
+  transition: left 0.55s linear, width 0.55s linear;
   pointer-events: none;
   user-select: none;
 }
@@ -692,7 +692,9 @@ body, header.top, .side, .main, .card, .approval {
   .teddy-walk-bear { transition: none; }
   .teddy-petal { animation: none; }
 }
-.generating-head { display: flex; align-items: center; gap: 8px; line-height: 1.25; }
+.generating-head { display: flex; align-items: flex-end; gap: 8px; line-height: 1.25; }
+.generating-head > b { padding-bottom: 22px; white-space: nowrap; }
+.generating-head > .stop { margin-bottom: 20px; }
 .stop {
   position: relative;
   background: var(--card);

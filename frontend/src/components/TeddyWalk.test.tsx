@@ -46,12 +46,27 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
     expect(pos()).toBe(stageFloor("queued"));
   });
 
-  it("stage aane par bear aage badhta hai, peeche nahi jata", () => {
+  it("stage aane par bear dheere aage badhta hai, jump nahi, peeche nahi", () => {
+    vi.useFakeTimers();
     const { rerender } = render(<TeddyWalk stage="generating" />);
     const before = pos();
-    rerender(<TeddyWalk stage="reading" />);
-    expect(pos()).toBeGreaterThanOrEqual(before);
+    const sizeBefore = Number(bear().dataset.size);
     rerender(<TeddyWalk stage="verifying" />);
+    // Stage aate hi ekdum aage/bada NAHI (Teji 01:15).
+    expect(pos()).toBe(before);
+    expect(Number(bear().dataset.size)).toBe(sizeBefore);
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    // 2 second me sirf asal chal jitna aage, size bhi thoda hi bada.
+    expect(pos()).toBeGreaterThan(before);
+    expect(pos() - before).toBeLessThanOrEqual(8);
+    expect(Number(bear().dataset.size) - sizeBefore).toBeLessThanOrEqual(10);
+    act(() => {
+      vi.advanceTimersByTime(30000);
+    });
+    expect(pos()).toBeGreaterThanOrEqual(stageFloor("verifying"));
+    rerender(<TeddyWalk stage="reading" />);
     expect(pos()).toBeGreaterThanOrEqual(stageFloor("verifying"));
   });
 
@@ -78,6 +93,26 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
     expect(bear().dataset.still).toBe("true");
     const shower = screen.getByTestId("flower-shower");
     expect(shower.textContent).toMatch(/🌸|🌼|🌺/);
+  });
+
+  it("start size Generating text jitna chhota, end par ~3 guna bada (Teji 01:14)", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<TeddyWalk stage="queued" />);
+    const startSize = Number(bear().dataset.size);
+    expect(startSize).toBeGreaterThan(0);
+    expect(startSize).toBeLessThanOrEqual(44);
+    rerender(<TeddyWalk stage="generating" />);
+    // Stage aate hi size jump nahi — dheere badhta hai (01:15).
+    expect(Number(bear().dataset.size)).toBe(startSize);
+    act(() => {
+      vi.advanceTimersByTime(8000);
+    });
+    const midSize = Number(bear().dataset.size);
+    expect(midSize).toBeGreaterThan(startSize);
+    rerender(<TeddyWalk stage="done" done />);
+    const endSize = Number(bear().dataset.size);
+    expect(endSize / startSize).toBeGreaterThanOrEqual(2.7);
+    expect(endSize / startSize).toBeLessThanOrEqual(3.3);
   });
 
   it("fail/cancel par phool nahi barste", () => {
