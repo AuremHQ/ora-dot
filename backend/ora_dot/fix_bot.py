@@ -10,10 +10,16 @@ Contract (other lanes depend on this):
     update(event_id, **fields) -> dict | None
     clear_for_tests() -> None
 
-Event fields: id, ts (epoch float), tool, title, step, status
-(caught|fixing|retrying|fixed|could_not_fix|needs_approval),
-detail (scrubbed via audit.redact + provider-token shapes,
-capped 500, no secrets).
+Event fields: id, ts (epoch float), updated_ts, tool, title,
+step, status (caught|fixing|retrying|fixed|could_not_fix|
+needs_approval), detail (scrubbed via audit.redact +
+provider-token shapes, capped 500, no secrets), plus live
+progress derived from the REAL status (Teji 2026-12-18 18:15,
+popup me % dikhna chahiye, fake % kabhi nahi): stage_index/
+stage_total (caught=1/3, fixing/retrying/needs_approval=2/3,
+fixed/could_not_fix=3/3), stage_label, progress_percent =
+completed stages ka hissa (0 / 33 / 100) + retry pieces ka asal
+progress_done/progress_total hissa jab woh measured ho.
 
 In-memory, bounded 50, thread-safe, FAIL-OPEN: nothing here ever
 raises into the tool path. Events are a live feed, not the audit
@@ -85,6 +91,35 @@ def _scrub(value, cap=_DETAIL_CAP) -> str:
     return text[:cap]
 
 
+_STAGE = {"caught": (1, "caught"),
+          "fixing": (2, "fixing"), "retrying": (2, "retrying"),
+          "needs_approval": (2, "waiting for approval"),
+          "fixed": (3, "fixed"), "could_not_fix": (3, "could not fix")}
+STAGE_TOTAL = 3
+
+
+def _progress(status, event):
+    """(stage_index, stage_label, done, total, percent) — percent
+    sirf completed stages + measured retry pieces se banta hai;
+    koi time-based ya invented % nahi."""
+    index, label = _STAGE[status]
+    try:
+        total = max(0, int(event.get("progress_total") or 0))
+    except (TypeError, ValueError):
+        total = 0
+    try:
+        done = max(0, int(event.get("progress_done") or 0))
+    except (TypeError, ValueError):
+        done = 0
+    done = min(done, total) if total else 0
+    if index >= STAGE_TOTAL:
+        percent = 100
+    else:
+        frac = (done / total) if (total and index == 2) else 0.0
+        percent = round(((index - 1) + frac) / STAGE_TOTAL * 100)
+    return index, label, done, total, percent
+
+
 def _clean(event: dict) -> dict:
     status = str(event.get("status") or "caught")
     if status not in STATUSES:
@@ -93,9 +128,21 @@ def _clean(event: dict) -> dict:
         ts = float(event.get("ts"))
     except (TypeError, ValueError):
         ts = time.time()
+    try:
+        updated_ts = float(event.get("updated_ts"))
+    except (TypeError, ValueError):
+        updated_ts = ts
+    index, label, done, total, percent = _progress(status, event)
     return {
         "id": str(event.get("id") or uuid.uuid4().hex[:12]),
         "ts": ts,
+        "updated_ts": max(updated_ts, ts),
+        "stage_index": index,
+        "stage_total": STAGE_TOTAL,
+        "stage_label": label,
+        "progress_done": done,
+        "progress_total": total,
+        "progress_percent": percent,
         "tool": _scrub(event.get("tool"), 80),
         "title": _scrub(event.get("title"), 200),
         "step": _scrub(event.get("step"), 80),
@@ -106,7 +153,9 @@ def _clean(event: dict) -> dict:
 
 
 def record(event=None, tool="", title="", step="",
-           status="caught", detail="", scope=None, **_extra) -> dict:
+           status="caught", detail="", scope=None,
+           progress_done=0, progress_total=0, ts=None,
+           **_extra) -> dict:
     """Record one fix-bot event instantly. Never raises.
 
     Both contracts: record({...}) (instant catch) and
@@ -117,14 +166,20 @@ def record(event=None, tool="", title="", step="",
             event = {"tool": event if isinstance(event, str) else tool,
                      "title": title, "step": step,
                      "status": status, "detail": detail,
-                     "scope": scope}
+                     "scope": scope, "ts": ts,
+                     "progress_done": progress_done,
+                     "progress_total": progress_total}
         clean = _clean(event)
         with _lock:
             _events.append(clean)
         return dict(clean)
     except Exception:  # noqa: BLE001 — fail-open, never break a tool
-        return {"id": "", "ts": time.time(), "tool": "", "title": "",
+        return {"id": "", "ts": time.time(),
+                "updated_ts": time.time(), "tool": "", "title": "",
                 "step": "", "status": "caught", "detail": "",
+                "stage_index": 1, "stage_total": STAGE_TOTAL,
+                "stage_label": "caught", "progress_done": 0,
+                "progress_total": 0, "progress_percent": 0,
                 "scope": "owner"}
 
 
@@ -153,7 +208,8 @@ def update(event_id, **fields) -> dict | None:
             for event in _events:
                 if event["id"] == str(event_id):
                     merged = {**event, **fields,
-                              "id": event["id"], "ts": event["ts"]}
+                              "id": event["id"], "ts": event["ts"],
+                              "updated_ts": time.time()}
                     event.update(_clean(merged))
                     return dict(event)
         return None
@@ -335,10 +391,11 @@ def retry_shell_mangling(settings, command, args, original,
                     f"retry piece is not read-only ({risk}) — "
                     "approval needed, nothing retried")
         update(event["id"], status="retrying", step="retry",
+               progress_done=0, progress_total=len(pieces),
                detail=f"retrying {len(pieces)} simple command(s) "
                       "via PowerShell")
         outputs = []
-        for piece in pieces:
+        for i, piece in enumerate(pieces):
             # shell= names the shell for shell_run (argv-built,
             # guarded above) — not subprocess shell=True.
             r = shell_run.run(  # nosec B604
@@ -351,6 +408,12 @@ def retry_shell_mangling(settings, command, args, original,
                     + str(r.get("error") or r.get("output") or ""))
             if r.get("output"):
                 outputs.append(str(r["output"]).rstrip("\n"))
+            # Asal measured progress: har piece ke baad popup ko
+            # done/total mile (fake % nahi, Teji 2026-12-18).
+            update(event["id"], status="retrying",
+                   step=f"retry piece {i + 1} of {len(pieces)} done",
+                   progress_done=i + 1,
+                   progress_total=len(pieces))
         fixed = {**original, "ok": True, "returncode": 0,
                  "output": "\n".join(outputs)}
         fixed.pop("error", None)

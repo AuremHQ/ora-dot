@@ -16,23 +16,78 @@ import { useEffect, useRef, useState } from "react";
  * it NEVER calls the backend, so the fix keeps running in the
  * background. A new event (new id) shows again.
  *
- * Data: GET /api/fix-bot/status -> {events:[{id,ts,tool,title,
- * step,status,detail}]} (owner-only backend). */
+ * Live progress (Teji 2026-12-18 18:15): popup me stage + %
+ * dikhna chahiye. % asal backend state se aata hai — stage
+ * (caught 1/3, fixing/retrying 2/3, done 3/3) + retry pieces
+ * ka measured done/total; time-based fake % kabhi nahi.
+ * Elapsed time ts se tick hota hai, woh bhi sach hai.
+ *
+ * Data: GET /api/fix-bot/status -> {events:[{id,ts,updated_ts,
+ * tool,title,step,status,detail,stage_index,stage_total,
+ * stage_label,progress_done,progress_total,progress_percent}]}
+ * (owner-only backend). */
 
 interface FixBotEvent {
   id: string;
   ts: number;
+  updated_ts?: number;
   tool: string;
   title: string;
   step: string;
   status: string;
   detail: string;
+  stage_index?: number;
+  stage_total?: number;
+  stage_label?: string;
+  progress_done?: number;
+  progress_total?: number;
+  progress_percent?: number;
 }
 
 const ACTIVE = ["caught", "fixing", "retrying"];
 const SUCCESS_VANISH_MS = 6000;
 const FAIL_VANISH_MS = 12000;
 const FRESH_SECONDS = 60;
+// Active fix lamba chal sakta hai: 60s par popup gayab ho jata
+// tha jabki fixing chal rahi thi. Active event updated_ts ke
+// 15 min tak dikhta hai; terminal (fixed/failed) 60s fresh hi.
+const ACTIVE_FRESH_SECONDS = 900;
+
+const STAGE_FALLBACK: Record<string, [number, string]> = {
+  caught: [1, "caught"],
+  fixing: [2, "fixing"],
+  retrying: [2, "retrying"],
+  needs_approval: [2, "waiting for approval"],
+  fixed: [3, "fixed"],
+  could_not_fix: [3, "could not fix"],
+};
+
+/** Backend % mile to wahi; purana backend ho to status se wahi
+ * stage formula (completed stages + measured pieces) — dono
+ * asal state se, invented % nahi. */
+function progressOf(ev: FixBotEvent) {
+  const [fbIndex, fbLabel] = STAGE_FALLBACK[ev.status] ?? [2, "fixing"];
+  const index = ev.stage_index ?? fbIndex;
+  const total = ev.stage_total ?? 3;
+  const label = ev.stage_label ?? fbLabel;
+  const done = ev.progress_done ?? 0;
+  const pieces = ev.progress_total ?? 0;
+  let percent = ev.progress_percent;
+  if (percent === undefined) {
+    const frac = pieces > 0 && index === 2 ? done / pieces : 0;
+    percent = index >= total
+      ? 100
+      : Math.round(((index - 1) + frac) / total * 100);
+  }
+  percent = Math.max(0, Math.min(100, percent));
+  return { index, total, label, done, pieces, percent };
+}
+
+function elapsedLabel(ts: number, nowSeconds: number): string {
+  const s = Math.max(0, Math.floor(nowSeconds - (ts || nowSeconds)));
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
 
 function statusLine(ev: FixBotEvent): string {
   if (ev.status === "fixed") return "✅ fixed";
@@ -57,6 +112,7 @@ export default function FixBotCard({
   onOpenApprovals?: () => void;
 } = {}) {
   const [events, setEvents] = useState<FixBotEvent[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now() / 1000);
   const [minimized, setMinimized] = useState(false);
   const [vanished, setVanished] = useState<Set<string>>(new Set());
   const timers = useRef<Map<string, number>>(new Map());
@@ -87,10 +143,22 @@ export default function FixBotCard({
     };
   }, []);
 
-  const nowSeconds = Date.now() / 1000;
-  const visible = events.filter((ev) =>
-    !vanished.has(ev.id)
-    && nowSeconds - (ev.ts || 0) <= FRESH_SECONDS);
+  // Elapsed time har second tick kare (poll 2s ka hai, par
+  // samay sach me badhta dikhe — progress fake nahi, ghadi asli).
+  useEffect(() => {
+    const id = window.setInterval(
+      () => setNowTick(Date.now() / 1000), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const nowSeconds = nowTick;
+  const visible = events.filter((ev) => {
+    if (vanished.has(ev.id)) return false;
+    const age = nowSeconds - (ev.updated_ts || ev.ts || 0);
+    const active = ACTIVE.includes(ev.status)
+      || ev.status === "needs_approval";
+    return age <= (active ? ACTIVE_FRESH_SECONDS : FRESH_SECONDS);
+  });
 
   // Vanish timer as soon as a terminal state shows: success 6s, fail 12s.
   useEffect(() => {
@@ -149,6 +217,8 @@ export default function FixBotCard({
         marginRight: "auto",
         maxHeight: "calc(100dvh - 24px)",
         overflowY: "auto",
+        // 390px phone par padding width ke andar rahe, bahar nahi.
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -160,6 +230,8 @@ export default function FixBotCard({
         <strong style={{ fontSize: 13, whiteSpace: "nowrap",
           overflow: "hidden", textOverflow: "ellipsis" }}>
           {headline}
+          {minimized && visible[0]
+            ? ` · ${progressOf(visible[0]).percent}%` : ""}
         </strong>
         <span style={{ display: "flex", gap: 4, flexShrink: 0 }}>
           <button
@@ -204,6 +276,51 @@ export default function FixBotCard({
             {statusLine(ev)}
             {ev.step ? <><br />{ev.step}</> : null}
           </p>
+          {(() => {
+            const pr = progressOf(ev);
+            return (
+              <>
+                <p
+                  className="note"
+                  style={{
+                    margin: "4px 0 0", display: "flex",
+                    flexWrap: "wrap", gap: "2px 8px",
+                    minWidth: 0, overflowWrap: "anywhere",
+                  }}
+                >
+                  <span>
+                    Stage {pr.index} of {pr.total} · {pr.label}
+                    {pr.pieces > 0
+                      ? ` · ${pr.done} of ${pr.pieces} steps` : ""}
+                  </span>
+                  <span>
+                    {pr.percent}% · {elapsedLabel(ev.ts, nowSeconds)}
+                  </span>
+                </p>
+                <div
+                  role="progressbar"
+                  aria-label={`Fix progress stage ${pr.index} of ${pr.total}`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={pr.percent}
+                  style={{
+                    height: 6, borderRadius: 3, marginTop: 6,
+                    border: "1px solid currentColor", opacity: 0.9,
+                    overflow: "hidden", maxWidth: "100%",
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${pr.percent}%`,
+                      background: "currentColor",
+                      transition: "width 0.6s ease",
+                    }}
+                  />
+                </div>
+              </>
+            );
+          })()}
           {ev.status === "needs_approval" && onOpenApprovals ? (
             <button
               type="button"
