@@ -173,3 +173,42 @@ describe("approveOutcome (what the app tells the user after a click)", () => {
     expect(o.text).toContain("PowerShell");
   });
 });
+
+describe("ApprovalCard glow halo (Teji 2026-12-18)", () => {
+  it("Approve click par card par glow halo class lagti hai, double-click par approval ek hi baar", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-18T00:20:00Z"));
+    const onApprove = vi.fn();
+    const { container } = render(
+      <ApprovalCard
+        approval={make({ status: "pending" })}
+        onApprove={onApprove}
+        onReject={noop}
+        onUndo={noop}
+      />,
+    );
+    vi.setSystemTime(new Date("2026-12-18T00:20:01Z")); // input guard paar
+    const btn = screen.getByRole("button", { name: /^Approve$/ });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("article.approval-glow")).toBeTruthy();
+    vi.useRealTimers();
+  });
+
+  it("Deny par glow nahi lagta", () => {
+    const onReject = vi.fn();
+    const { container } = render(
+      <ApprovalCard
+        approval={make({ status: "pending" })}
+        onApprove={noop}
+        onReject={onReject}
+        onUndo={noop}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Deny$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm deny/ }));
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("article.approval-glow")).toBeNull();
+  });
+});

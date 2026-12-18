@@ -669,6 +669,22 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
   margin-bottom: 10px;
 }
 .approval-delete { border-left-color: var(--danger); }
+/* Glow halo (Teji 2026-12-18): Approve click par card ke chaaron
+ * taraf soft glowing ring phail kar fade ho — 800ms ease-out.
+ * Colours existing vars hi (--accent ring, --accent-soft halo),
+ * naye colours nahi. Card-expand entrance animation se alag
+ * property (box-shadow) hai, conflict nahi. */
+@keyframes approval-glow-halo {
+  0% { box-shadow: 0 0 0 0 var(--accent), 0 0 0 0 var(--accent-soft); }
+  35% { box-shadow: 0 0 0 2px var(--accent), 0 0 24px 8px var(--accent-soft); }
+  100% { box-shadow: 0 0 0 6px transparent, 0 0 40px 18px transparent; }
+}
+.approval.approval-glow {
+  animation: approval-glow-halo 800ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .approval.approval-glow { animation: none; }
+}
 .approval-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .approval h4 { margin: 0 0 6px; font-size: 15px; }
 .approval-head h4 { margin: 0; }
