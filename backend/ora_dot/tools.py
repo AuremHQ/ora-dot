@@ -2348,7 +2348,12 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
               and (name in gates.MUTATING_TOOLS
                    or (is_mcp and mcp_servers.is_mutating_tool(
                        settings, name)))
-              and gate.origin in ("chat", "extension")):
+              and (gate.origin in ("chat", "extension")
+                   # F2 SAVE-GATE: schedule ki standing approval bhi
+                   # persistence card skip nahi karti — card khulega,
+                   # approve hone par hi save hoga.
+                   or (gate.origin == "schedule"
+                       and name in gates.PERSISTENCE_TOOLS))):
             # Trust & honesty (v2 13.8, 5.9, 13.4) — refusals first:
             # a denied tool / denied site never runs and never opens
             # an approval card. An already-approved action is replayed
@@ -2360,7 +2365,8 @@ def _run_tool_dispatch(db: Database, settings: Settings, name: str,
                 origin=origin)
             if refusal is not None:
                 result = refusal
-            elif (name in ("write_file", "save_document", "save_note")
+            elif (name in ("write_file", "save_document", "save_note",
+                           "remember")
                   and capability_routing.chat_print_intent(
                       getattr(gate, "user_message", None))):
                 # B (2026-12-17, log #85/#106): user ne jawab chat

@@ -5,15 +5,17 @@ saved when the user explicitly asked, so it vanished with the chat
 summary; and a failed store scan was reported as "zero results" —
 blindness dressed as absence. Both destroyed trust.
 
-Rules:
+Rules (F2 SAVE-GATE ne write-through ko hara diya — mechanical
+gate jeetega):
 - Every assistant output is classified at birth: ``ephemeral``,
   ``artifact`` (exactly six types), or ``ambiguous``.
-- Artifact -> written to the notes store AND one index note
-  (topic + date + source conversation + store path) in the same
-  turn, both read back before success is claimed. Never claim a
-  save without that proof.
-- Ambiguous -> a one-line "save this?" prompt, never a silent write.
-- Ephemeral (chit-chat) -> nothing saved, no index line.
+- Artifact / ambiguous -> NO silent write, kabhi nahi. Reply me
+  ek-line offer: "save karun?" Save sirf tab, jab user bole aur
+  approval card approve ho (gates.PERSISTENCE_TOOLS). List/plan/
+  summary mangna save mangna nahi hai.
+- Ephemeral (chit-chat) -> nothing saved, no offer.
+- Search honesty Phase 1-4 jaisi ki taisi: FOUND /
+  NOT_FOUND_COMPLETE / SEARCH_INCOMPLETE.
 - Every search returns FOUND / NOT_FOUND_COMPLETE /
   SEARCH_INCOMPLETE. A failed scan names the store and the error
   and is NEVER reported as not-found.
@@ -89,58 +91,74 @@ def _topic_of(text: str, artifact_type: str) -> str:
     return artifact_type
 
 
-def write_through(db: Database, text: str, conversation_id: str = "") -> dict:
-    """Classify and, for artifacts, save store entry + index entry now.
+SAVE_OFFER = ("Ye abhi chat me hi hai, save nahi hua. "
+              "Save karun? Bol do to approval card khulega.")
 
-    Both writes are read back; success is only claimed with that
-    proof. Same content twice = already_saved (no duplicate notes).
+_SAVE_WORD = re.compile(
+    r"\b(save|note bana|document bana|remember|yaad rakh|likh lo|"
+    r"store kar|save kar)\b", re.IGNORECASE)
+
+
+def user_asked_to_save(message: str) -> bool:
+    """User ke apne shabdon me save manga gaya hai ya nahi."""
+    return bool(_SAVE_WORD.search(message or ""))
+
+
+def save_offer_for(message: str, reply: str, actions=None,
+                   pending_approvals=None) -> str | None:
+    """F2: list/plan/summary reply par offer line, auto-save nahi.
+
+    Offer tabhi jab: reply artifact/ambiguous shape ki ho, user ne
+    save NA manga ho (save manga to card path hai, offer nahi), is
+    turn me koi persistence tool chala/pending na ho, aur reply me
+    offer pehle se na ho.
+    """
+    if user_asked_to_save(message):
+        return None
+    if pending_approvals:
+        return None
+    for action in actions or []:
+        name = action.get("tool") or action.get("name") or ""
+        if name in ("save_note", "save_document", "remember"):
+            return None
+    if "save karun" in (reply or "").lower():
+        return None
+    if classify_output(reply or "")["kind"] != "ephemeral":
+        return SAVE_OFFER
+    # Final reply sanitizer list ko ek line me samet sakta hai
+    # ("- doodh - anda - aata") — inline bullets bhi list hai.
+    if len(re.findall(r"(?:^|\s)-\s+\S", reply or "")) >= 3:
+        return SAVE_OFFER
+    return None
+
+
+def write_through(db: Database, text: str, conversation_id: str = "") -> dict:
+    """F2 SAVE-GATE: classify karo, par likho mat — offer do.
+
+    Pehle ye artifact ko notes store + index me chup-chaap likh
+    deta tha (Phase 1). Ab mechanical gate jeetega: koi write nahi,
+    sirf "save karun?" offer. Asli save approval card se hota hai
+    (tools.run_tool -> gates). Pehle se saved artifact ka read-only
+    check rehta hai taaki jhootha offer na jaye.
     """
     text = (text or "").strip()
     verdict = classify_output(text)
     if verdict["kind"] == "ephemeral":
         return {"status": "ephemeral", "artifact_type": None}
-    if verdict["kind"] == "ambiguous":
-        return {
-            "status": "ambiguous", "artifact_type": None,
-            "save_prompt": "Ye save karna hai? Bol do to note bana dunga.",
-        }
     artifact_type = verdict["artifact_type"]
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-    existing = notes.search_notes(db, f"artifact-hash:{digest}")
-    for hit in existing:
-        if f"artifact-hash:{digest}" in (hit.get("tags") or ""):
-            return {"status": "already_saved", "artifact_type": artifact_type,
-                    "note_id": hit["id"]}
-    topic = _topic_of(text, artifact_type)
-    body = text
-    if len(body) > _BODY_MAX:
-        body = body[:_BODY_MAX - 60] + "\n[truncated: pura text chat me hai]"
-    saved = notes.create_note(
-        db, title=f"[{artifact_type}] {topic}", body=body,
-        tags=f"artifact, artifact:{artifact_type}, artifact-hash:{digest}")
-    if not saved.get("ok"):
-        return {"status": "save_failed", "artifact_type": artifact_type,
-                "error": saved.get("error", "note write failed")}
-    note_id = saved["note"]["id"]
-    if notes.get_note(db, note_id) is None:
-        return {"status": "save_failed", "artifact_type": artifact_type,
-                "error": "store write not confirmed on read-back"}
-    date = now_iso()[:10]
-    index = notes.create_note(
-        db, title=f"[artifact-index] {topic}",
-        body=(f"topic: {topic}\ndate: {date}\n"
-              f"source_conversation_id: {conversation_id}\n"
-              f"store_path: notes/{note_id}\n"
-              f"artifact_type: {artifact_type}\n"
-              f"artifact-hash:{digest}"),
-        tags="artifact-index")
-    if not index.get("ok") or notes.get_note(db, index["note"]["id"]) is None:
-        return {"status": "save_failed", "artifact_type": artifact_type,
-                "note_id": note_id,
-                "error": "index write not confirmed on read-back"}
-    return {"status": "saved", "artifact_type": artifact_type,
-            "note_id": note_id, "index_id": index["note"]["id"],
-            "date": date, "topic": topic}
+    if artifact_type:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        try:
+            existing = notes.search_notes(db, f"artifact-hash:{digest}")
+        except Exception:  # noqa: BLE001 — read fail = offer, write nahi
+            existing = []
+        for hit in existing:
+            if f"artifact-hash:{digest}" in (hit.get("tags") or ""):
+                return {"status": "already_saved",
+                        "artifact_type": artifact_type,
+                        "note_id": hit["id"]}
+    return {"status": "offer", "artifact_type": artifact_type,
+            "save_prompt": SAVE_OFFER}
 
 
 def _default_stores(db: Database) -> dict:
