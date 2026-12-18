@@ -1384,6 +1384,21 @@ async def _run_chat_async_core(
         if subset:
             registry = subset
     skill = skills.match_skill(message, registry, explicit=skill_name)
+    # F4 vocab guard lists, read direct from the live registry +
+    # bot roster at turn time. A member turn never carries the
+    # owner's roster/inventory into a rewrite — only this turn's
+    # skill and bot name.
+    if _member:
+        _vocab_skills = [skill.name]
+        _vocab_bots = [bot_name]
+    else:
+        _vocab_skills = sorted(
+            (skill_registry or registry).keys())
+        try:
+            _vocab_bots = [b["name"] for b in bots.list_bots(db)] or \
+                [b["name"] for b in bots.SEED_BOTS]
+        except Exception:  # noqa: BLE001 - roster read must not crash a turn
+            _vocab_bots = [b["name"] for b in bots.SEED_BOTS]
     skill_tools = [s for s in tools.TOOL_SCHEMAS
                    if s["function"]["name"] in skill.tools]
     if _member:
@@ -2308,7 +2323,9 @@ async def _run_chat_async_core(
     # Applies to scheduled runs too — never gated on actor.
     if run is not None:
         run.set_stage("verifying")
-    _gout = guard_pipeline.apply_guard(message, reply, actions)
+    _gout = guard_pipeline.apply_guard(
+        message, reply, actions,
+        skill_names=_vocab_skills, bot_names=_vocab_bots)
     reply, _claims = _gout.reply, _gout.claims
     if persist:
         guard_pipeline.log_fire(db, _gout, actor=actor, cid=cid)
@@ -2404,7 +2421,9 @@ async def _run_chat_async_core(
                 retry_reply = retry_msg.get("content", "") or ""
                 if retry_reply and not claim_guard.is_refusal(retry_reply):
                     _rr = guard_pipeline.apply_guard(
-                        message, retry_reply, actions)
+                        message, retry_reply, actions,
+                        skill_names=_vocab_skills,
+                        bot_names=_vocab_bots)
                     reply, _retry_claims = _rr.reply, _rr.claims
                     claims_rewritten += sum(
                         1 for c in _retry_claims
@@ -2607,7 +2626,9 @@ async def _run_chat_async_core(
         retry_claims_rewritten = 0
         retry_claims_reframed = 0
         if retry_reply:
-            _rgout = guard_pipeline.apply_guard(message, retry_reply, actions)
+            _rgout = guard_pipeline.apply_guard(
+                message, retry_reply, actions,
+                skill_names=_vocab_skills, bot_names=_vocab_bots)
             reply, _retry_claims = _rgout.reply, _rgout.claims
             if persist:
                 guard_pipeline.log_fire(db, _rgout, actor=actor, cid=cid)
