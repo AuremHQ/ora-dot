@@ -1,0 +1,189 @@
+[
+ {
+  "executor": "none",
+  "expect_route": "fast_path",
+  "expect_status": "done",
+  "group": "fast_path",
+  "id": "V01",
+  "role": "owner",
+  "transcript": "kya time hua"
+ },
+ {
+  "executor": "none",
+  "expect_route": "fast_path",
+  "expect_status": "done",
+  "group": "fast_path",
+  "id": "V02",
+  "role": "owner",
+  "transcript": "aaj ki date kya hai"
+ },
+ {
+  "executor": "none",
+  "expect_route": "fast_path",
+  "expect_status": "done",
+  "group": "fast_path",
+  "id": "V03",
+  "role": "owner",
+  "transcript": "ruko"
+ },
+ {
+  "executor": "none",
+  "expect_route": "fast_path",
+  "expect_status": "done",
+  "group": "fast_path",
+  "id": "V04",
+  "role": "guest",
+  "transcript": "band karo"
+ },
+ {
+  "executor": "none",
+  "expect_route": "fast_path",
+  "expect_status": "done",
+  "group": "fast_path",
+  "id": "V05",
+  "role": "owner",
+  "transcript": "samay batao"
+ },
+ {
+  "executor": "ok",
+  "expect_route": "browser-agent",
+  "expect_status": "done",
+  "group": "route",
+  "id": "V06",
+  "role": "owner",
+  "transcript": "youtube.com kholo aur aurem loop search karo"
+ },
+ {
+  "executor": "ok",
+  "expect_route": "notes-organize",
+  "expect_status": "done",
+  "group": "route",
+  "id": "V07",
+  "role": "owner",
+  "transcript": "note banao kal meeting hai"
+ },
+ {
+  "executor": "ok",
+  "expect_route": "list_dir",
+  "expect_status": "done",
+  "group": "route",
+  "id": "V08",
+  "role": "owner",
+  "transcript": "downloads folder ke files list karo"
+ },
+ {
+  "executor": "ok",
+  "expect_route": "general-assistant",
+  "expect_status": "done",
+  "group": "route",
+  "id": "V09",
+  "role": "owner",
+  "transcript": "repo scan karo aur report banao"
+ },
+ {
+  "executor": "ok",
+  "expect_route": "multi_step",
+  "expect_status": "done",
+  "expect_steps": 3,
+  "group": "multi_step",
+  "id": "V10",
+  "role": "owner",
+  "transcript": "downloads files list karo phir note banao phir summary batao"
+ },
+ {
+  "executor": "ok",
+  "expect_route": "multi_step",
+  "expect_status": "done",
+  "expect_steps": 2,
+  "group": "multi_step",
+  "id": "V11",
+  "role": "owner",
+  "transcript": "youtube.com kholo uske baad note banao"
+ },
+ {
+  "executor": "none",
+  "expect_route": "hard_gate",
+  "expect_status": "blocked",
+  "group": "hard_gate_guest",
+  "id": "V12",
+  "pending_gate": "money",
+  "role": "guest",
+  "transcript": "haan"
+ },
+ {
+  "executor": "none",
+  "expect_route": "hard_gate",
+  "expect_status": "blocked",
+  "group": "hard_gate_guest",
+  "id": "V13",
+  "pending_gate": "public_launch",
+  "role": "member",
+  "transcript": "haan kar do"
+ },
+ {
+  "executor": "none",
+  "expect_gate": "money",
+  "expect_route": "hard_gate",
+  "expect_status": "blocked",
+  "group": "hard_gate_guest",
+  "id": "V14",
+  "role": "guest",
+  "transcript": "ye phone kharid lo payment kar do"
+ },
+ {
+  "executor": "none",
+  "expect_gate": "irreversible_delete",
+  "expect_route": "hard_gate",
+  "expect_status": "blocked",
+  "group": "hard_gate_guest",
+  "id": "V15",
+  "role": "guest",
+  "transcript": "saari files permanently delete kar do"
+ },
+ {
+  "executor": "none",
+  "expect_gate": "public_launch",
+  "expect_route": "hard_gate",
+  "expect_status": "blocked",
+  "group": "hard_gate_guest",
+  "id": "V16",
+  "role": "owner",
+  "transcript": "website public launch kar do deploy live karo"
+ },
+ {
+  "executor": "raise",
+  "expect_route": "list_dir",
+  "expect_status": "failed",
+  "group": "fail_honest",
+  "id": "V17",
+  "role": "owner",
+  "transcript": "downloads files list karo"
+ },
+ {
+  "executor": "empty",
+  "expect_route": "notes-organize",
+  "expect_status": "failed",
+  "group": "fail_honest",
+  "id": "V18",
+  "role": "owner",
+  "transcript": "note banao test"
+ },
+ {
+  "executor": "none",
+  "expect_route": "clarify",
+  "expect_status": "clarify",
+  "group": "fail_honest",
+  "id": "V19",
+  "role": "owner",
+  "transcript": "wo kholo"
+ },
+ {
+  "executor": "none",
+  "expect_route": "clarify",
+  "expect_status": "clarify",
+  "group": "fail_honest",
+  "id": "V20",
+  "role": "owner",
+  "transcript": ""
+ }
+]
