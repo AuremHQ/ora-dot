@@ -89,11 +89,19 @@ def validate_goal(g) -> list[str]:
     if "later_list" in g and not isinstance(g["later_list"], list):
         errs.append("later_list must be a list")
     b = g.get("budget")
-    if not isinstance(b, dict) or not all(
-            _positive(b.get(k))
-            for k in ("max_steps", "max_minutes", "max_questions")):
+    if not isinstance(b, dict) or not (
+            _positive(b.get("max_steps"))
+            and _positive(b.get("max_minutes"))
+            and (_positive(b.get("max_questions"))
+                 or _positive(b.get("max_calls")))):
         errs.append("budget needs positive max_steps, max_minutes "
-                    "and max_questions")
+                    "and max_questions (or max_calls)")
+    if isinstance(b, dict) and "max_calls" in b and not _positive(
+            b.get("max_calls")):
+        errs.append("budget max_calls must be positive")
+    sc = g.get("stop_conditions")
+    if sc is not None and not isinstance(sc, (dict, list)):
+        errs.append("stop_conditions must be an object or list")
     steps = g.get("steps")
     if not isinstance(steps, list) or not steps:
         errs.append("steps must be a non-empty list")
@@ -325,6 +333,30 @@ def live_runner(goal_id: str | None = None):
     return _LIVE.get(gid) if gid else None
 
 
+_KILL_PHRASES = ("rok do", "sab auto band", "stop karo")
+_RESUME_PHRASES = ("aage chalao", "resume karo", "chalao")
+
+
+def is_kill_phrase(text: str) -> bool:
+    return str(text or "").strip().lower() in _KILL_PHRASES
+
+
+def is_resume_phrase(text: str) -> bool:
+    return str(text or "").strip().lower() in _RESUME_PHRASES
+
+
+def classify_pause(reason: str | None) -> str | None:
+    """AUTONOMY A2: Dot rukta hai sirf 4 soorton me (+ user kill/yield)."""
+    if not reason:
+        return None
+    if reason.startswith("budget"):
+        return "budget"
+    return {"approval": "hard-gate", "decision": "decision",
+            "no-answer": "strikes", "external-failed": "strikes",
+            "external-unknown": "decision",
+            "kill-switch": "user", "yield": "user"}.get(reason, "decision")
+
+
 def _git_head(workdir) -> str | None:
     """HEAD of the work folder when it is a git repo, else None. Only
     reads; never changes the repo."""
@@ -370,6 +402,8 @@ class GoalRunner:
         self._stop = threading.Event()
         self._answer: str | None = None
         self._answer_ev = threading.Event()
+        self._kill = threading.Event()
+        self._yield_msg: str | None = None
         self.state: dict = {}
         self._goal: dict = {}
         self._t0 = 0.0
@@ -384,6 +418,29 @@ class GoalRunner:
         self._answer = str(text)[:2000]
         self._answer_ev.set()
 
+    def user_message(self, text: str, answer_fn=None) -> str:
+        """AUTONOMY A2 yield/kill: 'rok do' = halt+state-save (resumable),
+        'aage chalao' = resume signal (idempotent), koi aur message =
+        YIELD — jawab pehle, task phir resume."""
+        msg = str(text or "").strip()
+        if is_kill_phrase(msg):
+            self._kill.set()
+            self._stop.set()
+            self._answer_ev.set()
+            return "kill"
+        if is_resume_phrase(msg):
+            self._kill.clear()
+            self._stop.clear()
+            return "resume"
+        if answer_fn is not None:
+            answer_fn(msg)            # jawab PEHLE, task baad me
+            self.state.setdefault("yielded_messages", []).append(msg[:500])
+            return "yield-answered"
+        self._yield_msg = msg
+        self._stop.set()
+        self._answer_ev.set()
+        return "yield"
+
     # -- entry points ----------------------------------------------------------
     def run(self, goal: dict) -> dict:
         errs = validate_goal(goal)
@@ -394,7 +451,10 @@ class GoalRunner:
             "schema_version": SCHEMA_VERSION, "goal_id": goal["goal_id"],
             "status": "running", "current_step": 0, "step_results": {},
             "external_done": [], "external_inflight": None,
-            "budget_used": {"steps": 0, "minutes": 0.0, "questions": 0},
+            "budget_used": {"steps": 0, "minutes": 0.0, "questions": 0,
+                            "calls": 0},
+            "pause_class": None, "partial_report": None,
+            "yielded_messages": [],
             "paused_reason": None, "question": None,
             "later_list": list(goal.get("later_list") or []),
             "fail_reason": None, "version": 0,
@@ -405,6 +465,8 @@ class GoalRunner:
         goal = load_goal(self.settings, goal_id)
         state = load_state(self.settings, goal_id)
         # "running" on disk with nothing live = the app died mid-goal.
+        if state.get("status") == "done":
+            return state              # idempotent: dobara resume = no-op
         if state.get("status") not in ("paused", "running"):
             raise GoalError(
                 f"goal {goal_id} is {state.get('status')}, not paused")
@@ -476,9 +538,24 @@ class GoalRunner:
                 "budget_used": st.get("budget_used"),
                 "paused_reason": st.get("paused_reason")}))
 
+    def _partial(self, reason: str) -> dict:
+        steps = self._goal.get("steps") or []
+        done = [s["id"] for s in steps
+                if self.state.get("step_results", {}).get(s["id"], {})
+                .get("ok")]
+        return {"reason": reason, "done_steps": done,
+                "remaining_steps": [s["id"] for s in steps
+                                    if s["id"] not in done],
+                "budget_used": dict(self.state.get("budget_used") or {}),
+                "later_list": list(self.state.get("later_list") or [])}
+
     def _end(self, status: str, **kw) -> None:
         self.state["status"] = status
         self.state.update(kw)
+        reason = kw.get("paused_reason") or kw.get("fail_reason")
+        self.state["pause_class"] = classify_pause(reason)
+        if status in ("paused", "failed"):
+            self.state["partial_report"] = self._partial(str(reason or status))
         self._log(status, str(kw.get("fail_reason")
                               or kw.get("paused_reason") or ""),
                   "failed" if status == "failed" else "ok")
@@ -490,9 +567,26 @@ class GoalRunner:
         elapsed = self._used0 + (self.clock() - self._t0) / 60.0
         if elapsed > b["max_minutes"]:
             return "budget:max_minutes"
-        if ask and used["questions"] >= b["max_questions"]:
+        if b.get("max_calls") and used.get("calls", 0) >= b["max_calls"]:
+            return "budget:max_calls"
+        if ask and b.get("max_questions") and \
+                used["questions"] >= b["max_questions"]:
             return "budget:max_questions"
         return None
+
+    def _halt(self) -> None:
+        """Kill/yield = PAUSED + state-save (resumable), terminal nahi.
+        Plain stop() purana terminal behaviour rakhta hai."""
+        if self._kill.is_set():
+            self._end("paused", paused_reason="kill-switch",
+                      question="Rok diya. 'aage chalao' bolo to resume hoga.")
+        elif self._yield_msg:
+            self.state.setdefault("yielded_messages", []).append(
+                self._yield_msg[:500])
+            self._end("paused", paused_reason="yield",
+                      question=self._yield_msg)
+        else:
+            self._end("stopped")
 
     def _loop(self) -> None:
         steps = self._goal["steps"]
@@ -506,7 +600,7 @@ class GoalRunner:
             return
         while st["current_step"] < len(steps):
             if self._stop.is_set():
-                self._end("stopped")
+                self._halt()
                 return
             step = steps[st["current_step"]]
             sid = step["id"]
@@ -548,7 +642,7 @@ class GoalRunner:
         alt_used = False
         while True:
             if self._stop.is_set():
-                self._end("stopped")
+                self._halt()
                 return "stopped"
             over = self._over_budget()
             if over:
@@ -560,8 +654,12 @@ class GoalRunner:
                 alt_used = True
             res = self._attempt(step, hint, use_alt, last_error)
             if self._stop.is_set():
-                self._end("stopped")
+                self._halt()
                 return "stopped"
+            if res.get("needs_decision"):
+                self._end("paused", paused_reason="decision",
+                          question=str(res["needs_decision"])[:500])
+                return "paused"
             if res.get("needs_approval"):
                 self._end("paused", paused_reason="approval",
                           question="A step is waiting for your approval.")
@@ -605,7 +703,7 @@ class GoalRunner:
                 return "failed"
             reply = self._ask(step, why)
             if self._stop.is_set():
-                self._end("stopped")
+                self._halt()
                 return "stopped"
             if reply is None:
                 self._end("paused", paused_reason=(
@@ -628,6 +726,8 @@ class GoalRunner:
     def _attempt(self, step: dict, hint: str | None, alt: bool,
                  last_error: str = "") -> dict:
         self.state["budget_used"]["steps"] += 1
+        self.state["budget_used"]["calls"] = \
+            self.state["budget_used"].get("calls", 0) + 1
         ctx = {"attempt": self.state["budget_used"]["steps"], "hint": hint,
                "alt": alt, "do": step.get("alt") if alt else step["do"],
                "goal_id": self.state["goal_id"],
@@ -650,8 +750,9 @@ class GoalRunner:
                            settings=self.settings, started_at=self._started)
 
     def _ask(self, step: dict, why: str) -> str | None:
-        q = (f"Step {step['id']} ({step['do'][:80]}) did not pass its "
-             f"proof: {why}. What should I do?")
+        q = (f"Step {step['id']} ({step['do'][:80]}) 2 strikes ke baad "
+             f"ruka — proof fail: {why}. Exact sawal: is step ko kaise "
+             f"aage badhaun? (hint do, alt bolo, ya 'rok do')")
         st = self.state
         st["budget_used"]["questions"] += 1
         st["question"] = q
