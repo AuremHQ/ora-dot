@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   api,
+  DotServerDownError,
   formatBytes,
   friendlyError,
   type Approval,
@@ -97,7 +98,6 @@ import { SECTIONS, type SectionId } from "./sections";
 import { NeedsSetupButtons } from "./components/NeedsSetupButtons";
 import CredentialCard from "./components/CredentialCard";
 import AuthGate from "./components/AuthGate";
-import ConnectionPill from "./components/ConnectionPill";
 import { useCompactSidebar } from "./hooks/useCompactSidebar";
 
 /** ORA Dot — chat-first layout.
@@ -827,7 +827,11 @@ function AppMain() {
   }, []);
 
   useEffect(() => {
-    api.health().then(setHealth).catch((e) => setError(friendlyError(e)));
+    // Connection fail par banner nahi — status pill (OnlineLight)
+    // wahi baat ek jagah bolta hai. Banner sirf server-error par.
+    api.health().then(setHealth).catch((e) => {
+      if (!(e instanceof DotServerDownError)) setError(friendlyError(e));
+    });
     api.autonomy.get().then(setAutonomy).catch(() => undefined);
     api.setup
       .status()
@@ -3028,7 +3032,10 @@ function AppMain() {
                 Skill
               </button>
             )}
-            <ConnectionPill />
+            {/* Connection status ek hi jagah dikhta hai — bottom
+                OnlineLight pill (state machine api/connection.ts).
+                Header pill hata diya (Teji 2026-12-18): insert/
+                remove par header buttons shift hote the. */}
             <span className="model">
               {health ? (
                 health.ollama_available ? (
