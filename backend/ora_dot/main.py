@@ -169,11 +169,6 @@ def create_app() -> FastAPI:
             # it no-ops while Calendar is not connected.
             calendar_task = google_calendar.start_calendar_reminder_loop(
                 app, poll_seconds=settings.calendar_poll_seconds)
-            # Offline auto-resume: Ollama health poll — offline ->
-            # online dikhte hi ruka kaam khud resume, bina user ke
-            # kahe. Startup recovery (crash wala running kaam) bhi
-            # yahi loop pehle poll par karta hai.
-            offline_task = offline_resume.start_poll_loop(app)
             # v2 item 7.3: on Windows, register the real Scheduled
             # Tasks so due tasks fire with the app closed or the PC
             # asleep. Best-effort only — a failure here must never
@@ -187,6 +182,14 @@ def create_app() -> FastAPI:
                 from . import windows_scheduler
                 if windows_scheduler.is_windows():
                     windows_scheduler.sync_windows_tasks(db)
+        # Offline auto-resume: Ollama health poll — offline ->
+        # online dikhte hi ruka kaam khud resume, bina user ke
+        # kahe. Startup recovery (crash wala running kaam) bhi
+        # yahi loop pehle poll par karta hai. Gap3 (2026-12-17):
+        # ye scheduler_enabled ke ANDAR tha — scheduler band hote
+        # hi queue enqueue hoti rehti thi par drain kabhi nahi.
+        # Resume scheduler nahi hai, isliye gate ke bahar.
+        offline_task = offline_resume.start_poll_loop(app)
         # Lane A (G25): warm the real Qwen tokenizer in the
         # background so the first turn does not pay the ~0.5 s
         # parse of the 11 MB tokenizer.json. Never blocks startup

@@ -42,6 +42,11 @@ from . import guard
 
 MAX_ATTEMPTS = 3
 POLL_SECONDS = 2.0
+# Gap3 (2026-12-17): queued item 24h se zyada atka rahe (attempt 0,
+# approval-blocked, ya drain kabhi chala hi nahi) to chupchaap
+# hamesha queue me nahi padega — reason likh kar expire hoga.
+# Ek din purana kaam achanak resume hona bhi galat hai.
+STALE_AFTER_S = 24 * 3600
 _RETRY_DELAY_S = 5.0
 _KEEP_TERMINAL = 50
 _STATUSES = ("queued", "running", "done", "failed")
@@ -54,6 +59,19 @@ def _now_iso() -> str:
 
 def _mask(settings, text) -> str:
     return guard.mask_secrets(settings, str(text or ""))
+
+
+def _is_stale(item: dict, now: float) -> bool:
+    """Queued item created_at se STALE_AFTER_S purana hai? Date
+    parse na ho to stale NAHI (galti se kaam expire nahi karna)."""
+    try:
+        created = datetime.fromisoformat(
+            str(item.get("created_at") or ""))
+    except ValueError:
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    return now - created.timestamp() > STALE_AFTER_S
 
 
 class ResumeQueue:
@@ -259,6 +277,14 @@ class ResumeQueue:
         def claim(items):
             for i in items:
                 if i.get("status") != "queued":
+                    continue
+                if _is_stale(i, now):
+                    i["status"] = "failed"
+                    i["last_error"] = (
+                        "stale: 24h se zyada queued raha, resume "
+                        "expire kar diya (attempts "
+                        f"{int(i.get('attempts') or 0)})")
+                    i["updated_at"] = _now_iso()
                     continue
                 if i.get("approval_required") or \
                         i.get("blocked_reason") == "approval":
