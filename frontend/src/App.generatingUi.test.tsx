@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
 import { installHealthyFetch } from "./test/mockFetch";
@@ -81,16 +82,13 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     expect(dock.querySelector(".bar")).toBeNull();
   });
 
-  it("Stop emoji button Generating ke right, same line par; purana text button nahi", async () => {
+  it("Stop emoji button hai; purana text button nahi", async () => {
     const dock = await startRun();
     const stop = screen.getByRole("button", { name: "Stop" });
     // Emoji wala button, "Stop" text wala nahi.
     expect(stop.textContent).toContain("🛑");
     expect(stop.textContent?.trim()).not.toBe("Stop");
     expect(stop.getAttribute("aria-label")).toBe("Stop");
-    // Same line: button aur Generating label ek hi head row me.
-    const head = stop.parentElement;
-    expect(head?.textContent).toContain("Generating");
     expect(dock.contains(stop)).toBe(true);
     // Click wahi stop function chalata hai.
     fireEvent.click(stop);
@@ -111,6 +109,34 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     ).toBeTruthy();
     const thread = screen.getByRole("log", { name: "Chat history" });
     expect(thread.querySelector('[data-testid="reply-robo"]')).toBeNull();
+  });
+
+  it("teddy green line par chipka, stop chhota aur teddy-top se neeche (Teji 23:13)", async () => {
+    const dock = await startRun();
+    const teddy = dock.querySelector('[data-testid="reply-robo"]')!;
+    const stop = screen.getByRole("button", { name: "Stop" });
+    const label = Array.from(dock.querySelectorAll("b")).find(
+      (b) => b.textContent === "Generating",
+    )!;
+    // Teddy aur stop ek hi top row me, Generating uske neeche:
+    // dono ka bottom green line (Generating ke bilkul upar) par.
+    const top = teddy.parentElement!;
+    expect(top.className).toContain("generating-top");
+    expect(top.contains(stop)).toBe(true);
+    expect(
+      top.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const css = readFileSync("src/styles.css", "utf8");
+    // Bottom align: stop green line se upar, teddy ke top se neeche
+    // (stop teddy se chhota hai, isliye uska top neeche rehta hai).
+    expect(css).toMatch(/\.generating-top\s*\{[^}]*align-items:\s*flex-end/);
+    // Teddy aur Generating ke beech gap lagbhag khatm.
+    expect(css).toMatch(/\.generating-teddy\s*\{[^}]*margin-bottom:\s*0/);
+    const stopCss = css.match(/\.stop\s*\{([^}]*)\}/)?.[1] ?? "";
+    const minW = Number(stopCss.match(/min-width:\s*(\d+)px/)?.[1] ?? 999);
+    expect(minW).toBeLessThan(44);
+    expect(minW).toBeGreaterThanOrEqual(26);
+    expect(Number(stopCss.match(/font-size:\s*(\d+)px/)?.[1] ?? 999)).toBeLessThanOrEqual(16);
   });
 
   it("top-left corner wala teddy gaya, Chat title waisa hi hai", async () => {

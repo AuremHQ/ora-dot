@@ -557,23 +557,38 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 .running .step { flex: 1; font-size: 14px; min-width: 0; }
 .running .step small { display: block; color: var(--muted); }
-/* Teji 2026-12-17 22:44: teddy Generating ke bilkul upar,
- * stop emoji button Generating ke right same line par.
- * Colours wahi purane vars — koi colour change nahi. */
-.generating-teddy { display: block; margin-bottom: 2px; }
-.generating-head { display: flex; align-items: center; gap: 8px; }
+/* Teji 2026-12-17 22:44 + 23:13: teddy Generating ke bilkul
+ * upar chipka (green line, gap khatm), stop emoji chhota —
+ * green line se upar, teddy ke top se neeche. Dono flex-end se
+ * ek hi bottom line par; stop 26px, teddy 28px se chhota. Colours wahi purane vars. */
+.generating-top {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  line-height: 0;
+  margin-bottom: 0;
+}
+.generating-teddy { display: block; margin-bottom: 0; }
+.generating-head { display: flex; align-items: center; gap: 8px; line-height: 1.25; }
 .stop {
+  position: relative;
   background: var(--card);
   border: 1px solid var(--ink);
   color: var(--ink);
   font-weight: 600;
-  padding: 6px;
-  min-width: 44px;
-  min-height: 44px;
+  padding: 2px;
+  min-width: 26px;
+  min-height: 26px;
   border-radius: var(--radius-md);
-  font-size: 20px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
+}
+/* Chhota dikhe, tap area phone par usable rahe. */
+.stop::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
 }
 /* Generating dock (Teji, 2026-12-16): the status bar sticks to the
  * bottom card, outside the scrolling thread — the chat above it

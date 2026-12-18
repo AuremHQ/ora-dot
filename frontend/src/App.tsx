@@ -3816,14 +3816,19 @@ function AppMain() {
                         me) — thread me door akela nahi. Stop
                         emoji button Generating ke right, same
                         line; 3 step bars remove. */}
-                    <img
-                      className="header-logo generating-teddy"
-                      src="/icon-192.png"
-                      alt=""
-                      data-testid="reply-robo"
-                    />
-                    <div className="generating-head">
-                      <b>{running.stage_label || running.stage}</b>
+                    {/* Teji 2026-12-17 23:13: teddy neeche green
+                        line par (Generating ke bilkul upar chipka),
+                        stop emoji chhota — green line se upar lekin
+                        teddy ke top se neeche. Dono ka bottom ek
+                        hi line par (flex-end), stop teddy se chhota
+                        hai isliye uska top neeche rehta hai. */}
+                    <div className="generating-top">
+                      <img
+                        className="header-logo generating-teddy"
+                        src="/icon-192.png"
+                        alt=""
+                        data-testid="reply-robo"
+                      />
                       <button
                         type="button"
                         className="stop"
@@ -3833,6 +3838,9 @@ function AppMain() {
                       >
                         <span aria-hidden="true">🛑</span>
                       </button>
+                    </div>
+                    <div className="generating-head">
+                      <b>{running.stage_label || running.stage}</b>
                     </div>
                     <small>
                       {running.status === "queued"
