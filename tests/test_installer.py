@@ -416,3 +416,19 @@ def test_watchdog_register_handles_pythonw_firewall_block():
     # No broad rule: never allow all programs / all ports.
     assert "-Program Any" not in w
     assert "-LocalPort Any" not in w
+
+
+def test_nsi_ollama_check_uses_full_path_fallback():
+    # G10 simulation dry-check (Dec 18): on a clean PC without Ollama,
+    # InstallOllama installs it per-user, then CheckOllama runs
+    # `ollama --version` in the SAME NSIS process. That process still
+    # holds the pre-install PATH, so the bare name is not found and
+    # the installer aborts with "installed but cannot run it" even
+    # though Ollama installed fine. Python already avoids this by
+    # using its full per-user path; Ollama must do the same
+    # (watchdog.ps1 Ensure-Ollama already uses this exact path).
+    text = NSI.read_text(encoding="utf-8")
+    assert r"$LOCALAPPDATA\Programs\Ollama\ollama.exe" in text
+    check = text[text.index("Function CheckOllama"):]
+    check = check[:check.index("FunctionEnd")]
+    assert r"Programs\Ollama\ollama.exe" in check

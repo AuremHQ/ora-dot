@@ -98,11 +98,21 @@ Function InstallPython
     ${EndIf}
 FunctionEnd
 
-; Check Ollama is installed. Returns 0 in $0 when `ollama --version` works.
+; Check Ollama is installed. Returns 0 in $0 when Ollama runs.
+; The bare name first, then the per-user install path: after
+; InstallOllama this same process still holds the pre-install PATH,
+; so `ollama` alone is not found and a clean install would abort
+; even though Ollama installed fine (same reason InstallPython
+; uses Python's full path). watchdog.ps1 uses this exact path too.
 Function CheckOllama
     nsExec::ExecToStack 'ollama --version'
     Pop $0
     Pop $1
+    ${If} $0 != 0
+        nsExec::ExecToStack '"$LOCALAPPDATA\Programs\Ollama\ollama.exe" --version'
+        Pop $0
+        Pop $1
+    ${EndIf}
 FunctionEnd
 
 Function InstallOllama
