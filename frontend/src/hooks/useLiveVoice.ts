@@ -16,41 +16,18 @@ import {
   api,
   type VoiceLiveStatus,
 } from "../api/client";
+import {
+  loadStoredMicrophoneId,
+  micWorkletSource,
+  openMicrophone,
+} from "../voice/voiceInput";
 
-/* AudioWorklet processor: downsample the mic to 16 kHz mono PCM and
- * post exact 20 ms frames (320 samples) to the main thread. No audio
- * is stored — frames go straight to the socket. Loaded from a Blob
- * URL so no extra asset file is needed. */
-const MIC_WORKLET_SOURCE = `
-class MicCapture extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.ratio = sampleRate / 16000;
-    this.acc = 0;
-    this.buf = [];
-  }
-  process(inputs) {
-    const input = inputs[0];
-    if (!input || !input[0]) return true;
-    const data = input[0];
-    for (let i = 0; i < data.length; i++) {
-      this.acc += 1;
-      if (this.acc >= this.ratio) {
-        this.acc -= this.ratio;
-        const s = Math.max(-1, Math.min(1, data[i]));
-        this.buf.push(s < 0 ? s * 32768 : s * 32767);
-      }
-    }
-    while (this.buf.length >= 320) {
-      const frame = new Int16Array(this.buf.slice(0, 320));
-      this.buf = this.buf.slice(320);
-      this.port.postMessage(frame, [frame.buffer]);
-    }
-    return true;
-  }
-}
-registerProcessor("mic-capture", MicCapture);
-`;
+/* AudioWorklet processor: the VOICE V0 order contract (AEC ->
+ * denoise stub -> AGC -> normalize -> 16 kHz mono -> VAD -> STT)
+ * from voice/voiceInput.ts, so live capture and local
+ * push-to-talk share one pipeline and one set of loudness
+ * targets. Posts exact 20 ms PCM16 frames plus level taps. */
+const MIC_WORKLET_SOURCE = micWorkletSource();
 
 export type LiveVoiceState =
   | "off"
@@ -131,12 +108,10 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
   const micNodeRef = useRef<{
     source: MediaStreamAudioSourceNode;
     node: AudioWorkletNode;
-    analyser: AnalyserNode;
   } | null>(null);
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const nextPlayRef = useRef(0);
   const mutedRef = useRef(false);
-  const rafRef = useRef(0);
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
@@ -164,29 +139,16 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
   }, []);
 
   const stopMeter = useCallback(() => {
-    cancelAnimationFrame(rafRef.current);
     if (levelEl.current.el) levelEl.current.el.style.width = "0%";
   }, []);
 
-  const startMeter = useCallback(() => {
-    const analyser = micNodeRef.current?.analyser;
-    const ctx = audioRef.current;
-    if (!analyser || !ctx) return;
-    const data = new Uint8Array(analyser.fftSize);
-    const tick = () => {
-      analyser.getByteTimeDomainData(data);
-      let peak = 0;
-      for (let i = 0; i < data.length; i++) {
-        peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
-      }
-      if (levelEl.current.el) {
-        levelEl.current.el.style.width = `${Math.round(
-          Math.min(1, peak * 2) * 100,
-        )}%`;
-      }
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    tick();
+  /** Level meter from the worklet tap: the level AFTER AGC +
+   * normalize, i.e. what VAD/STT actually receive — a weak voice
+   * that was amplified shows at its true sent level. */
+  const showLevel = useCallback((rmsDbfs: number) => {
+    if (!levelEl.current.el) return;
+    const pct = Math.max(0, Math.min(100, ((rmsDbfs + 50) / 40) * 100));
+    levelEl.current.el.style.width = `${Math.round(pct)}%`;
   }, []);
 
   /** Open the mic and wire it to the socket. Separate from start()
@@ -198,7 +160,13 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
     if (!navigator.mediaDevices?.getUserMedia) return false;
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Chosen microphone + AEC / noise-suppression constraints;
+      // a vanished device falls back to the system default.
+      const opened = await openMicrophone(
+        navigator.mediaDevices,
+        loadStoredMicrophoneId(),
+      );
+      stream = opened.stream;
     } catch {
       return false;
     }
@@ -211,27 +179,31 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
       await ctx.audioWorklet.addModule(url);
       URL.revokeObjectURL(url);
       const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
       const node = new AudioWorkletNode(ctx, "mic-capture");
-      node.port.onmessage = (event: MessageEvent<Int16Array>) => {
+      node.port.onmessage = (
+        event: MessageEvent<{
+          pcm: Int16Array;
+          rmsDbfs: number;
+          peakDbfs: number;
+          gainDb: number;
+        }>,
+      ) => {
+        showLevel(event.data.rmsDbfs);
         if (mutedRef.current) return;
         const s = socketRef.current;
         if (s && s.readyState === WebSocket.OPEN) {
-          s.send(event.data.buffer);
+          s.send(event.data.pcm.buffer);
         }
       };
       source.connect(node);
-      micNodeRef.current = { source, node, analyser };
-      startMeter();
+      micNodeRef.current = { source, node };
       return true;
     } catch {
       stream.getTracks().forEach((t) => t.stop());
       micRef.current = null;
       return false;
     }
-  }, [startMeter]);
+  }, [showLevel]);
 
   const stopMic = useCallback(() => {
     stopMeter();
@@ -291,7 +263,6 @@ export function useLiveVoice(options: UseLiveVoiceOptions): UseLiveVoice {
     return () => {
       socketRef.current?.close();
       micRef.current?.getTracks().forEach((t) => t.stop());
-      cancelAnimationFrame(rafRef.current);
       void audioRef.current?.close().catch(() => undefined);
     };
   }, []);
