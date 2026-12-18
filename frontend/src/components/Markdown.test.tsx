@@ -112,3 +112,23 @@ describe("Markdown reply visualization", () => {
     expect(container.querySelectorAll("details").length).toBe(0);
   });
 });
+
+describe("copy box never broken (Teji screenshot 2026-12-17 19:14)", () => {
+  it("unclosed fence stays one code block, nothing leaks to prose", () => {
+    const body = Array.from(
+      { length: 80 },
+      (_, i) => `${i + 1}. Rule ${i + 1} check karo.`,
+    ).join("\n");
+    const { container } = render(
+      <Markdown
+        text={"Copy kar lo:\n\n```markdown\n# SCANNER\n" + body +
+          "\nAKHRI LINE kabhi na kate."}
+      />,
+    );
+    const code = container.querySelector(".codeblock pre code");
+    expect(code).not.toBeNull();
+    expect(code?.textContent).toContain("AKHRI LINE");
+    expect(code?.textContent).toContain("Rule 80");
+    expect(container.querySelector("button.copy-code")).not.toBeNull();
+  });
+});

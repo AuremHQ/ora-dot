@@ -136,11 +136,45 @@ function collapseSections(source: string): string {
   return out.join("\n");
 }
 
+/** Fence-aware split (Teji screenshot 2026-12-17 19:14): an
+ * unclosed fence (reply cut mid-prompt) is still ONE code block
+ * to end-of-text — never prose leaking out of the copy box.
+ * Longer fences (````) keep inner ``` lines inside. */
+export function splitFences(
+  source: string,
+): { code: boolean; text: string }[] {
+  const parts: { code: boolean; text: string }[] = [];
+  let buf: string[] = [];
+  let fenceLen = 0;
+  const flush = (code: boolean) => {
+    if (buf.length) parts.push({ code, text: buf.join("\n") });
+    buf = [];
+  };
+  for (const line of source.split("\n")) {
+    const m = line.match(/^\s*(`{3,})/);
+    if (!fenceLen && m) {
+      flush(false);
+      fenceLen = m[1].length;
+      buf = [line];
+    } else if (
+      fenceLen && m && m[1].length >= fenceLen &&
+      !line.trim().replace(/`/g, "")
+    ) {
+      buf.push(line);
+      flush(true);
+      fenceLen = 0;
+    } else {
+      buf.push(line);
+    }
+  }
+  flush(fenceLen > 0);
+  return parts;
+}
+
 export function normalizeReplyMarkdown(source: string): string {
-  const parts = source.split(/(```[\s\S]*?```)/g);
-  const normalized = parts
-    .map((part, i) => (i % 2 === 0 ? normalizeTextSegment(part) : part))
-    .join("");
+  const normalized = splitFences(source)
+    .map((part) => (part.code ? part.text : normalizeTextSegment(part.text)))
+    .join("\n");
   return collapseSections(normalized);
 }
 
@@ -168,12 +202,16 @@ function renderWithMath(source: string): string {
     text
       .replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex) => stash(tex, true))
       .replace(/\$([^$\n]+?)\$/g, (_m, tex) => stash(tex, false));
-  const parts = source.split(/(```[\s\S]*?```|`[^`\n]+?`)/g);
-  const joined = parts
-    .map((part, i) =>
-      i % 2 === 0 ? renderText(part) : part,
+  const joined = splitFences(source)
+    .map((part) =>
+      part.code
+        ? part.text
+        : part.text
+            .split(/(`[^`\n]+?`)/g)
+            .map((seg, i) => (i % 2 === 0 ? renderText(seg) : seg))
+            .join(""),
     )
-    .join("");
+    .join("\n");
   const parsed = marked.parse(joined, { async: false, gfm: true }) as string;
   // Restore the rendered maths (KaTeX HTML) into the parsed output.
   // KaTeX output is our own trusted markup, so it goes back in
