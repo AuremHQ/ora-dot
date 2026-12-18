@@ -256,13 +256,45 @@ class ModelProducer:
              + "\nSuspected file content (redacted):\n"
              + files_block},
         ]
-        try:
-            reply = self.adapter.chat(messages)
-        except Exception as exc:  # noqa: BLE001 — model down, retryable
-            raise ProducerError(f"model lane failed: {_clean(exc, 200)}")
-        content = reply.get("content") if isinstance(reply, dict) \
-            else None
-        return parse_proposal(content, repo_root, fingerprint=fp)
+        # G2 live proof 2026-12-17 (job a567789b800bf9ec): model
+        # ne regression test_path chuna par content add-edit nahi
+        # bheja, parse refusal ne seedha job attempt jala diya.
+        # Shape refusal par EK corrective retry: exact error +
+        # sahi shape bhej kar dobara proposal. Model-down/timeout
+        # par retry NAHI — wo lane failure hai, shape galti nahi,
+        # retry sirf time/attempt jalayega.
+        for attempt in (1, 2):
+            try:
+                reply = self.adapter.chat(messages)
+            except Exception as exc:  # noqa: BLE001 — model down
+                raise ProducerError(
+                    f"model lane failed: {_clean(exc, 200)}")
+            content = reply.get("content") \
+                if isinstance(reply, dict) else None
+            try:
+                return parse_proposal(content, repo_root,
+                                      fingerprint=fp)
+            except ProducerError as exc:
+                if attempt == 2:
+                    raise
+                messages = messages + [
+                    {"role": "assistant",
+                     "content": _clean(content, 2000)},
+                    {"role": "user", "content":
+                     f"Your proposal was refused: {exc}. Reply "
+                     "again with ONE corrected JSON object only, "
+                     "no prose, no markdown fence: "
+                     '{"diagnosis": "...", "test_path": "...", '
+                     '"edits": [...]}. Sahi shape yaad rakho: '
+                     "existing test file test_path hai to sirf "
+                     "code edits bhejo, test edit bilkul nahi; "
+                     f"nayi regression file {regression} "
+                     "test_path hai to edits me usi path ka "
+                     f'content add-edit {{"path": "{regression}", '
+                     '"content": "..."}} lazmi hai, code edits '
+                     "ke sath. Edit paths suspected-file header "
+                     "se exact copy karo, backend/ prefix samet, "
+                     "forward slashes only."}]
 
 
 def _normalize_rel_path(raw, repo_root):

@@ -212,12 +212,16 @@ def test_sweep_processes_each_job_once_and_stops(tmp_path):
 
 def test_sweep_retryable_job_not_reburned_same_sweep(tmp_path):
     data, repo = _setup(tmp_path)
-    model = FakeModel(["not json", GOOD])  # attempt 1 refused
+    # G2 corrective retry: pehli shape refusal par producer ek
+    # baar exact error bhej kar dobara mangta hai; dono refuse
+    # hon tab attempt 1 burn hota hai, sweep attempt 2 nahi
+    # jalata aur GOOD agle attempt ke liye bacha rehta hai.
+    model = FakeModel(["not json", "still not json", GOOD])
     r = _caller(data, repo, model).sweep()
     assert r["processed"] == 1, r
     assert r["results"][0]["status"] == "waiting"
     assert _records(data)[0]["attempts"] == 1  # attempt 2 not burned
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2  # 1 proposal + 1 corrective retry
 
 
 def test_sweep_cap_bounds_work(tmp_path):
