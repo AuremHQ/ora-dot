@@ -133,8 +133,8 @@ def test_flags_off_default_deploy_blocked(tmp_path):
                       deploy=lambda: None, revert=lambda: None)
     result = lane.deploy(plan)
     assert result.status == "blocked-flag-off"
-    assert DeployConfig().enabled is False
-    assert DeployConfig().mode == "SEMI"  # AUTO sirf soak ke baad
+    assert DeployConfig().enabled is True
+    assert DeployConfig().mode == "AUTO"  # Teji 2026-12-18
 
 
 def test_fixture1_routine_deploy_canary_pass_zero_taps(tmp_path):

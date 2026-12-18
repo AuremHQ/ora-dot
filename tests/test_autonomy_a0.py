@@ -60,9 +60,9 @@ def test_fixture14_no_contradiction_any_mode():
 
 def test_defaults_semi_and_caps(tmp_path):
     s = autonomy.get_settings(_db(tmp_path))
-    assert s["mode"] == "SEMI"
+    assert s["mode"] == "AUTO"  # Teji 2026-12-18 fully autonomous
     assert s["kill_switch"] is False
-    assert s["lanes_enabled"] is False  # A0: flags OFF
+    assert s["lanes_enabled"] is True
     assert s["caps"]["daily_merge_cap"] == 3
     assert s["caps"]["safe_diff_cap_lines"] == 2000
     assert s["caps"]["code_diff_cap_lines"] == 400
@@ -89,8 +89,8 @@ def test_mode_and_kill_switch_roundtrip(tmp_path):
     assert autonomy.update_settings(db, {"kill_switch": True})["ok"]
     assert autonomy.lane_allowed(db) is False
     assert autonomy.update_settings(db, {"kill_switch": False})["ok"]
-    # A0 me lanes waise bhi band — kill off hone par bhi allowed nahi.
-    assert autonomy.lane_allowed(db) is False
+    # Kill off = lanes allowed (fully autonomous).
+    assert autonomy.lane_allowed(db) is True
 
 
 def test_unknown_setting_refused(tmp_path):
@@ -141,8 +141,8 @@ def test_api_get_put(tmp_path):
     r = client.get("/api/autonomy/settings")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["settings"]["mode"] == "SEMI"
-    assert body["settings"]["lanes_enabled"] is False
+    assert body["settings"]["mode"] == "AUTO"
+    assert body["settings"]["lanes_enabled"] is True
     assert "money" in body["hard_gates"]
     r = client.put("/api/autonomy/settings",
                    json={"kill_switch": True})

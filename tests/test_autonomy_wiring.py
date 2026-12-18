@@ -18,7 +18,7 @@ def test_lane_config_from_a0_settings(db):
     autonomy.update_settings(db, {"mode": "SEMI", "caps": {"daily_merge_cap": 2}})
     cfg = wiring.lane_config(db)
     assert cfg.mode == "SEMI" and cfg.daily_cap == 2
-    assert cfg.enabled is False  # flags OFF, soak se pehle AUTO nahi
+    assert cfg.enabled is True  # lanes ON, kill off
     assert cfg.code_cap_lines == 400 and cfg.safe_cap_lines == 2000
 
 
@@ -32,7 +32,8 @@ def test_shared_ledger_one_file(db, tmp_path):
 
 
 def test_tool_artifact_autosave_gated_by_flags(db, tmp_path):
-    # Flags OFF: kuch save nahi, saaf skipped report.
+    # Kill switch ON: kuch save nahi, saaf skipped report.
+    autonomy.update_settings(db, {"kill_switch": True})
     r = wiring.save_tool_artifact(db, tmp_path, "task1", "report.md",
                                   "hello", kind="report")
     assert r["saved"] is False and "flag" in r["reason"]
@@ -46,6 +47,7 @@ def test_personal_and_chat_never_autosave(db, tmp_path):
 
 
 def test_deploy_caller_flag_off_and_token_broker(db, tmp_path):
+    autonomy.update_settings(db, {"kill_switch": True})
     calls = []
     r = wiring.run_deploy(db, tmp_path, name="dot", rollback_tag="v1",
                           deploy=lambda: calls.append("deploy"),
@@ -64,7 +66,7 @@ def test_daily_digest_base(db, tmp_path):
                          "evidence_label": "EVIDENCE: LOCAL-ONLY (minutes-exhausted)"})
     merge_ledger.append({"op": "auto-revert", "time": 9999999999})
     d = wiring.daily_digest(db, tmp_path)
-    assert d["mode"] == "SEMI" and d["lanes_enabled"] is False
+    assert d["mode"] == "AUTO" and d["lanes_enabled"] is True
     assert d["breaker"]["reverts_24h"] >= 0
     assert any("LOCAL-ONLY" in line for line in d["lines"])
     assert "undo_window" in d

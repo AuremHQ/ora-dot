@@ -173,10 +173,10 @@ def test_fixture16_decomposed_chain_canary_fail_halts(tmp_path):
 
 
 # --- Lane gates ------------------------------------------------------------
-def test_lane_off_by_default(tmp_path):
+def test_lane_off_when_disabled(tmp_path):  # default ab ON hai (Teji 2026-12-18)
     gh = FakeGitHub()
     lane = AutoMergeLane(github=gh, ledger=MergeLedger(tmp_path / "l.jsonl"),
-                         config=LaneConfig())
+                         config=LaneConfig(enabled=False))
     out = lane.attempt(_cs(), _evidence())
     assert out["action"] == "draft" and gh.merged == []
 
