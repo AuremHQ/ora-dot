@@ -161,3 +161,116 @@ def test_fix_bot_catches_head_not_recognized_as_mangling():
          "output": "'head' is not recognized as an internal or "
                    "external command,"}
     assert fix_bot.is_shell_mangling(r) is True
+
+
+# ---- approval #137 (23:26 screenshot): nested powershell -Command ----
+# Model ne `powershell -Command "Get-Content ... | ForEach-Object
+# { $_.LineNumber... }"` likha. Shell auto->PowerShell reroute hua,
+# outer PowerShell ne double-quote ke andar $_ pehle hi kha liya,
+# inner ko `.LineNumber` mila -> ParserError ExpectedExpression.
+# FixBot retry bhi needs_approval par atka aur popup me button nahi tha.
+
+NESTED_CMD = (
+    'powershell -Command "Get-Content '
+    r"'C:\Users\tejis\aurem-fix\frontend\src\lib\api.js' "
+    "| Select-String -Pattern 'streamChat|signal|AbortError|abort' "
+    "| Select-Object -First 30 "
+    "| ForEach-Object { $_.LineNumber.ToString() + ': ' "
+    "+ $_.Line.Trim() }\"")
+NESTED_INNER = NESTED_CMD.split('"', 1)[1].rsplit('"', 1)[0]
+
+
+def test_nested_powershell_command_unwrapped_dollar_underscore_survives():
+    for shell in ("auto", "powershell"):
+        r = shell_run.normalize_windows_command(
+            NESTED_CMD, shell, windows=True)
+        assert r["ok"] is True, r
+        assert r["shell"] == "powershell"
+        assert r["command"] == NESTED_INNER, r
+        assert "$_.LineNumber" in r["command"]
+        assert "powershell -Command" not in r["command"]
+
+
+def test_nested_powershell_flags_and_single_quotes_unwrap():
+    r = shell_run.normalize_windows_command(
+        "pwsh -NoProfile -NonInteractive -Command "
+        "'Get-Content a.txt | ForEach-Object { $_.Trim() }'",
+        "auto", windows=True)
+    assert r["ok"] is True and r["shell"] == "powershell"
+    assert r["command"] == \
+        "Get-Content a.txt | ForEach-Object { $_.Trim() }"
+
+
+def test_nested_runs_inner_as_read_no_card(tmp_path, monkeypatch):
+    # Inner pipeline read-only hai: unwrap ke baad card hi nahi
+    # khulta, inner command seedha PowerShell me chalti hai $_ ke
+    # saath (approval #137 me nested shape mutate lagti thi, isliye
+    # card khula aur phir ParserError aaya).
+    db, settings = _setup(tmp_path)
+    monkeypatch.setattr(shell_run, "is_windows", lambda: True)
+    ran = []
+
+    def fake_run(_settings, command, **kw):
+        ran.append((command, kw.get("shell")))
+        return {"ok": True, "returncode": 0, "output": "12: streamChat"}
+
+    monkeypatch.setattr(shell_run, "run", fake_run)
+    cid = agent.ensure_conversation(db, None, "api.js dekho")
+    res = tools.run_tool(
+        db, settings, "shell", {"command": NESTED_CMD},
+        gate=gates.Gate.chat(run_id="run-nested", conversation_id=cid))
+    assert res["ok"] is True, res
+    assert ran == [(NESTED_INNER, "powershell")]
+    n = db.query_one("SELECT COUNT(*) AS n FROM approvals")["n"]
+    assert n == 0
+
+
+def test_fix_bot_retry_recognizes_nested_shape_and_runs_inner(
+        tmp_path, monkeypatch):
+    _db, settings = _setup(tmp_path)
+    ran = []
+
+    def fake_run(_settings, command, **kw):
+        ran.append((command, kw.get("shell")))
+        return {"ok": True, "returncode": 0, "output": "12: streamChat"}
+
+    monkeypatch.setattr(shell_run, "run", fake_run)
+    original = {"ok": False, "output":
+                "At line:1 char:192 + ... ForEach-Object { "
+                ".LineNumber.ToString() + ': ' + ~ An expression was "
+                "expected after '('. + CategoryInfo : ParserError: "
+                "(:) [], ParentContainsErrorRecordException + "
+                "FullyQualifiedErrorId : ExpectedExpression"}
+    assert fix_bot.is_shell_mangling(original) is True
+    out = fix_bot.retry_shell_mangling(
+        settings, NESTED_CMD, {}, original)
+    assert out["ok"] is True, out
+    assert out["fix_bot"]["status"] == "fixed"
+    # Poora inner pipeline ek hi command ke roop me chala, $_ ke saath;
+    # pipeline tod kar alag-alag pieces nahi chale.
+    assert ran == [(NESTED_INNER, "powershell")]
+
+
+def test_visible_note_parser_error_not_raw_no_instruction(tmp_path):
+    db, settings = _setup(tmp_path)
+    cid = agent.ensure_conversation(db, None, "continue")
+    agent.save_message(db, cid, "user", "continue")
+    db.execute(
+        "INSERT INTO approvals (kind, tool, args_json, what, why, "
+        "status, run_id, conversation_id, result_ok, result_json, "
+        "created_at) VALUES ('change', 'shell', '{}', ?, '', "
+        "'executed', 'run-137', ?, 0, ?, '2026-12-17T23:26:00')",
+        ("Run command: " + NESTED_CMD, cid, json.dumps(
+            {"ok": False, "output":
+             "An expression was expected after '('. CategoryInfo : "
+             "ParserError ExpectedExpression"})))
+    row = db.query_one("SELECT * FROM approvals")
+    injected = approval_resume.inject(db, settings, row)
+    assert injected is not None
+    saved = db.query_one(
+        "SELECT content FROM messages WHERE role = 'tool' "
+        "ORDER BY id DESC LIMIT 1")["content"]
+    assert "ParserError" not in saved
+    assert "ExpectedExpression" not in saved
+    assert "Ab chat me seedha jawab do" not in saved
+    assert "PowerShell" in saved

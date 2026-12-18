@@ -153,4 +153,23 @@ describe("approveOutcome (what the app tells the user after a click)", () => {
     expect(o.text).toContain("PowerShell");
     expect(o.text.length).toBeLessThan(260);
   });
+  it("approval #137: banner me ParserError raw nahi, saaf matlab", () => {
+    const o = approveOutcome({
+      ok: true,
+      approval: make({
+        result_ok: false,
+        what: "Run command: Get-Content api.js | ForEach-Object { $_.Line }",
+        result: {
+          ok: false,
+          stderr:
+            "At line:1 char:192 An expression was expected after '('. " +
+            "CategoryInfo : ParserError ExpectedExpression",
+        },
+      }),
+    });
+    expect(o.kind).toBe("error");
+    expect(o.text).not.toContain("ParserError");
+    expect(o.text).not.toContain("ExpectedExpression");
+    expect(o.text).toContain("PowerShell");
+  });
 });

@@ -428,6 +428,45 @@ def _translate_segment(segment: str):
     return segment, False
 
 
+# Nested `powershell -Command "..."` (approval #137, 2026-12-17):
+# model command ko ek aur PowerShell layer me lapet deta hai. Shell
+# auto->PowerShell reroute hone par OUTER PowerShell double-quote ke
+# andar ke $_ / $variables pehle hi expand kar deta hai (khali), inner
+# ko `.LineNumber` jaisa aadha text milta hai -> ParserError. Ilaaj:
+# card banne se pehle wrapper utaaro, inner command seedha PowerShell
+# shell (argv) me chalegi, $_ bilkul waisa rahega. Card par inner hi
+# dikhega — wahi jo asal me chalega.
+_PS_WRAPPER = re.compile(
+    r"^(?:powershell|pwsh)(?:\.exe)?"
+    r"(?:\s+-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta))*"
+    r"(?:\s+-ExecutionPolicy\s+\w+)?"
+    r"(?:\s+-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta))*"
+    r"\s+-(?:Command|c)\s+(.+)$",
+    re.IGNORECASE | re.DOTALL)
+
+
+def _unwrap_powershell(command: str) -> str | None:
+    """Inner command of a nested powershell -Command wrapper, or
+    None when the command is not (only) that wrapper. Quoted payload
+    must consume the rest — trailing junk stays untouched rather
+    than guessed at."""
+    m = _PS_WRAPPER.match(str(command or "").strip())
+    if not m:
+        return None
+    payload = m.group(1).strip()
+    if len(payload) >= 2 and payload[0] in "\"'":
+        quote = payload[0]
+        # Closing quote = aakhri quote; uske baad sirf khali jagah.
+        end = payload.rfind(quote)
+        if end <= 0 or payload[end + 1:].strip():
+            return None
+        inner = payload[1:end]
+        if quote == '"':
+            inner = inner.replace('\\"', '"')
+        return inner.strip() or None
+    return payload or None
+
+
 def normalize_windows_command(command: str, shell: str = "auto",
                               windows: bool | None = None) -> dict:
     """Windows par Unix command ka faisla card se pehle.
@@ -442,6 +481,14 @@ def normalize_windows_command(command: str, shell: str = "auto",
     if not windows or shell == "bash" or not command:
         return {"ok": True, "command": command, "shell": shell,
                 "changed": False}
+    original = command
+    # Nested powershell -Command wrapper utaaro (approval #137);
+    # do layer tak, usse zyada model ki galti card par dikhegi.
+    for _ in range(2):
+        inner = _unwrap_powershell(command)
+        if inner is None:
+            break
+        command, shell = inner, "powershell"
     parts = _split_separators(command)
     translated: list[tuple[str, str]] = []
     changed = False
@@ -459,7 +506,7 @@ def normalize_windows_command(command: str, shell: str = "auto",
     ps_syntax = looks_like_powershell(command)
     if not changed and not ps_syntax:
         return {"ok": True, "command": command, "shell": shell,
-                "changed": False}
+                "changed": command != original}
     if any(sep == "&" for sep, _ in translated):
         return _unix_refusal("&")
     # PowerShell 5.1 me && / || nahi hote — $? wali shakal banti hai,
@@ -492,7 +539,8 @@ def normalize_windows_command(command: str, shell: str = "auto",
         i += 1
     new_command = "; ".join(out_parts)
     return {"ok": True, "command": new_command, "shell": "powershell",
-            "changed": new_command != command or shell != "powershell"}
+            "changed": new_command != original
+            or shell != "powershell"}
 
 
 def build_argv(command: str, shell: str = "auto"):

@@ -215,6 +215,7 @@ _READ = {
     # D (2026-12-17, log #104/105): read-only haal-check bina card.
     # Sirf dekhne wale: process/port list aur pipeline chhantni.
     "get-process", "gps", "select-object", "where-object",
+    "foreach-object",
     "netstat", "tasklist",
 }
 # ollama ke sirf dekhne wale subcommand read hain; run/rm/pull

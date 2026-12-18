@@ -213,7 +213,8 @@ _MANGLING = re.compile(
     # Approval #133: Unix command cmd/PowerShell me giri — ye bhi
     # mangling hai, plain command failure nahi.
     r"|is not recognized as an internal or external command"
-    r"|is not recognized as the name of a cmdlet",
+    r"|is not recognized as the name of a cmdlet"
+    r"|ExpectedExpression|An expression was expected after",
     re.IGNORECASE)
 
 
@@ -302,7 +303,17 @@ def retry_shell_mangling(settings, command, args, original,
     event = _clean(seed) if audit.audit_suppressed() else record(seed)
     try:
         pieces = []
-        for p in split_simple_commands(command):
+        # Approval #137: poora command normalize karke (nested
+        # powershell -Command unwrap samet) agar read-only hai to
+        # wahi ek piece chalega — pipeline todne se har piece ko
+        # input hi nahi milta aur retry bekaar fail hoti hai.
+        whole = shell_run.normalize_windows_command(
+            correct_quoting(command), "powershell", windows=True)
+        if whole["ok"] and guard.classify(shell_run.guard_text(
+                {"command": whole["command"],
+                 "shell": "powershell"})) == "read":
+            pieces = [whole["command"]]
+        for p in ([] if pieces else split_simple_commands(command)):
             # Retry piece bhi Unix ho sakti hai (head/grep) — pehle
             # PowerShell me translate, warna retry wahi error degi.
             normalized = shell_run.normalize_windows_command(
