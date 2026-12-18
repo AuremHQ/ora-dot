@@ -870,6 +870,15 @@ export interface AppSettings {
   notify_long_tasks: boolean;
 }
 
+/** Autonomy Pack A0: mode + kill switch + caps. Lanes abhi band
+ * hain (lanes_enabled false) — ye sirf settings infra hai. */
+export interface AutonomySettings {
+  mode: "AUTO" | "SEMI" | "SUPERVISED";
+  kill_switch: boolean;
+  lanes_enabled: boolean;
+  caps: Record<string, number>;
+}
+
 export interface PairingStatus {
   setup_done: boolean;
   pairing_enabled: boolean;
@@ -2180,6 +2189,21 @@ export const api = {
       req<{ ok: boolean; deleted?: Record<string, number>; error?: string }>(
         "/api/settings/erase-all",
         { method: "POST", body: JSON.stringify({ confirm_name }) },
+      ),
+  },
+  autonomyPack: {
+    get: () =>
+      req<{ settings: AutonomySettings; hard_gates: Record<string, string> }>(
+        "/api/autonomy/settings",
+      ),
+    update: (body: {
+      mode?: AutonomySettings["mode"];
+      kill_switch?: boolean;
+      caps?: Record<string, number>;
+    }) =>
+      req<{ ok: boolean; settings?: AutonomySettings; error?: string }>(
+        "/api/autonomy/settings",
+        { method: "PUT", body: JSON.stringify(body) },
       ),
   },
   // Browser agent: start a run, poll it, give a secret for one
