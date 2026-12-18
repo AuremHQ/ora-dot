@@ -195,16 +195,25 @@ def read_image(settings, path: str, hint: str | None = None,
                     "message": ocr_text or
                     "Image me koi text nahi mila (OCR khali aaya)."}
         card = probe.get("card") or {}
+        # Engine asal me fail hua ho to uski asal wajah hi message hai
+        # — har fail ko "engine nahi mila / pack missing lagta hai"
+        # kehna jhooth tha (2026-12-18: engine theek tha, invocation
+        # toota tha). Generic pack wala message sirf tab, jab engine
+        # sach me maujood hi nahi.
+        if probe.get("status") == "error" and probe.get("error"):
+            message = str(probe["error"])
+        else:
+            message = (
+                "Is PC par OCR engine nahi mila. Windows ka "
+                "built-in OCR (Windows.Media.Ocr) 0 GB download "
+                "hai — language pack missing ho to Settings > "
+                "Time & language > Language & region me "
+                "Optical character recognition add karo. "
+                "Kuch install nahi kiya gaya.")
         return {"ok": False, "status": probe.get("status", "error"),
                 "route": "ocr", "card": card,
                 "error": probe.get("error", "OCR engine missing"),
-                "message": (
-                    "Is PC par OCR engine nahi mila. Windows ka "
-                    "built-in OCR (Windows.Media.Ocr) 0 GB download "
-                    "hai — language pack missing ho to Settings > "
-                    "Time & language > Language & region me "
-                    "Optical character recognition add karo. "
-                    "Kuch install nahi kiya gaya.")}
+                "message": message}
 
     result = vlm_fn(candidate, question)
     if result.get("status") == "ok":
