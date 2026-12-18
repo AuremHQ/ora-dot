@@ -91,6 +91,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import os
 import shutil
 import struct
 import subprocess
@@ -623,6 +624,18 @@ class PiperEngine:
         config = self.voices_dir / f"{voice_id}.onnx.json"
         missing = [str(p) for p in (model, config) if not p.exists()]
         if missing:
+            # G7 live proof 2026-12-18: stored reply_language=en
+            # resolves to en_US-lessac-medium, but only Rohan
+            # (hi_IN-rohan-medium, Teji's pick) is downloaded, so
+            # every live reply died here and the user heard silence.
+            # With exactly ONE downloaded voice there is no ambiguity:
+            # that voice speaks. Zero or several stays an honest
+            # failure below — never a guessed voice.
+            downloaded = available_voices(self.voices_dir.parent)
+            if len(downloaded) == 1:
+                sole = downloaded[0]
+                return (self.voices_dir / f"{sole}.onnx",
+                        self.voices_dir / f"{sole}.onnx.json")
             raise VoiceError(
                 f"Piper voice '{voice_id}' is not downloaded yet",
                 hint="Download the voice files into the voices dir "
@@ -650,9 +663,17 @@ class PiperEngine:
                    str(config), "--output_file", out_path]
             try:
                 # No visible console for the Piper binary.
+                # PYTHONUTF8: the Piper CLI is a Python program that
+                # reads stdin with the Windows locale encoding
+                # (cp1252), so UTF-8 Devanagari became surrogates
+                # and espeak crashed (exit 1, no audio — G7 live
+                # proof 2026-12-18). Forcing UTF-8 mode makes the
+                # same reply synthesize cleanly.
+                env = {**os.environ, "PYTHONUTF8": "1",
+                       "PYTHONIOENCODING": "utf-8"}
                 r = subprocess.run(cmd, input=text.encode("utf-8"),
                                    capture_output=True, timeout=120,
-                                   check=False,
+                                   check=False, env=env,
                                    creationflags=getattr(
                                        subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired as exc:
