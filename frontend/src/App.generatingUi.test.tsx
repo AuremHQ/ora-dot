@@ -95,7 +95,7 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     await waitFor(() => expect(stopCalls).toEqual(["/api/chat/runs/r1/stop"]));
   });
 
-  it("teddy+stop in the old position: line above Generating, small stop on the right (Teji 01:28)", async () => {
+  it("teddy+stop: line above Generating, small stop at the bear start (Teji 2026-12-18 13:46)", async () => {
     const dock = await startRun();
     const teddy = dock.querySelector('[data-testid="teddy-walk-bear"]');
     expect(teddy).toBeTruthy();
@@ -111,11 +111,12 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     expect(
       top.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Stop emoji teddy ke right me, usi upar wali line par.
+    // Stop emoji bear ke starting place par, bear ke left me, usi
+    // upar wali line par (Teji 2026-12-18 13:46).
     const stop = screen.getByRole("button", { name: "Stop" });
     expect(top.contains(stop)).toBe(true);
     expect(
-      teddy!.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING,
+      stop.compareDocumentPosition(teddy!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     const thread = screen.getByRole("log", { name: "Chat history" });
     expect(thread.querySelector('[data-testid="teddy-walk-bear"]')).toBeNull();

@@ -163,13 +163,6 @@ export default function App() {
 
 function AppMain() {
   const [health, setHealth] = useState<Health | null>(null);
-  // Autonomy mode (spec 24): the pill in the status strip. Fetched
-  // with health on mount and whenever the section changes (so a mode
-  // changed in Permissions shows at once when coming back to chat).
-  const [autonomy, setAutonomy] = useState<{
-    mode: string;
-    label: string;
-  } | null>(null);
   const [ownerName, setOwnerName] = useState("");
   const [setupNeeded, setSetupNeeded] = useState<boolean | null>(null);
   const [setupName, setSetupName] = useState("");
@@ -202,10 +195,10 @@ function AppMain() {
   // (Teji, 2026-12-14). ComposerVoice portals it into this slot.
   const [micSlot, setMicSlot] = useState<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const [skillId, setSkillId] = useState("");
-  // Skill picker hidden while Auto (Teji, 2026-12-14): a small
-  // "Skill" button opens it; a picked skill keeps it visible.
-  const [skillOpen, setSkillOpen] = useState(false);
+  // Header clean-up (Teji 2026-12-18 13:46): no Skill picker in
+  // the header any more — the skill stays Auto and Dot picks it
+  // itself. Skills are still managed in Skills & Plugins.
+  const [skillId] = useState("");
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
   // Teji 2026-12-18: on Done the bear stops at the end and flowers
@@ -948,7 +941,6 @@ function AppMain() {
     api.health().then(setHealth).catch((e) => {
       if (!(e instanceof DotServerDownError)) setError(friendlyError(e));
     });
-    api.autonomy.get().then(setAutonomy).catch(() => undefined);
     api.setup
       .status()
       .then((s) => {
@@ -1115,12 +1107,6 @@ function AppMain() {
     retryCountRef.current.set(prompt, next);
     return next;
   }
-
-  // Autonomy pill: re-read the mode whenever the section changes, so
-  // a mode changed in Permissions is visible at once.
-  useEffect(() => {
-    api.autonomy.get().then(setAutonomy).catch(() => undefined);
-  }, [section]);
 
   // Starter chips (spec 9b): first run only — three real questions
   // built from the user's actual documents, never hardcoded
@@ -3122,195 +3108,13 @@ function AppMain() {
           {/* Teji 2026-12-17 22:48: the top-left corner teddy
               removed — Chat title as it was. The Generating
               teddy stays in the dock. */}
+          {/* Connection light only (Teji 2026-12-18 13:46): no
+              Online/Offline text, no corner pill — just the light
+              next to the Chat title, top-left. */}
+          <OnlineLight />
           <h1>{headerTitle}</h1>
-          <div className="header-actions">
-            {skillId !== "" || skillOpen ? (
-              <select
-                className="skill-select"
-                value={skillId}
-                onChange={(e) => {
-                  setSkillId(e.target.value);
-                  if (e.target.value === "") setSkillOpen(false);
-                }}
-                aria-label="Skill"
-              >
-                <option value="">Auto — Dot picks the skill</option>
-                {skills.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name} — {s.description}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <button
-                type="button"
-                className="icon-btn skill-btn"
-                onClick={() => setSkillOpen(true)}
-                title="Skill: Auto — Dot picks. Tap to choose a skill."
-                aria-label="Skill is Auto. Choose a skill"
-              >
-                Skill
-              </button>
-            )}
-            {/* Connection status ek hi jagah dikhta hai — bottom
-                OnlineLight pill (state machine api/connection.ts).
-                Header pill hata diya (Teji 2026-12-18): insert/
-                remove par header buttons shift hote the. */}
-            <span className="model">
-              {health ? (
-                health.ollama_available ? (
-                  <span className="pill-local">Local</span>
-                ) : (
-                  <span className="pill-offline">Ollama down</span>
-                )
-              ) : null}
-              {installedModels.length > 0 ? (
-                <ModelSelect
-                  models={installedModels}
-                  value={health?.model ?? ""}
-                  onChange={handleModelChange}
-                />
-              ) : (
-                <>{health ? `model ${health.model}` : "model …"}</>
-              )}
-            </span>
-            {/* Lane A (10.9): GPU-busy / VRAM, from the live system.
-                Hidden while Ollama is down (the pill above says so). */}
-            {gpu && gpu.ollama_available && (
-              <span
-                className={`gpu-pill${gpu.busy ? " busy" : ""}`}
-                title={
-                  gpu.models_loaded.length > 0
-                    ? `Loaded: ${gpu.models_loaded
-                        .map((m) => m.name)
-                        .join(", ")}`
-                    : "No model loaded right now"
-                }
-              >
-                {gpu.busy
-                  ? "GPU busy"
-                  : gpu.vram_bytes > 0
-                    ? `GPU free · VRAM ${formatBytes(gpu.vram_bytes)}`
-                    : "GPU free"}
-              </span>
-            )}
-            {/* NOTE (rebase onto #45): no Scheduler pill here —
-                #45's preview-match test forbids it in the top bar;
-                scheduler state lives in ScheduledTasksPane. */}
-            {/* Jarvis talk lives in the top header (Teji,
-                2026-12-15) — ComposerVoice portals its toggle
-                into this slot; it no longer crowds the composer. */}
-            <span className="jarvis-slot" ref={setJarvisSlot} />
-            <button
-              type="button"
-              className="icon-btn approvals-btn"
-              onClick={() => setSection("approvals")}
-              aria-label={
-                approvalsPending > 0
-                  ? `Approvals, ${approvalsPending} waiting`
-                  : "Approvals"
-              }
-            >
-              Approvals
-              {approvalsPending > 0 && (
-                <span className="tag count">{approvalsPending}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="pill-mode"
-              onClick={() => setSection("permissions")}
-              title="Autonomy mode — tap for trust settings. Deny rules always win; deletes always need two confirmations."
-              aria-label={`Autonomy mode: ${autonomy?.label ?? "…"}. Open trust settings.`}
-            >
-              {autonomy?.label ?? "Mode …"}
-            </button>
-            <DayNightSwitch
-              theme={theme}
-              onToggle={() =>
-                setTheme((t) => (t === "dark" ? "light" : "dark"))
-              }
-            />
-            <button
-              type="button"
-              className="icon-btn cmd-btn"
-              onClick={() => setPaletteOpen(true)}
-              title="Commands (Ctrl+K)"
-              aria-label="Open command palette"
-            >
-              Commands
-            </button>
-            <button
-              type="button"
-              className="icon-btn pin-btn"
-              onClick={togglePin}
-              title={
-                desktop?.companion_alive
-                  ? desktop.pinned
-                    ? "Dot window is pinned on top — click to unpin"
-                    : "Pin the Dot window on top"
-                  : "Pin the Dot window on top (needs the Windows tray companion — it starts with the launcher on your PC)"
-              }
-              aria-label="Pin Dot window on top"
-              aria-pressed={desktop?.pinned ?? false}
-            >
-              {desktop?.pinned ? "Pinned" : "Pin"}
-            </button>
-            <button
-              type="button"
-              className="icon-btn activity-btn"
-              onClick={() => setActivityOpen((v) => !v)}
-            >
-              {activityOpen ? "Hide Activity" : "Activity"}
-            </button>
-          </div>
-        </header>
-
-        {error && section !== "documents" && (
-          <p className="error" style={{ padding: "10px 28px 0" }}>
-            {error}
-          </p>
-        )}
-        {successNote && section !== "documents" && (
-          <p
-            className="success"
-            role="status"
-            style={{ padding: "10px 28px 0" }}
-          >
-            {successNote}
-          </p>
-        )}
-
-        {section !== "chat" && (
-          <div className="section-backbar">
-            <button
-              type="button"
-              className="btn btn-sm back-btn"
-              onClick={() => setSection("chat")}
-              aria-label="Back to chat"
-              title="Back to chat"
-            >
-              ← Back to chat
-            </button>
-            <span className="section-backbar-title">{headerTitle}</span>
-          </div>
-        )}
-
-        {section === "chat" ? (
-          <>
-            {/* Project controls merged into the New chat row, left
-                top (Teji, 2026-12-14): make a project right here
-                next to New chat, no separate bar above the thread. */}
-            <div
-              className="actions"
-              style={{
-                padding: "8px 28px 0",
-                gap: 8,
-                display: "flex",
-                alignItems: "center",
-                flexWrap: "wrap",
-              }}
-            >
+          {section === "chat" && (
+            <div className="window-controls">
               <span
                 role="tablist"
                 aria-label="Chat windows"
@@ -3371,7 +3175,7 @@ function AppMain() {
                     title="Model for this window. A different model than the other window runs at the same time, on CPU, so nothing queues."
                     value={windowModel ?? ""}
                     onChange={(e) => setWindowModel(e.target.value || null)}
-                    style={{ maxWidth: "min(220px, 60vw)" }}
+                    style={{ maxWidth: "min(150px, 42vw)" }}
                   >
                     <option value="">
                       Main model{health?.model ? ` (${health.model})` : ""}
@@ -3386,23 +3190,134 @@ function AppMain() {
               </span>
               <button
                 type="button"
-                className="btn"
+                className="btn btn-sm"
                 onClick={newChat}
                 disabled={chat.length === 0 && !conversationId}
               >
                 New chat
               </button>
+            </div>
+          )}
+          <div className="header-actions">
+            {/* Connection status ek hi jagah dikhta hai — bottom
+                OnlineLight pill (state machine api/connection.ts).
+                Header pill hata diya (Teji 2026-12-18): insert/
+                remove par header buttons shift hote the. */}
+            <span className="model">
+              {/* Local pill removed (Teji 2026-12-18 13:46);
+                  the Ollama-down warning stays — that one matters. */}
+              {health && !health.ollama_available ? (
+                <span className="pill-offline">Ollama down</span>
+              ) : null}
+              {installedModels.length > 0 ? (
+                <ModelSelect
+                  models={installedModels}
+                  value={health?.model ?? ""}
+                  onChange={handleModelChange}
+                />
+              ) : (
+                <>{health ? `model ${health.model}` : "model …"}</>
+              )}
+            </span>
+            {/* Lane A (10.9): GPU-busy / VRAM, from the live system.
+                Hidden while Ollama is down (the pill above says so). */}
+            {gpu && gpu.ollama_available && (
+              <span
+                className={`gpu-pill${gpu.busy ? " busy" : ""}`}
+                title={
+                  gpu.models_loaded.length > 0
+                    ? `Loaded: ${gpu.models_loaded
+                        .map((m) => m.name)
+                        .join(", ")}`
+                    : "No model loaded right now"
+                }
+              >
+                {gpu.busy
+                  ? "GPU busy"
+                  : gpu.vram_bytes > 0
+                    ? `GPU free · VRAM ${formatBytes(gpu.vram_bytes)}`
+                    : "GPU free"}
+              </span>
+            )}
+            {/* NOTE (rebase onto #45): no Scheduler pill here —
+                #45's preview-match test forbids it in the top bar;
+                scheduler state lives in ScheduledTasksPane. */}
+            {/* Jarvis talk lives in the top header (Teji,
+                2026-12-15) — ComposerVoice portals its toggle
+                into this slot; it no longer crowds the composer. */}
+            <span className="jarvis-slot" ref={setJarvisSlot} />
+            <DayNightSwitch
+              theme={theme}
+              onToggle={() =>
+                setTheme((t) => (t === "dark" ? "light" : "dark"))
+              }
+            />
+            <button
+              type="button"
+              className="icon-btn activity-btn"
+              onClick={() => setActivityOpen((v) => !v)}
+            >
+              {activityOpen ? "Hide Activity" : "Activity"}
+            </button>
+          </div>
+        </header>
+
+        {error && section !== "documents" && (
+          <p className="error" style={{ padding: "10px 28px 0" }}>
+            {error}
+          </p>
+        )}
+        {successNote && section !== "documents" && (
+          <p
+            className="success"
+            role="status"
+            style={{ padding: "10px 28px 0" }}
+          >
+            {successNote}
+          </p>
+        )}
+
+        {section !== "chat" && (
+          <div className="section-backbar">
+            <button
+              type="button"
+              className="btn btn-sm back-btn"
+              onClick={() => setSection("chat")}
+              aria-label="Back to chat"
+              title="Back to chat"
+            >
+              ← Back to chat
+            </button>
+            <span className="section-backbar-title">{headerTitle}</span>
+          </div>
+        )}
+
+        {section === "chat" ? (
+          <>
+            {/* Project controls merged into the New chat row, left
+                top (Teji, 2026-12-14): make a project right here
+                next to New chat, no separate bar above the thread. */}
+            {chat.length === 0 && !running && (
+            <div
+              className="actions"
+              style={{
+                padding: "8px 28px 0",
+                gap: 8,
+                display: "flex",
+                alignItems: "center",
+                flexWrap: "wrap",
+              }}
+            >
               {/* Teji, 2026-12-16 (phone screenshot): once the chat
                   has started, the top Project / New project controls
                   hide automatically — they only show on a fresh
                   empty chat. New chat itself stays. */}
-              {chat.length === 0 && !running && (
                 <ProjectsBar
                   conversationId={conversationId}
                   onLoadConversation={(id) => void loadConversation(id)}
                 />
-              )}
             </div>
+            )}
             {histOpen && (
               <ChatHistoryPanel
                 openConversationId={conversationId}
@@ -4158,10 +4073,8 @@ function AppMain() {
                         grows ~3x as it walks slowly (01:14/01:15),
                         gait even slower (01:28). */}
                     <div className="generating-top">
-                      <TeddyWalk
-                        stage={celebrating ? "done" : running?.stage ?? "generating"}
-                        done={celebrating}
-                      />
+                      {/* Stop at the bear's starting place, left of
+                          the bear (Teji 2026-12-18 13:46 red box). */}
                       {!celebrating && (
                         <button
                           type="button"
@@ -4173,6 +4086,10 @@ function AppMain() {
                           <span aria-hidden="true">🛑</span>
                         </button>
                       )}
+                      <TeddyWalk
+                        stage={celebrating ? "done" : running?.stage ?? "generating"}
+                        done={celebrating}
+                      />
                     </div>
                     <div className="generating-head">
                       <b>
@@ -4703,9 +4620,6 @@ function AppMain() {
           loadApprovals();
         }}
       />
-      {/* Corner online light (Teji 2026-12-17): real /api/health
-          heartbeat, green/yellow/red, always in the corner. */}
-      <OnlineLight />
       {/* Camera (Teji 2026-12-16): live feed only in the browser;
           Take photo turns the capture into an attachment preview. */}
       <CameraPopup
