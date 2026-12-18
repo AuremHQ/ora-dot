@@ -392,7 +392,98 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 /* Sidebar-collapse toggle in the top bar (preview: « left of the
  * title). Same bordered-button language as the theme toggle. */
 .sidebar-toggle { border-radius: 8px; background: var(--surface); }
-.theme-btn { border-radius: 8px; background: var(--surface); }
+/* Day/Night switcher (Teji, 2026-12-18, reel style): pill track,
+ * knob moon (night, left) se sun (day, right) me slide+morph,
+ * stars night me, clouds day me. Rang existing vars hi hain —
+ * night track card/accent, sun = --warn (bronze), day track
+ * --accent-soft. Theme badalte waqt screen smooth transition
+ * kare, flash nahi. */
+body, header.top, .side, .main, .card, .approval {
+  transition: background-color 500ms ease, color 500ms ease,
+    border-color 500ms ease;
+}
+.daynight-switch {
+  position: relative;
+  flex: none;
+  width: 58px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--card);
+  overflow: hidden;
+  transition: background-color 500ms ease, border-color 500ms ease;
+}
+.daynight-switch[aria-checked="true"] { background: var(--accent-soft); }
+.daynight-knob {
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ink);
+  transform: translate(0, -50%) rotate(-25deg);
+  transition: transform 500ms cubic-bezier(0.34, 1.4, 0.64, 1),
+    background-color 500ms ease;
+}
+.daynight-switch[aria-checked="true"] .daynight-knob {
+  background: var(--warn);
+  transform: translate(28px, -50%) rotate(0deg);
+}
+/* Moon craters — day (sun) me gayab. */
+.daynight-crater {
+  position: absolute;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.55;
+  transition: opacity 300ms ease;
+}
+.daynight-crater-a { width: 6px; height: 6px; left: 4px; top: 5px; }
+.daynight-crater-b { width: 4px; height: 4px; left: 12px; top: 11px; }
+.daynight-crater-c { width: 3px; height: 3px; left: 7px; top: 15px; }
+.daynight-switch[aria-checked="true"] .daynight-crater { opacity: 0; }
+/* Stars — sirf night me, knob ke right side. */
+.daynight-stars i {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 1;
+  transition: opacity 400ms ease, transform 500ms ease;
+}
+.daynight-stars i:nth-child(1) { right: 10px; top: 6px; }
+.daynight-stars i:nth-child(2) { right: 20px; top: 13px; width: 2px; height: 2px; }
+.daynight-stars i:nth-child(3) { right: 7px; top: 17px; width: 2px; height: 2px; }
+.daynight-switch[aria-checked="true"] .daynight-stars i {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+/* Clouds — sirf day me, knob ke left side. */
+.daynight-clouds i {
+  position: absolute;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 400ms ease, transform 500ms ease;
+}
+.daynight-clouds i:nth-child(1) { left: 7px; top: 8px; width: 16px; }
+.daynight-clouds i:nth-child(2) { left: 12px; top: 17px; width: 11px; }
+.daynight-switch[aria-checked="true"] .daynight-clouds i {
+  opacity: 0.9;
+  transform: translateY(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  body, header.top, .side, .main, .card, .approval,
+  .daynight-switch, .daynight-knob, .daynight-crater,
+  .daynight-stars i, .daynight-clouds i {
+    transition: none;
+  }
+}
 .menu-btn { display: none; }
 
 /* ---- Chat ---- */
@@ -1336,9 +1427,15 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 @media (max-width: 520px) {
   .model { display: none; }
   .header-actions .skill-select { max-width: 96px; }
-  /* 344px cover screen: only Menu + skill + Approvals fit. Theme and
-   * Mode live in the drawer (Settings / Permissions). */
-  header.top h1, .theme-btn, .pill-mode { display: none; }
+  /* 344px cover screen: only Menu + skill + Approvals fit. Mode
+   * lives in the drawer (Permissions); Day/Night switcher chhota
+   * karke yahi rehta hai (Teji, 2026-12-18). */
+  header.top h1, .pill-mode { display: none; }
+  .daynight-switch { width: 48px; height: 26px; min-height: 26px; }
+  .daynight-knob { width: 18px; height: 18px; }
+  .daynight-switch[aria-checked="true"] .daynight-knob {
+    transform: translate(22px, -50%) rotate(0deg);
+  }
 }
 /* Folded-out phones / narrow tablets (768–1100px): the rail leaves the
  * centre ~824px wide but the chat column was capped at 720px, leaving

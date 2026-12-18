@@ -85,6 +85,7 @@ import StructuredAnswer, {
 import Markdown from "./components/Markdown";
 import ForgeProgressPopup from "./components/ForgeProgressPopup";
 import FixBotCard from "./components/FixBotCard";
+import DayNightSwitch from "./components/DayNightSwitch";
 import OnlineLight from "./components/OnlineLight";
 import CameraPopup from "./components/CameraPopup";
 import StudioPane from "./components/StudioPane";
@@ -2960,25 +2961,12 @@ function AppMain() {
             >
               {autonomy?.label ?? "Mode …"}
             </button>
-            <button
-              type="button"
-              className="icon-btn theme-btn"
-              onClick={() =>
+            <DayNightSwitch
+              theme={theme}
+              onToggle={() =>
                 setTheme((t) => (t === "dark" ? "light" : "dark"))
               }
-              aria-label={
-                theme === "dark"
-                  ? "Switch to light theme"
-                  : "Switch to dark theme"
-              }
-              title={
-                theme === "dark"
-                  ? "Switch to light theme"
-                  : "Switch to dark theme"
-              }
-            >
-              {theme === "dark" ? "Light" : "Dark"}
-            </button>
+            />
             <button
               type="button"
               className="icon-btn cmd-btn"
