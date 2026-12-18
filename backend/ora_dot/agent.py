@@ -29,6 +29,7 @@ import uuid
 from datetime import datetime
 
 from . import (
+    arch_facts,
     audit,
     auth_pause,
     bots,
@@ -1550,6 +1551,14 @@ async def _run_chat_async_core(
         + ". Repo/code work goes to shell/GitHub tools, never the "
         "Browser Agent. Never ask prose permission; a change opens "
         "an approval card.")
+    # ARCH_FACTS (truth pack F1): har bot ke system prompt appendix,
+    # live registries se generated — agents/skills/tools/connections
+    # ka sach, andaza nahi. Member ko owner ki architecture nahi
+    # dikhti (G1 Lock 1). Fail-soft: khaali aaye to kuch nahi judta.
+    if not _member:
+        _arch = arch_facts.live_arch_facts(db, settings)
+        if _arch:
+            system_prompt += "\n\n" + _arch.rstrip()
     _docs_route = capability_routing.docs_data_route(message)
     if _docs_route["route"] == "forge-darja2" and not _member:
         system_prompt += (
@@ -2699,13 +2708,14 @@ async def _run_chat_async_core(
             action="integrity_lock_violation", target=cid,
             detail=str(_lock_info["violation"]),
             status="ok", duration_ms=timer.ms())
-    reply, _loop_info = reply_quality.apply_reply_quality(reply)
+    reply, _loop_info = reply_quality.apply_reply_quality(reply, user_message=message)
     if _loop_info is not None and persist:
         audit.log_event(
             db, actor=actor, kind="reply_quality",
             action="repetition_loop_cut", target=cid,
             detail=(f"sentence repeated {_loop_info['count']}x, cut to 1; "
-                    f"script_mix_fixed={_loop_info.get('script_fixed', 0)}"),
+                    f"script_mix_fixed={_loop_info.get('script_fixed', 0)}; "
+                    f"presentation_fixed={_loop_info.get('presentation_fixed', 0)}"),
             status="ok", duration_ms=timer.ms())
     # Capability guard (Fix 1/2/4/5): browser deferral, jhootha
     # "nahi", prose ijazat aur update sawaal final boundary par

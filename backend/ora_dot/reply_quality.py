@@ -319,7 +319,98 @@ def finalize_streamed_reply(streamed: str, final: str) -> str:
     return final
 
 
-def apply_reply_quality(reply: str):
+# F6 PRESENTATION (truth pack, Teji 2026-12-17): Hinglish sawal par
+# model English salesy closer chipka deta tha — "Need help with
+# anything else? 🚀" — user ne manga hi nahi. House rule 16 prompt
+# me mirror + no-unprompted-offer/emoji kehta hai; ye cleaner final
+# boundary par trailing salesy ending deterministic kaat deta hai.
+# Fenced copy content exempt (apply_reply_quality use alag rakhta
+# hai). User khud emoji tone use kare to emoji rehta hai.
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]")
+# Status badge emoji nahi hai — ✅/✔/✓ report ka hissa hai, rehta hai.
+_BADGE_CHARS = "✅✔✓"
+
+
+def _is_emoji(ch: str) -> bool:
+    return ch not in _BADGE_CHARS and bool(_EMOJI_RE.match(ch))
+
+
+def _strip_trailing_emoji(text: str) -> str:
+    """Sirf aakhir ka emoji run kaato — beech ka content/badge nahi."""
+    end = len(text)
+    while end > 0 and (text[end - 1].isspace()
+                       or _is_emoji(text[end - 1])):
+        if text[end - 1].isspace() and not any(
+                _is_emoji(c) for c in text[end:]):
+            break  # trailing space hai, emoji nahi — chhodo
+        end -= 1
+    return text[:end].rstrip()
+_SALESY_ENDING_RE = re.compile(
+    r"^(?:"
+    r"need help\b.*"
+    r"|let me know if\b.*"
+    r"|feel free to\b.*"
+    r"|(?:is there )?anything else\b.*"
+    r"|hope (?:this|that) helps\b.*"
+    r"|(?:i'?m |i am )?(?:here|happy|glad) to help\b.*"
+    r"|happy to help\b.*"
+    r"|don'?t hesitate\b.*"
+    r"|just (?:say|ask|let me know)\b.*"
+    r"|aur kuch chahiye\b.*"
+    r"|kuch aur chahiye\b.*"
+    r"|koi aur (?:help|madad|kaam)\b.*"
+    r"|(?:help|madad) chahiye ho to\b.*"
+    r"|agar (?:kuch|koi) aur\b.*"
+    r"|batao agar\b.*"
+    r")$", re.IGNORECASE)
+
+
+def clean_presentation_ending(reply: str, user_message: str = ""):
+    """(clean, fixed_count). Sirf trailing salesy sentence(s) aur
+    trailing emoji kaato — beech ka content, asli sawal, aur user
+    ke emoji-tone wala jawab untouched. Poora reply hi salesy ho
+    to khali kabhi mat karo."""
+    text = (reply or "").rstrip()
+    if not text:
+        return text, 0
+    user = user_message or ""
+    if re.search(r"\b(offer|salesy|closer)\b", user, re.IGNORECASE):
+        return text, 0  # user ne khud offer/closer manga hai
+    user_emoji = any(_is_emoji(c) for c in user)
+    fixed = 0
+    while text:
+        stripped = text.rstrip()
+        if not user_emoji:
+            no_emoji = _strip_trailing_emoji(stripped)
+            # emoji ke peeche chhuta dangling space/punct saaf karo,
+            # par asli sentence ka full stop rehne do
+            if no_emoji != stripped:
+                fixed += 1
+                stripped = no_emoji
+                text = stripped
+                if not text:
+                    break
+        # aakhri sentence/line alag karo
+        m = re.search(r"(?:^|(?<=[.!?])\s+|\n)([^\n.!?]+[.!?]?)$",
+                      stripped)
+        if not m:
+            break
+        last = m.group(1).strip()
+        probe = _EMOJI_RE.sub("", last).strip(" .!?")
+        if not _SALESY_ENDING_RE.match(probe):
+            break
+        cut = stripped[:m.start(1)].rstrip()
+        if not cut:
+            break  # poora reply yahi hai — khali mat karo
+        text = cut
+        fixed += 1
+    if not text.strip():
+        return _EMOJI_RE.sub("", reply or "").strip(), fixed
+    return text, fixed
+
+
+def apply_reply_quality(reply: str, user_message: str = ""):
     """(clean_reply, info_or_None). Normal reply untouched.
     Fenced copy content repetition/guard se bhi exempt — sirf
     bahar ki prose check hoti hai, fence verbatim rehta hai."""
@@ -331,7 +422,7 @@ def apply_reply_quality(reply: str):
             if is_fence and not _fence_is_raw_dump(chunk):
                 out.append(chunk if closed else chunk + "\n```")
             else:
-                clean, info = apply_reply_quality(chunk)
+                clean, info = apply_reply_quality(chunk, user_message=user_message)
                 out.append(clean)
                 if info:
                     infos.append(info)
@@ -340,21 +431,28 @@ def apply_reply_quality(reply: str):
         merged = dict(infos[0])
         merged["dump_trimmed"] = sum(
             i.get("dump_trimmed", 0) for i in infos)
+        merged["presentation_fixed"] = sum(
+            i.get("presentation_fixed", 0) for i in infos)
         return "\n".join(out), merged
     reply, dump_count = trim_raw_dump(reply or "")
     reply, script_info = clean_script_mix(reply)
+    reply, presentation_fixed = clean_presentation_ending(
+        reply, user_message=user_message)
     if dump_count:
         info = detect_repetition(reply)
         base = {"unit": "", "count": 0, "dump_trimmed": dump_count,
-                "script_fixed": script_info["fixed"]}
+                "script_fixed": script_info["fixed"],
+                "presentation_fixed": presentation_fixed}
         return reply, {**base, **(info or {})}
     info = detect_repetition(reply)
     if info is None:
-        if script_info["fixed"]:
+        if script_info["fixed"] or presentation_fixed:
             return reply, {"unit": "", "count": 0,
-                           "script_fixed": script_info["fixed"]}
+                           "script_fixed": script_info["fixed"],
+                           "presentation_fixed": presentation_fixed}
         return reply, None
-    info = {**info, "script_fixed": script_info["fixed"]}
+    info = {**info, "script_fixed": script_info["fixed"],
+            "presentation_fixed": presentation_fixed}
     # Line structure kabhi mat todo (asal flow FAIL link2):
     # purana " ".join(kept) saare newline kha gaya tha — stream
     # 71 lines, final 3052 chars ki ek line, aur ye cut lock ke
