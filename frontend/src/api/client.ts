@@ -870,13 +870,29 @@ export interface AppSettings {
   notify_long_tasks: boolean;
 }
 
-/** Autonomy Pack A0: mode + kill switch + caps. Lanes abhi band
- * hain (lanes_enabled false) — ye sirf settings infra hai. */
+/** Autonomy Pack A0: mode + kill switch + caps. */
 export interface AutonomySettings {
   mode: "AUTO" | "SEMI" | "SUPERVISED";
   kill_switch: boolean;
   lanes_enabled: boolean;
   caps: Record<string, number>;
+}
+
+/** §6 daily digest (GET /api/autonomy/digest) — backend shape
+ * autonomy_wiring.daily_digest se exact. lines me evidence label
+ * bracket me aata hai, jaise "[EVIDENCE: LOCAL-ONLY (reason)]". */
+export interface AutonomyDigest {
+  mode: string;
+  lanes_enabled: boolean;
+  kill_switch: boolean;
+  auto_ops: number;
+  merges_today: number;
+  breaker: { reverts_24h: number };
+  undo_window: {
+    hours: number;
+    items: { name: string | null; undo_ref: string | null; time: number | null }[];
+  };
+  lines: string[];
 }
 
 export interface PairingStatus {
@@ -2974,7 +2990,7 @@ export const api = {
           "/api/autonomy/settings",
           { method: "PUT", body: JSON.stringify(body) },
         ),
-      digest: () => req<{ digest: unknown }>("/api/autonomy/digest"),
+      digest: () => req<{ digest: AutonomyDigest }>("/api/autonomy/digest"),
     },
   },
   // Model integrity (v2 item 9.10): pin the digest Ollama reports for

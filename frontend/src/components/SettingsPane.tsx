@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   api,
   type AppSettings,
+  type AutonomyDigest as AutonomyDigestData,
   type AutonomySettings,
   type Diagnostics,
   type Health,
@@ -9,6 +10,7 @@ import {
   type VoiceSettings,
 } from "../api/client";
 import type { SectionId } from "../sections";
+import AutonomyDigest from "./AutonomyDigest";
 
 /** Settings (presentation guide spec 12) — the gear at the bottom
  * of the left sidebar opens this, not the Profile pane.
@@ -67,6 +69,8 @@ export default function SettingsPane({
   const [profile, setProfile] = useState<Profile | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [autonomy, setAutonomy] = useState<AutonomySettings | null>(null);
+  const [digest, setDigest] = useState<AutonomyDigestData | null>(null);
+  const [digestError, setDigestError] = useState("");
   const [voice, setVoice] = useState<VoiceSettings | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState("");
@@ -115,6 +119,10 @@ export default function SettingsPane({
       .get()
       .then((r) => setAutonomy(r.settings))
       .catch(() => undefined);
+    api.autonomy.pack
+      .digest()
+      .then((r) => setDigest(r.digest))
+      .catch((e) => setDigestError(String(e)));
     api.voice
       .settings()
       .then((r) => setVoice(r.settings))
@@ -303,8 +311,14 @@ export default function SettingsPane({
             <b>Autonomy — {autonomy?.mode ?? "…"}</b>
             <span className="target">
               Routine kaam Dot khud karega, hard gates (paisa, delete,
-              public, blacklist files) par hamesha tumhara tap. Lanes
-              abhi band hain — soak ke baad on hongi.
+              public, blacklist files) par hamesha tumhara tap.{" "}
+              {autonomy
+                ? autonomy.kill_switch
+                  ? "Kill switch ON hai — sab auto band hai."
+                  : autonomy.lanes_enabled
+                    ? "Lanes ON hain."
+                    : "Lanes band hain."
+                : ""}
             </span>
             <div className="row">
               <label>
@@ -334,6 +348,7 @@ export default function SettingsPane({
                 Sab auto band (kill switch)
               </label>
             </div>
+            <AutonomyDigest digest={digest} error={digestError} />
           </div>
           <div className="card">
             <b>
