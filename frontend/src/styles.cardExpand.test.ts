@@ -29,8 +29,8 @@ const CARD_SELECTORS = [
   ".empty-state",
 ];
 
-describe("card expand entrance (350ms ease-out, sab cards)", () => {
-  it("shared keyframes: halka expand, layout jump nahi", () => {
+describe("card expand entrance (350ms ease-out, all cards)", () => {
+  it("shared keyframes: gentle expand, no layout jump", () => {
     expect(css).toMatch(/@keyframes\s+card-expand\s*\{/);
     const frames =
       css.match(/@keyframes\s+card-expand\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
@@ -45,18 +45,18 @@ describe("card expand entrance (350ms ease-out, sab cards)", () => {
     expect(frames).not.toMatch(/transform\s*:/);
   });
 
-  it("sab card selectors ek hi shared rule me 350ms ease-out", () => {
+  it("all card selectors in one shared rule, 350ms ease-out", () => {
     // Shared rule = wo block jisme animation: card-expand hai; uske
     // selector list me har card class hona chahiye.
     const m = css.match(/([^{}]+)\{\s*animation:\s*card-expand\s+350ms\s+ease-out/);
     expect(m, "shared card-expand rule missing").not.toBeNull();
     const selectors = (m?.[1] ?? "").split(",").map((s) => s.trim());
     for (const sel of CARD_SELECTORS) {
-      expect(selectors, `${sel} shared rule me nahi`).toContain(sel);
+      expect(selectors, `${sel} not in the shared rule`).toContain(sel);
     }
   });
 
-  it("reduced-motion par card animation band", () => {
+  it("reduced-motion: card animation off", () => {
     const reduced =
       css
         .match(
@@ -66,7 +66,7 @@ describe("card expand entrance (350ms ease-out, sab cards)", () => {
     expect(reduced).toMatch(/\.approval[^{]*\{[^}]*animation:\s*none/);
   });
 
-  it("existing animations regress nahi (live-cursor/live-pulse)", () => {
+  it("existing animations do not regress (live-cursor/live-pulse)", () => {
     expect(css).toMatch(/@keyframes\s+live-blink/);
     expect(css).toMatch(/@keyframes\s+live-pulse/);
     expect(css).toMatch(/\.live-cursor\s*\{[^}]*animation:\s*live-blink/);

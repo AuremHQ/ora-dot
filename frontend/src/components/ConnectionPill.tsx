@@ -6,14 +6,14 @@ import {
   type ConnectionStatus,
 } from "../api/connection";
 
-// Lane C: phone par connection ki haalat hamesha dikhe — online
-// par kuch nahi (shor nahi), slow/reconnecting/offline par saaf
-// Hinglish pill. Colours untouched: purani pill classes hi hain
-// (pill-offline = warn vars, pill-local = local vars).
+// Lane C: the connection state always shows on the phone —
+// nothing when online (no noise), a clear English pill when
+// slow/reconnecting/offline. Colours untouched: the old pill
+// classes stay (pill-offline = warn vars, pill-local = local vars).
 const LABEL: Record<Exclude<ConnectionStatus, "online">, string> = {
-  slow: "Connection slow hai…",
-  reconnecting: "Dobara jud raha hai…",
-  offline: "Dot se connection nahi hai",
+  slow: "Connection is slow…",
+  reconnecting: "Reconnecting…",
+  offline: "No connection to Dot",
 };
 
 export default function ConnectionPill() {

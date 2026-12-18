@@ -96,6 +96,9 @@ def test_fixture10_kill_switch_halts_saves_resume_idempotent(tmp_path):
     assert disk["status"] == "paused"
     # "aage chalao" twice = resume once, second is a no-op on done
     assert goal_runner.is_resume_phrase("aage chalao")
+    assert goal_runner.is_resume_phrase("continue")
+    assert goal_runner.is_kill_phrase("rok do")
+    assert goal_runner.is_kill_phrase("stop")
     ex2 = Exec()
     st2 = goal_runner.GoalRunner(s, db, ex2).resume("g1")
     assert st2["status"] == "done"

@@ -120,11 +120,11 @@ import { useCompactSidebar } from "./hooks/useCompactSidebar";
  * the composer before send. destination "message" sends the file
  * with this turn only; "documents" saves it as a Document at send
  * (.txt/.md only — the Documents store takes text). Image bytes
- * is turn ke saath backend vision route (OCR first, VLM second)
- * ko jate hain (saved message me base64 nahi jata), aur File
- * PC par bhi upload hota hai (/api/chat/image-attachment) taaki
- * saved path marker me jaye aur vision_read_image tool usi
- * photo ko OCR kar sake (Windows built-in, no download). */
+ * go with this turn to the backend vision route (OCR first, VLM
+ * second; no base64 in the saved message), and the file is also
+ * uploaded to the PC (/api/chat/image-attachment) so the saved
+ * path marker is stored and the vision_read_image tool can OCR
+ * that photo (Windows built-in, no download). */
 interface Attachment {
   name: string;
   size: number;
@@ -139,10 +139,10 @@ interface Attachment {
   destination: "message" | "documents";
 }
 
-// Reply-quote preview (Teji, 2026-12-17 23:07): quote box me sirf
-// EK line — response ki pehli khaali-na-hone wali line, markdown
-// nishan saaf karke, lambi ho to kaat kar. Poora output kabhi
-// input chip me nahi aata.
+// Reply-quote preview (Teji, 2026-12-17 23:07): only ONE line in
+// the quote box — the first non-empty line of the response, with
+// markdown marks cleaned off and cut if long. The full output
+// never goes into the input chip.
 function replyPreview(text: string): string {
   const line = text
     .split("\n")
@@ -151,8 +151,9 @@ function replyPreview(text: string): string {
   return line.length > 120 ? line.slice(0, 117).trimEnd() + "…" : line;
 }
 
-// G3: /login, /invite, /reset par sirf AuthGate — baaki app
-// pehle jaisa. Shell bina login ke milta hai (access.py), data nahi.
+// G3: only AuthGate on /login, /invite, /reset — the rest of the
+// app as before. The shell is served without login (access.py),
+// the data is not.
 export default function App() {
   if (["/login", "/invite", "/reset"].includes(window.location.pathname)) {
     return <AuthGate />;
@@ -180,9 +181,10 @@ function AppMain() {
   const [openExcerpts, setOpenExcerpts] = useState<Record<string, string>>({});
   const [excerptMissing, setExcerptMissing] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
-  // Reply-quote (Teji, 2026-12-17 23:07): ek time par ek hi quote.
-  // preview = box me dikhne wali ek line; snippet backend ko jata
-  // hai, messageId ho to server asal content verify karta hai.
+  // Reply-quote (Teji, 2026-12-17 23:07): one quote at a time.
+  // preview = the one line shown in the box; the snippet goes to
+  // the backend, and with a messageId the server verifies the
+  // real content.
   const [replyQuote, setReplyQuote] = useState<{
     messageId: number | null;
     preview: string;
@@ -206,9 +208,9 @@ function AppMain() {
   const [skillOpen, setSkillOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState<ChatRun | null>(null);
-  // Teji 2026-12-18: Done par bear end par rukta hai aur phool
-  // barste hain — dock ~2.6s aur rehta hai, phir band. Fail/
-  // cancel par celebration nahi, dock turant band (purana flow).
+  // Teji 2026-12-18: on Done the bear stops at the end and flowers
+  // rain down — the dock stays ~2.6s more, then closes. On fail/
+  // cancel no celebration, the dock closes at once (old flow).
   const [celebrating, setCelebrating] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   // Phase 1 (bot roster): the named bots in the sidebar and which
@@ -273,8 +275,8 @@ function AppMain() {
   // card can Retry it without retyping; and the failure count per
   // prompt, so the second failure changes the offer.
   const runPromptRef = useRef("");
-  // AUTONOMY A2 yield wire: goal pause karke jawab diya gaya hai,
-  // jawab khatam hote hi ye goal resume hoga (ek hi baar).
+  // AUTONOMY A2 yield wire: the goal was paused and the answer
+  // given; as soon as the answer ends this goal resumes (once).
   const yieldGoalRef = useRef<string | null>(null);
   const retryCountRef = useRef(new Map<string, number>());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -359,8 +361,9 @@ function AppMain() {
   // remembered in localStorage).
   const { collapsed: sidebarCollapsed, toggle: toggleSidebar } =
     useCompactSidebar();
-  // Teji 2026-12-16: chat likhne lagte hi sidebar fully hide;
-  // wapas sirf top expand toggle click par (blur par nahi).
+  // Teji 2026-12-16: the sidebar hides fully as soon as typing in
+  // the chat starts; it comes back only on the top expand toggle
+  // click (not on blur).
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const handleSidebarToggle = () => {
     if (sidebarHidden) setSidebarHidden(false);
@@ -403,8 +406,8 @@ function AppMain() {
   // Temporary, Export, Copy last answer and Clear all live behind
   // the wide + toggle — no separate bottom tools box.
   const [plusOpen, setPlusOpen] = useState(false);
-  // Camera (Teji 2026-12-16): composer ke camera button se live
-  // feed popup; capture wahi attachment preview route leta hai.
+  // Camera (Teji 2026-12-16): live feed popup from the composer's
+  // camera button; capture takes the same attachment preview route.
   const [cameraOpen, setCameraOpen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -1199,7 +1202,7 @@ function AppMain() {
           }
           setRunning(null);
           loadAudit();
-          // A2 yield: jawab aa gaya — pause kiya goal ab resume.
+          // A2 yield: the answer is in — resume the paused goal now.
           void resumeYieldedGoal();
         }
       } catch (e) {
@@ -1207,7 +1210,7 @@ function AppMain() {
         clearInterval(t);
         setError(friendlyError(e));
         setRunning(null);
-        // A2 yield: poll fail ho tab bhi goal pause me na atke.
+        // A2 yield: even if the poll fails, the goal must not stay paused.
         void resumeYieldedGoal();
       }
     }, 700);
@@ -1398,8 +1401,8 @@ function AppMain() {
       }
       // AR-1: the server saved the result in the chat and started the
       // agent's next turn by itself — show the note and follow that run.
-      // Nothing to type. E (2026-12-17): koi purana run live ho to bhi
-      // resume follow hota hai — !running shart reply gum kar deti thi.
+      // Nothing to type. E (2026-12-17): the resume is followed even
+      // if an old run is live — the !running condition lost replies.
       if (res.resume_run && res.resume_note) {
         setChat((c) => [...c, { role: "tool", content: res.resume_note as string }]);
         setLiveText("");
@@ -1465,9 +1468,9 @@ function AppMain() {
       // The card has vanished from the waiting list — say plainly
       // that the denial landed (same receipt as an approval).
       showSuccess(`Denied — ${displayApprovalWhat(res.approval!)}`);
-      // E (2026-12-17): reject par bhi server resume turn chalata
-      // hai — note dikhao aur us run ko follow karo, taaki jawab
-      // chat me aaye (pehle reject ke baad chuppi thi).
+      // E (2026-12-17): on reject too the server runs a resume turn
+      // — show the note and follow that run, so the answer lands in
+      // the chat (before, there was silence after a reject).
       if (res.resume_run && res.resume_note) {
         setChat((c) => [...c, { role: "tool", content: res.resume_note as string }]);
         setLiveText("");
@@ -1835,10 +1838,10 @@ function AppMain() {
     }
   }
 
-  // AUTONOMY A2: yield se pause kiya goal resume karo + isi chat
-  // me ek note. Ref pehle clear — overlapping poll dobara resume
-  // ya duplicate note nahi bhej sakta. Resume fail ho to sach
-  // note me likho, dead-end kabhi nahi.
+  // AUTONOMY A2: resume the goal paused by a yield + one note in
+  // this chat. Clear the ref first — an overlapping poll cannot
+  // resume again or send a duplicate note. If the resume fails,
+  // write the truth in the note, never a dead end.
   async function resumeYieldedGoal() {
     const gid = yieldGoalRef.current;
     if (!gid) return;
@@ -1850,8 +1853,8 @@ function AppMain() {
         {
           role: "tool",
           content: r.ok
-            ? "Goal dobara chal raha hai — jawab ke baad wahi se aage badha."
-            : `Goal resume nahi ho paya (${r.error || "error"}). 'aage chalao' bolo to phir try karunga.`,
+            ? "Goal is running again — it picked up where it left off after your answer."
+            : `The goal could not be resumed (${r.error || "error"}). Say 'continue' and I will try again.`,
         },
       ]);
     } catch (e) {
@@ -1859,7 +1862,7 @@ function AppMain() {
         ...c,
         {
           role: "tool",
-          content: `Goal resume nahi ho paya (${friendlyError(e)}). 'aage chalao' bolo to phir try karunga.`,
+          content: `The goal could not be resumed (${friendlyError(e)}). Say 'continue' and I will try again.`,
         },
       ]);
     }
@@ -1986,11 +1989,11 @@ function AppMain() {
       return;
     }
     // "Just this message" files ride with this turn only: text
-    // contents are appended; image bytes alag field me vision
-    // route ko jate hain aur PC par upload hokar saved path
-    // marker me jata hai, so the vision_read_image tool reads
-    // the photo (OCR, no download). Upload fail ho to marker
-    // sach bolta hai — andaza nahi.
+    // contents are appended; image bytes go in a separate field to
+    // the vision route and are uploaded to the PC so the saved path
+    // marker is stored, so the vision_read_image tool reads
+    // the photo (OCR, no download). If the upload fails the marker
+    // tells the truth — no guessing.
     let composed = text;
     if (inline.length > 0) {
       const parts: string[] = [];
@@ -2012,7 +2015,7 @@ function AppMain() {
           savedPath
             ? `[Attached image: ${a.name}` +
               (a.width && a.height ? ` (${a.width}×${a.height}, ${formatBytes(a.size)})` : "") +
-              ` — saved on this PC at ${savedPath}. OCR/VLM vision route se padhi jayegi; vision_read_image tool bhi usi exact path ko padh sakta hai.]`
+              ` — saved on this PC at ${savedPath}. It will be read via the OCR/VLM vision route; the vision_read_image tool can also read that exact path.]`
             : `[Attached image: ${a.name} — upload to this PC failed, so Dot cannot read this photo. Say so plainly; do not guess what it shows.]`,
         );
       }
@@ -2042,15 +2045,15 @@ function AppMain() {
         width: a.width,
         height: a.height,
       }));
-    // Reply-quote is turn ke saath jata hai; bhejte hi box clear —
-    // quote agle message par chipka nahi rehta.
+    // The reply-quote goes with this turn; the box clears on send —
+    // the quote does not stay stuck to the next message.
     const quote = replyQuote;
     setReplyQuote(null);
-    // AUTONOMY A2 yield wire: goal chal raha ho to chat message
-    // pehle goal ko jata hai — 'rok do' halt+save, 'aage chalao'
-    // resume signal, koi aur message = yield (goal pause, jawab
-    // isi chat me, phir goal resume). Goal check fail ho to
-    // normal chat — message kabhi atakta nahi.
+    // AUTONOMY A2 yield wire: while a goal is running, a chat
+    // message goes to the goal first — 'rok do'/'stop' halt+save,
+    // 'aage chalao'/'continue' resume signal, any other message =
+    // yield (goal pauses, answer in this chat, then goal resumes).
+    // If the goal check fails, normal chat — a message never sticks.
     if (text && inline.length === 0) {
       const lower = text.toLowerCase();
       try {
@@ -2065,7 +2068,7 @@ function AppMain() {
               {
                 role: "tool",
                 content:
-                  "Goal rok diya — state save hai. 'aage chalao' bolo to wahi se resume hoga.",
+                  "Goal stopped — its state is saved. Say 'continue' to resume it from there.",
               },
             ]);
             return;
@@ -2075,7 +2078,7 @@ function AppMain() {
             setChat((c) => [
               ...c,
               { role: "user", content: text },
-              { role: "tool", content: "Goal pehle se chal raha hai." },
+              { role: "tool", content: "The goal is already running." },
             ]);
             return;
           }
@@ -2088,7 +2091,7 @@ function AppMain() {
               {
                 role: "tool",
                 content:
-                  "Goal pause kiya — pehle tumhara jawab, phir goal wahi se aage chalega.",
+                  "Goal paused — your answer first, then the goal will continue from where it left off.",
               },
             ]);
             const started = await startRun(
@@ -2097,13 +2100,13 @@ function AppMain() {
                 ? { message_id: quote.messageId, snippet: quote.snippet }
                 : null,
             );
-            // Turn start hi na ho to goal pause me na atke.
+            // If the turn never starts, the goal must not stay paused.
             if (!started) await resumeYieldedGoal();
             return;
           }
-        } else if (["aage chalao", "resume karo", "chalao"].includes(lower)) {
-          // Paused goal live nahi hota — list se sabse naya paused
-          // goal resume karo. Paused goal na ho to normal chat.
+        } else if (["aage chalao", "resume karo", "chalao", "continue", "resume"].includes(lower)) {
+          // A paused goal is not live — resume the newest paused
+          // goal from the list. No paused goal = normal chat.
           const list = await api.goals.list();
           const paused = list.goals.find((g) => g.status === "paused");
           if (paused) {
@@ -2115,15 +2118,15 @@ function AppMain() {
               {
                 role: "tool",
                 content: r.ok
-                  ? "Goal dobara chal raha hai — wahi se aage badha jahan ruka tha."
-                  : `Goal resume nahi ho paya (${r.error || "error"}). Goals page se resume kar sakte ho.`,
+                  ? "Goal is running again — it picked up where it left off."
+                  : `The goal could not be resumed (${r.error || "error"}). You can resume it from the Goals page.`,
               },
             ]);
             return;
           }
         }
       } catch {
-        // Goal check fail — normal chat chalega, dead-end nahi.
+        // Goal check failed — normal chat goes ahead, no dead end.
         yieldGoalRef.current = null;
       }
     }
@@ -2992,9 +2995,9 @@ function AppMain() {
           >
             {sidebarHidden || sidebarCollapsed ? "»" : "«"}
           </button>
-          {/* Teji 2026-12-17 22:48: top-left corner wala
-              teddy remove — Chat title waisa hi. Generating
-              wala teddy dock me rehta hai. */}
+          {/* Teji 2026-12-17 22:48: the top-left corner teddy
+              removed — Chat title as it was. The Generating
+              teddy stays in the dock. */}
           <h1>{headerTitle}</h1>
           <div className="header-actions">
             {skillId !== "" || skillOpen ? (
@@ -3322,7 +3325,7 @@ function AppMain() {
                         {m.content
                           .replace(/^\[Tool result[^\]]*\]\s*/, "")
                           .replace(
-                            /\s*Ab chat me seedha jawab do:[\s\S]*$/,
+                            /\s*(?:Ab chat me seedha jawab do|Now answer directly in chat):[\s\S]*$/,
                             "",
                           )}
                       </p>
@@ -3703,7 +3706,7 @@ function AppMain() {
                       )}
                       {m.missing_evidence && (
                         <p className="missing-note">
-                          Selected documents mein nahi mila — no sources cited.
+                          Not found in the selected documents — no sources cited.
                         </p>
                       )}
                       {m.citations_invalid && m.citations_invalid.length > 0 && (
@@ -3796,10 +3799,11 @@ function AppMain() {
                           </svg>
                         </button>
                         {/* Reply toggle (Teji, 2026-12-17 23:07):
-                            output ke end wala branch toggle gaya,
-                            uski jagah Reply — click par ek line ka
-                            quote box input ke upar, send par quote
-                            reference backend/agent context tak. */}
+                            the branch toggle at the end of the
+                            output is gone, Reply in its place — on
+                            click a one-line quote box above the
+                            input, on send the quote reference goes
+                            to the backend/agent context. */}
                         <button
                           type="button"
                           className="btn btn-sm msg-action-btn"
@@ -3852,10 +3856,10 @@ function AppMain() {
                           text that is still arriving. Part E G46: the
                           stream is a live region, so screen readers
                           hear the reply as it arrives. */}
-                      {/* Live text wahi Markdown render jo final
-                          message ka hai — streaming aur final ka
-                          visualization ek jaisa, badalta nahi.
-                          Teddy ab dock me Generating ke upar hai
+                      {/* Live text uses the same Markdown render as
+                          the final message — streaming and final
+                          look the same, no change. The teddy is now
+                          in the dock above Generating
                           (Teji 2026-12-17 22:44). */}
                       <div
                         style={{ marginTop: 8 }}
@@ -3941,18 +3945,18 @@ function AppMain() {
                 <div className="running running-dock-inner">
                   <div className="step">
                     {/* Teji 2026-12-18 01:10 (preview approved):
-                        asal healthy bear dheere asal chal se
-                        left se right — line/dots/labels nahi,
-                        nakli % nahi, asal stage floor + creep.
-                        Done par end par ruka bear + phoolon ki
-                        baarish. Stop emoji aur Generating text
-                        waisa hi. */}
-                    {/* Teji 01:28: teddy + stop wapas purani
-                        position par (#319) — Generating ke upar
-                        wali line, stop emoji bear ke right me
-                        chhota, dono ka bottom ek line par. Bear
-                        chhota shuru, dheere chalte hue ~3 guna
-                        bada (01:14/01:15), chal aur slow (01:28). */}
+                        the real healthy bear walks slowly with a
+                        real gait from left to right — no
+                        line/dots/labels, no fake %, the real stage
+                        floor + creep. On Done the bear stopped at
+                        the end + a shower of flowers. Stop emoji
+                        and Generating text as they were. */}
+                    {/* Teji 01:28: teddy + stop back at the old
+                        position (#319) — the line above Generating,
+                        stop emoji small to the bear's right, both
+                        bottoms on one line. Bear starts small,
+                        grows ~3x as it walks slowly (01:14/01:15),
+                        gait even slower (01:28). */}
                     <div className="generating-top">
                       <TeddyWalk
                         stage={celebrating ? "done" : running?.stage ?? "generating"}
@@ -3979,7 +3983,7 @@ function AppMain() {
                     </div>
                     <small>
                       {celebrating
-                        ? "Ho gaya 🎉"
+                        ? "Done 🎉"
                         : running?.status === "queued"
                           ? "Queued"
                           : "Working — the first answer can take a minute."}
@@ -4067,8 +4071,8 @@ function AppMain() {
                 ))}
                 {ollamaDown && (
                   <p className="error" role="alert">
-                    Ollama reachable nahi — chat band hai. Ollama start
-                    karo, phir try karo.
+                    Ollama is not reachable — chat is off. Start
+                    Ollama, then try again.
                   </p>
                 )}
                 {chat.length === 0 && !running && !ollamaDown && (
@@ -4158,9 +4162,9 @@ function AppMain() {
                             setPlusOpen(false);
                             setCameraOpen(true);
                           }}
-                          title="Camera kholo — live feed popup, permission browser maangega"
+                          title="Open camera — live feed popup, the browser will ask for permission"
                         >
-                          📷 Camera kholo
+                          📷 Open camera
                         </button>
                         <PromptLibrary
                           input={input}
@@ -4239,8 +4243,8 @@ function AppMain() {
                     type="button"
                     className="plus"
                     onClick={() => setCameraOpen(true)}
-                    aria-label="Camera kholo"
-                    title="Camera kholo — live feed popup me, permission browser maangega"
+                    aria-label="Open camera"
+                    title="Open camera — live feed popup, the browser will ask for permission"
                     style={{ alignSelf: "flex-end", flex: "none" }}
                   >
                     📷
@@ -4304,7 +4308,7 @@ function AppMain() {
                     }}
                     placeholder={
                       ollamaDown
-                        ? "Ollama reachable nahi — chat band hai"
+                        ? "Ollama is not reachable — chat is off"
                         : readOnly
                           ? "Old chat — read-only"
                           : "Ask Dot anything…"
@@ -4490,8 +4494,8 @@ function AppMain() {
       {/* Dot v2 lane H — in-app toasts (item 7.8): the delivery that
           always works, on every OS. Mounted once, at the app root. */}
       <ToastCenter />
-      {/* Forge progress (Teji 2026-12-16): gap fill hote waqt
-          top-middle compact popup, finish par vanish. */}
+      {/* Forge progress (Teji 2026-12-16): compact top-middle
+          popup while a gap is being filled, vanishes on finish. */}
       <ForgeProgressPopup />
       <FixBotCard
         onOpenApprovals={() => {
@@ -4500,10 +4504,10 @@ function AppMain() {
         }}
       />
       {/* Corner online light (Teji 2026-12-17): real /api/health
-          heartbeat, green/yellow/red, hamesha corner me. */}
+          heartbeat, green/yellow/red, always in the corner. */}
       <OnlineLight />
-      {/* Camera (Teji 2026-12-16): live feed sirf browser me;
-          Photo lo capture ko attachment preview banata hai. */}
+      {/* Camera (Teji 2026-12-16): live feed only in the browser;
+          Take photo turns the capture into an attachment preview. */}
       <CameraPopup
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}

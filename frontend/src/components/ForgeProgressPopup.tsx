@@ -2,18 +2,19 @@ import { useEffect, useRef, useState } from "react";
 
 /** Forge progress popup (Teji, 2026-12-16).
  *
- * Gap milte hi forge khud shuru hota hai (forge_bridge), par user ko
- * dikhta hi nahi tha kitna bana, kitna baki. Ye chhota compact popup
- * top-middle me aata hai: stage + percent + bar. User chahe to
- * minimize (chhoti pill) / maximize (poori detail) toggle kare.
- * Finish par "✅ Successfully finished · tested · production ready"
- * emoji ke saath dikhta hai, phir popup aur msg dono khud vanish.
- * Fail par ❌ wajah ke saath, wo bhi thodi der me vanish — popup
- * kabhi screen par atka nahi rehta.
+ * As soon as a gap is found the forge starts on its own
+ * (forge_bridge), but the user could not see how much was built
+ * and how much was left. This small compact popup appears
+ * top-middle: stage + percent + bar. The user can toggle minimize
+ * (small pill) / maximize (full detail). On finish "✅ Successfully
+ * finished · tested · production ready" shows with emoji, then
+ * both popup and msg vanish on their own. On failure ❌ with the
+ * reason, also vanishing after a little while — the popup never
+ * stays stuck on screen.
  *
- * Data: GET /api/forge/jobs har 2s poll (wahi loop jo chat se
- * shuru hota hai). Existing classes only, colours untouched —
- * bar currentColor se banti hai, nayi palette nahi. */
+ * Data: GET /api/forge/jobs polled every 2s (the same loop that
+ * starts from the chat). Existing classes only, colours untouched
+ * — the bar is made from currentColor, no new palette. */
 
 interface ForgeJob {
   id: string;
@@ -31,11 +32,11 @@ interface ForgeJob {
 const ACTIVE = ["queued", "running", "paused_yield"];
 const DONE = ["registered", "awaiting_opt_in", "failed",
   "aborted_restart"];
-// Finish msg kitni der dikhe, phir vanish (Teji: popup + msg dono).
+// How long the finish msg shows, then vanishes (Teji: popup + msg both).
 const SUCCESS_VANISH_MS = 6000;
 const FAIL_VANISH_MS = 12000;
-// Page reload ke baad purani finished job dobara na dikhe: sirf
-// taaza finish (60s ke andar) wala msg aata hai.
+// An old finished job must not show again after a page reload:
+// only a fresh finish (within 60s) msg appears.
 const FRESH_DONE_SECONDS = 60;
 
 function percent(job: ForgeJob): number {
@@ -45,20 +46,19 @@ function percent(job: ForgeJob): number {
 }
 
 function stageLabel(job: ForgeJob): string {
-  if (job.status === "registered") return "ho gaya";
-  if (job.status === "awaiting_opt_in") return "approval baki hai";
-  if (job.status === "failed") return "ruk gaya";
-  if (job.status === "paused_yield") return "paused — tumhara turn pehle";
-  return job.message || "forge chal raha hai";
+  if (job.status === "registered") return "done";
+  if (job.status === "awaiting_opt_in") return "approval pending";
+  if (job.status === "failed") return "stopped";
+  if (job.status === "paused_yield") return "paused — your turn first";
+  return job.message || "forge is running";
 }
 
 export default function ForgeProgressPopup() {
   const [jobs, setJobs] = useState<ForgeJob[]>([]);
   const [minimized, setMinimized] = useState(false);
-  // Vanish ho chuki job ids — dobara kabhi nahi dikhengi.
+  // Job ids that have vanished — they never show again.
   const [vanished, setVanished] = useState<Set<string>>(new Set());
   const timers = useRef<Map<string, number>>(new Map());
-  const lastJson = useRef("");
 
   useEffect(() => {
     let alive = true;
@@ -66,15 +66,9 @@ export default function ForgeProgressPopup() {
       fetch("/api/forge/jobs")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (!alive || !d) return;
-          // Flicker fix: same jobs par har 2s rerender band.
-          const next = d.jobs ?? [];
-          const json = JSON.stringify(next);
-          if (json === lastJson.current) return;
-          lastJson.current = json;
-          setJobs(next);
+          if (alive && d) setJobs(d.jobs ?? []);
         })
-        .catch(() => { /* popup chup rahe, chat kabhi na ruke */ });
+        .catch(() => { /* the popup stays quiet, the chat never stops */ });
     };
     poll();
     const id = window.setInterval(poll, 2000);
@@ -92,7 +86,7 @@ export default function ForgeProgressPopup() {
     return nowSeconds - (job.updated_at || 0) <= FRESH_DONE_SECONDS;
   });
 
-  // Finish dikhte hi vanish timer: success 6s, fail 12s.
+  // Vanish timer as soon as a finish shows: success 6s, fail 12s.
   useEffect(() => {
     for (const job of visible) {
       if (!DONE.includes(job.status)) continue;
@@ -112,7 +106,7 @@ export default function ForgeProgressPopup() {
 
   const active = visible.filter((j) => ACTIVE.includes(j.status));
   const headline = active.length > 0
-    ? `⚒️ Skill ban rahi hai · ${percent(active[0])}%`
+    ? `⚒️ Building a skill · ${percent(active[0])}%`
     : visible[0].status === "registered"
       ? "✅ Successfully finished"
       : "⚒️ Forge update";
@@ -157,8 +151,8 @@ export default function ForgeProgressPopup() {
         <button
           type="button"
           className="ghost"
-          aria-label={minimized ? "Forge popup bada karo"
-            : "Forge popup chhota karo"}
+          aria-label={minimized ? "Make the forge popup bigger"
+            : "Make the forge popup smaller"}
           aria-expanded={!minimized}
           onClick={() => setMinimized((m) => !m)}
           style={{ padding: "2px 8px", lineHeight: 1 }}
@@ -174,23 +168,23 @@ export default function ForgeProgressPopup() {
               ✅ Successfully finished · tested · production ready
               {job.skill_name ? ` — ${job.skill_name}` : ""} 🎉
               <br />
-              Gap fill ho gaya, ab wo task start kar sakta hu.
+              The gap is filled, now I can start that task.
             </p>
           ) : job.status === "awaiting_opt_in" ? (
             <p className="note" style={{ margin: 0 }}>
-              ✅ Tested, gates pass — register ke liye tumhara
-              approval baki hai{job.skill_name
+              ✅ Tested, gates pass — your approval to register
+              is pending{job.skill_name
                 ? ` (${job.skill_name})` : ""}.
             </p>
           ) : DONE.includes(job.status) ? (
             <p className="note" style={{ margin: 0 }}>
-              ❌ Skill nahi bani — {job.message}
+              ❌ The skill was not built — {job.message}
             </p>
           ) : (
             <>
               <p className="note" style={{ margin: 0 }}>
-                {stageLabel(job)} · {percent(job)}% ho gaya,{" "}
-                {100 - percent(job)}% baki
+                {stageLabel(job)} · {percent(job)}% done,{" "}
+                {100 - percent(job)}% left
                 {job.model_calls > 0
                   ? ` · try ${job.model_calls}` : ""}
               </p>

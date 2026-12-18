@@ -25,19 +25,19 @@ def _readme_skill_count() -> int:
     text = README.read_text(encoding="utf-8")
     matches = COUNT_RE.findall(text)
     assert matches, (
-        "README me canonical skill count nahi mila "
+        "No canonical skill count found in README "
         "(shape: **<number>-skill starter pack**). "
-        "Count hatana guard bypass hai — sahi number likho."
+        "Removing the count bypasses the guard — write the correct number."
     )
     assert len(matches) == 1, (
-        f"README me skill count {len(matches)} jagah hai {matches}; "
-        "ek hi canonical jagah rakho, warna drift chhup jata hai."
+        f"README skill count appears in {len(matches)} places {matches}; "
+        "keep one canonical place, or drift hides."
     )
     return int(matches[0])
 
 
 def _code_skill_count() -> int:
-    assert SKILLS_DIR.is_dir(), f"skills dir gayab: {SKILLS_DIR}"
+    assert SKILLS_DIR.is_dir(), f"skills dir missing: {SKILLS_DIR}"
     return len(sorted(SKILLS_DIR.glob("*.json")))
 
 
@@ -45,7 +45,7 @@ def test_readme_skill_count_matches_code():
     readme_count = _readme_skill_count()
     code_count = _code_skill_count()
     assert readme_count == code_count, (
-        f"README jhooth: README bolta hai {readme_count} skills, "
-        f"code me backend/ora_dot/skills/*.json = {code_count}. "
-        "README ka number sach karo (ya skill add/remove ka kaaran likho)."
+        f"README is wrong: README says {readme_count} skills, "
+        f"code has backend/ora_dot/skills/*.json = {code_count}. "
+        "Make the README number true (or write why a skill was added/removed)."
     )

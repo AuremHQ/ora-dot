@@ -161,7 +161,7 @@ def validate_manifest(data) -> dict:
     unknown = set(data) - _ALLOWED_FIELDS
     _require(not unknown,
              f"unknown manifest field(s) {sorted(unknown)} — "
-             "manifest me sirf ghoshit fields honge")
+             "only declared fields are allowed in the manifest")
 
     name = data.get("name")
     _require(isinstance(name, str) and _NAME_RE.match(name or ""),
@@ -174,13 +174,13 @@ def validate_manifest(data) -> dict:
     _require(isinstance(description, str) and description.strip(),
              "description is required")
     _require(len(description) <= MAX_DESCRIPTION_CHARS,
-             f"description {MAX_DESCRIPTION_CHARS} chars se lambi "
-             "nahi hogi (P13 cap)")
+             f"description {MAX_DESCRIPTION_CHARS} chars; it must not be longer "
+             "(P13 cap)")
 
     trigger = data.get("trigger")
     _require(isinstance(trigger, dict), "trigger must be an object")
     _require(set(trigger) <= {"keywords", "examples"},
-             "trigger me sirf keywords/examples honge")
+             "trigger may only contain keywords/examples")
     keywords = trigger.get("keywords")
     _require(isinstance(keywords, list) and keywords
              and all(isinstance(k, str) and k.strip() for k in keywords),

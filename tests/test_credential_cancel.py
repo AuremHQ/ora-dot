@@ -1,7 +1,7 @@
 """CV-6: cancelling the credential card is graceful. First cancel: Dot
-asks "bina token ke jaari rakhun ya wait karun?". Second cancel for the
+asks "continue without a token or wait?". Second cancel for the
 same service in the same chat: the service is marked skip, the chat gets
-the summary line "token missing — ye kaam skip", and that service's tools
+the summary line "token missing — skipping this work", and that service's tools
 (and a new card for it) are skipped without a call."""
 
 import json
@@ -69,11 +69,11 @@ def test_first_cancel_asks_what_to_do(tmp_path):
     cid, card = _open(c, h)
     r = _cancel(c, h, cid, card).json()
     assert r["ok"] is True and r["cancels"] == 1 and r["skipped"] is False
-    assert "bina token ke jaari rakhun ya wait karun?" in r["message"]["content"]
+    assert "continue without a token or wait?" in r["message"]["content"]
     assert "github" in r["message"]["content"].lower()
     last = _messages(c, h, cid)[-1]
     assert last["role"] == "assistant"
-    assert "wait karun" in last["content"]
+    assert "or wait?" in last["content"]
 
 
 def test_second_cancel_marks_skip_and_says_so(tmp_path):
@@ -82,7 +82,7 @@ def test_second_cancel_marks_skip_and_says_so(tmp_path):
     _cancel(c, h, cid, card)
     r = _cancel(c, h, cid, card).json()
     assert r["cancels"] == 2 and r["skipped"] is True
-    assert "token missing — ye kaam skip" in r["message"]["content"]
+    assert "token missing — skipping this work" in r["message"]["content"]
     row = c.app.state.db.query_one(
         "SELECT skipped FROM credential_skip WHERE conversation_id = ? "
         "AND service = ?", (cid, "github"))
@@ -134,7 +134,7 @@ def test_skipped_service_makes_no_new_card_and_no_call(tmp_path, fake):
                    {"service": "github", "kind": "pat"}, gate=_gate(cid))
     assert ask["ok"] is False and ask["skipped"] is True
     assert "credential_request" not in ask
-    assert "token missing — ye kaam skip" in ask["error"]
+    assert "token missing — skipping this work" in ask["error"]
     use = run_tool(app.db, app.settings, "github_list_repos", {},
                    gate=_gate(cid))
     assert use["skipped"] is True and fake.calls == []

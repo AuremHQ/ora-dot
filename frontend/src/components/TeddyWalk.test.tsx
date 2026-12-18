@@ -22,22 +22,22 @@ function pos() {
   return Number(bear().dataset.pos);
 }
 
-describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
-  it("asal bear asset hai — icon/emoji nahi, transparent webp embed", () => {
+describe("TeddyWalk (real bear, Teji 2026-12-18)", () => {
+  it("real bear asset — no icon/emoji, transparent webp embed", () => {
     render(<TeddyWalk stage="generating" />);
     expect(bear().src.startsWith("data:image/webp;base64,")).toBe(true);
     expect(bear().src).not.toContain("icon-192");
     expect(bear().alt).toBe("");
   });
 
-  it("neeche line, dots, labels kuch nahi", () => {
+  it("no line, dots or labels underneath", () => {
     const { container } = render(<TeddyWalk stage="generating" />);
     expect(container.querySelector(".teddy-track-line")).toBeNull();
     expect(container.querySelector(".teddy-dot")).toBeNull();
-    expect(container.textContent).not.toMatch(/Queued|Soch raha|%/);
+    expect(container.textContent).not.toMatch(/Queued|Thinking|%/);
   });
 
-  it("stage floor asal stage par hai, nakli % nahi", () => {
+  it("stage floor follows the real stage, no fake %", () => {
     expect(stageFloor("queued")).toBeLessThan(stageFloor("reading"));
     expect(stageFloor("reading")).toBeLessThan(stageFloor("generating"));
     expect(stageFloor("generating")).toBeLessThan(stageFloor("verifying"));
@@ -46,7 +46,7 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
     expect(pos()).toBe(stageFloor("queued"));
   });
 
-  it("stage aane par bear dheere aage badhta hai, jump nahi, peeche nahi", () => {
+  it("as stages arrive the bear moves forward slowly, no jump, never backwards", () => {
     vi.useFakeTimers();
     const { rerender } = render(<TeddyWalk stage="generating" />);
     const before = pos();
@@ -70,7 +70,7 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
     expect(pos()).toBeGreaterThanOrEqual(stageFloor("verifying"));
   });
 
-  it("lambi task me dheere creep karta hai, end se pehle nahi pahunchta", () => {
+  it("on a long task it creeps slowly and does not reach the end early", () => {
     vi.useFakeTimers();
     render(<TeddyWalk stage="generating" />);
     const start = pos();
@@ -88,7 +88,7 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
     expect(pos()).toBeLessThan(92);
   });
 
-  it("done par bear end par rukta hai (still) aur phool barste hain", () => {
+  it("on done the bear stops at the end (still) and flowers rain down", () => {
     render(<TeddyWalk stage="done" done />);
     expect(pos()).toBe(92);
     expect(bear().dataset.still).toBe("true");
@@ -96,7 +96,7 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
     expect(shower.textContent).toMatch(/🌸|🌼|🌺/);
   });
 
-  it("start size Generating text jitna chhota, end par ~3 guna bada (Teji 01:14)", () => {
+  it("start size as small as the Generating text, ~3x bigger at the end (Teji 01:14)", () => {
     vi.useFakeTimers();
     const { rerender } = render(<TeddyWalk stage="queued" />);
     const startSize = Number(bear().dataset.size);
@@ -116,14 +116,14 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
     expect(endSize / startSize).toBeLessThanOrEqual(3.3);
   });
 
-  it("fail/cancel par phool nahi barste", () => {
+  it("no flowers rain on fail/cancel", () => {
     const { rerender } = render(<TeddyWalk stage="error" />);
     expect(screen.queryByTestId("flower-shower")).toBeNull();
     rerender(<TeddyWalk stage="cancelled" />);
     expect(screen.queryByTestId("flower-shower")).toBeNull();
   });
 
-  it("reduced-motion par still image, creep band", () => {
+  it("reduced-motion: still image, creep off", () => {
     window.matchMedia = ((q: string) => ({
       matches: q.includes("reduced-motion"),
       media: q,

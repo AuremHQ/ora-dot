@@ -164,7 +164,7 @@ def test_deadline_task_continues_without_skill_then_notifies(tmp_path):
     seen = loop.wait(job["id"], timeout=5)
     assert seen["status"] == "running"
     assert seen["task_continues_without_skill"] is True
-    assert "bina skill" in seen["message"]
+    assert "without the skill" in seen["message"]
     gate.set()
     assert loop.wait(job["id"], 30)["status"] == "registered"
     assert notified and notified[-1]["id"] == job["id"]

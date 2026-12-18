@@ -1,9 +1,8 @@
 """Lane 2: Fix Bot visible status card — GET /api/fix-bot/status.
 
-Chain: fix bot event (fix_bot.record/update) -> per-user API ->
-chat card. Card sirf usi user ko jahan gap mila (Teji Dec 17):
-member ko sirf apne scope ke events, owner-scope event member ko
-kabhi nahi; unauthenticated -> 401.
+Chain: fix bot event (fix_bot.record/update) -> owner-only API ->
+chat card. Member must never see it (404, no existence leak, same
+as sentinel_api._require_owner); unauthenticated -> 401.
 """
 import sys
 from pathlib import Path
@@ -64,7 +63,7 @@ def test_empty_events_for_desktop(tmp_path):
 
 def test_owner_sees_recorded_events(tmp_path):
     ev = fix_bot.record(tool="browser", title="Browser fail",
-                        step="retry kar raha hai", status="fixing",
+                        step="retrying", status="fixing",
                         detail="timeout")
     client = make_client(tmp_path)
     r = client.get("/api/fix-bot/status",
@@ -75,7 +74,7 @@ def test_owner_sees_recorded_events(tmp_path):
     assert events[0]["id"] == ev["id"]
     assert events[0]["tool"] == "browser"
     assert events[0]["title"] == "Browser fail"
-    assert events[0]["step"] == "retry kar raha hai"
+    assert events[0]["step"] == "retrying"
     assert events[0]["status"] == "fixing"
     assert events[0]["detail"] == "timeout"
     assert isinstance(events[0]["ts"], (int, float))
@@ -83,25 +82,24 @@ def test_owner_sees_recorded_events(tmp_path):
 
 def test_update_moves_event_to_fixed(tmp_path):
     ev = fix_bot.record(tool="shell", title="Shell error",
-                        step="dekh raha hai", status="caught")
-    fix_bot.update(ev["id"], status="fixed", step="ho gaya")
+                        step="looking into it", status="caught")
+    fix_bot.update(ev["id"], status="fixed", step="done")
     client = make_client(tmp_path)
     r = client.get("/api/fix-bot/status")
     assert r.status_code == 200, r.text
     events = r.json()["events"]
     assert len(events) == 1
     assert events[0]["status"] == "fixed"
-    assert events[0]["step"] == "ho gaya"
+    assert events[0]["step"] == "done"
 
 
-def test_member_never_sees_owner_card(tmp_path):
+def test_member_gets_404_no_leak(tmp_path):
     fix_bot.record(tool="browser", title="secret-ish title",
                    step="fixing", status="fixing", detail="hidden")
     client = make_client(tmp_path)
     r = client.get("/api/fix-bot/status",
                    headers=_headers(client, "member-session"))
-    assert r.status_code == 200, r.text
-    assert r.json() == {"events": []}
+    assert r.status_code == 404, r.text
     assert "secret-ish" not in r.text
     assert "hidden" not in r.text
 

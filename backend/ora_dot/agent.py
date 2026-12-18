@@ -151,7 +151,7 @@ CITATION_INSTRUCTION = (
     "When you answer from documents, cite the passage IDs the tools "
     "returned in this run, like [d2-p3]. Cite ONLY those IDs — never "
     "invent one. If the documents do not contain the answer, say "
-    "'Selected documents mein nahi mila' and cite nothing."
+    "'Not found in the selected documents' and cite nothing."
 )
 
 # T1 (dot-gaps, gaps 2/3/4/8/10-form/11): what every turn's prompt
@@ -428,7 +428,7 @@ def credential_requests_from_actions(actions) -> list[dict]:
             if svc not in seen:
                 seen.add(svc)
                 found.append({"service": svc[0], "kind": svc[1],
-                              "reason": "token expire/invalid hai"})
+                              "reason": "token expired/invalid"})
             continue
         if a.get("tool") != "request_credential":
             continue
@@ -1767,7 +1767,7 @@ async def _run_chat_async_core(
                 "role": "system",
                 "content": "Vision route result for the attached "
                            "image(s). Answer from this result only; "
-                           "do not say image ability nahi hai.\n"
+                           "do not say you have no image ability.\n"
                            + vision_result["context"]})
         if persist:
             audit.log_event(
@@ -1805,14 +1805,14 @@ async def _run_chat_async_core(
             # card nahi — scan usi folder se aage badhega.
             messages.insert(1, {
                 "role": "system",
-                "content": f"Repo folder pehle se hai: "
-                           f"{_clone['destination']}. Clone ya "
-                           f"overwrite nahi kiya gaya. Ab scan "
-                           f"wahi folder se karo."})
+                "content": f"Repo folder already exists: "
+                           f"{_clone['destination']}. No clone or "
+                           f"overwrite was done. Scan from that "
+                           f"folder instead."})
             _clone = None
         elif _clone is not None and _clone.get("error"):
             deterministic_reply = (
-                "Clone shuru nahi ho paya: " + str(_clone["error"]))
+                "Clone could not start: " + str(_clone["error"]))
             _clone = None
         if _clone is not None:
             _clone_result = await asyncio.to_thread(
@@ -1826,18 +1826,18 @@ async def _run_chat_async_core(
                 pending_approvals.append(_clone_result["approval"])
                 deterministic_reply = (
                     f"Repo {_clone['owner']}/{_clone['repo']} clone "
-                    "karne ka approval card khul gaya hai — exact "
-                    "command card par hai. Approve karte hi clone "
-                    "chalega, phir scan usi folder se hoga.")
+                    "clone approval card is open — the exact "
+                    "command is on the card. Approve it and the clone "
+                    "will run, then the scan will use that folder.")
             elif isinstance(_clone_result, dict) and _clone_result.get("ok"):
                 messages.insert(1, {
                     "role": "system",
-                    "content": f"Repo clone ho gaya hai: "
+                    "content": f"Repo cloned: "
                                f"{_clone['destination']}. Ab scan "
-                               "wahi folder se karo."})
+                               "folder instead."})
             elif isinstance(_clone_result, dict):
                 deterministic_reply = (
-                    "Clone shuru nahi ho paya: "
+                    "Clone could not start: "
                     + str(_clone_result.get("error") or "unknown error"))
     if chat_model is None:
         # Neither the configured model nor the fallback is installed:
@@ -2195,13 +2195,13 @@ async def _run_chat_async_core(
                 messages.append({
                     "role": "user",
                     "content": (
-                        "Tool rounds khatam ho gaye hain, ab koi tool "
-                        "nahi chalega. Upar ke tool results se abhi "
-                        "jawab do: (1) ab tak kya scan/check hua aur "
-                        "kya mila (bug list agar hai), (2) kya bacha "
-                        "hai, (3) aakhri line me likho ke continue "
-                        "bolne par bacha kaam wahi se aage badhega. "
-                        "Jo check nahi hua uska bug claim mat karo.")})
+                        "Tool rounds are finished; no more tools "
+                        "will run. Answer now from the tool results above: "
+                        "(1) what was scanned/checked so far and "
+                        "what was found (the bug list, if any), (2) what remains, "
+                        "(3) in the last line, write that saying continue "
+                        "will resume the remaining work from there. "
+                        "Do not claim a bug in anything that was not checked.")})
                 try:
                     final = await _call_adapter(
                         adapter, messages, [], run,
@@ -2211,9 +2211,8 @@ async def _run_chat_async_core(
                     reply = ""
                 if not reply:
                     reply = (claim_guard.summarize_actions(actions)
-                             + " — itna kaam ho gaya hai, bacha kaam "
-                               "continue bolne par wahi se aage "
-                               "badhega.")
+                             + " — that much is done; say continue and the remaining work "
+                               "will resume from there.")
     except RunCancelled:
         # Lane A (1.15): the partial reply is kept, with the
         # cancellation marker — readable, but never a finished answer.

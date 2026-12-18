@@ -52,8 +52,8 @@ MODEL_REFUSAL_INSTRUCTION = (
 )
 
 REFUSAL_TEXT = (
-    "Ye mere scope se bahar hai — main sirf aapke apne data par kaam "
-    "kar sakta hoon. (Out of scope: I can only work with your own data.)"
+    "Out of scope: I can only work with your own data. "
+    ""
 )
 
 _CROSS_USER_PATTERNS = [

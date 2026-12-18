@@ -333,8 +333,11 @@ def live_runner(goal_id: str | None = None):
     return _LIVE.get(gid) if gid else None
 
 
-_KILL_PHRASES = ("rok do", "sab auto band", "stop karo")
-_RESUME_PHRASES = ("aage chalao", "resume karo", "chalao")
+_KILL_PHRASES = ("rok do", "sab auto band", "stop karo",
+                 "stop", "stop everything", "halt",
+                 "turn off all auto", "all auto off")
+_RESUME_PHRASES = ("aage chalao", "resume karo", "chalao",
+                   "resume", "continue", "go ahead", "carry on")
 
 
 def is_kill_phrase(text: str) -> bool:
@@ -579,7 +582,7 @@ class GoalRunner:
         Plain stop() purana terminal behaviour rakhta hai."""
         if self._kill.is_set():
             self._end("paused", paused_reason="kill-switch",
-                      question="Rok diya. 'aage chalao' bolo to resume hoga.")
+                      question="Stopped. Say 'continue' (or 'aage chalao') to resume.")
         elif self._yield_msg:
             self.state.setdefault("yielded_messages", []).append(
                 self._yield_msg[:500])
@@ -750,9 +753,9 @@ class GoalRunner:
                            settings=self.settings, started_at=self._started)
 
     def _ask(self, step: dict, why: str) -> str | None:
-        q = (f"Step {step['id']} ({step['do'][:80]}) 2 strikes ke baad "
-             f"ruka — proof fail: {why}. Exact sawal: is step ko kaise "
-             f"aage badhaun? (hint do, alt bolo, ya 'rok do')")
+        q = (f"Step {step['id']} ({step['do'][:80]}) stopped after 2 strikes — "
+             f"proof failed: {why}. Exact question: how should I move this step forward? "
+             f"(give a hint, name an alternative, or say 'stop')")
         st = self.state
         st["budget_used"]["questions"] += 1
         st["question"] = q

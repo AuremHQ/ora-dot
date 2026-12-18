@@ -24,11 +24,6 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type VoiceSettings } from "../api/client";
 import { useLiveVoice } from "../hooks/useLiveVoice";
-import {
-  dictationErrorMessage,
-  dictationLang,
-  shouldRetryDictation,
-} from "../hooks/dictation";
 
 /* Minimal speech-recognition typing (same shape as VoicePane — the
  * prefixed constructor is not in the TS DOM lib). */
@@ -115,8 +110,6 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
   const [dictationError, setDictationError] = useState("");
   const [jarvisNote, setJarvisNote] = useState("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const dictationStoppedRef = useRef(false);
-  const dictationFinalRef = useRef(false);
   const pttSupported = speechRecognitionCtor() !== null;
 
   const live = useLiveVoice({
@@ -141,44 +134,37 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
   }, [liveActive, props]);
 
   const stopDictation = () => {
-    dictationStoppedRef.current = true;
     recognitionRef.current?.stop();
   };
 
-  // One listening window. Chrome fires no-speech after a few
-  // seconds of silence (its timeout, not configurable) — retry
-  // with a fresh window instead of dying on the first silence.
-  const startDictation = (attempt: number) => {
+  const toggleDictation = () => {
+    if (dictating) {
+      stopDictation();
+      return;
+    }
     const Ctor = speechRecognitionCtor();
-    if (!Ctor) return;
+    if (!Ctor || recognitionRef.current) return;
+    setDictationError("");
+    setInterim("");
     const rec = new Ctor();
-    rec.lang = dictationLang(settings?.asr_language);
+    rec.lang = settings?.asr_language ?? "en-IN";
     rec.interimResults = true;
     rec.continuous = false;
     rec.onstart = () => setDictating(true);
     rec.onend = () => {
-      if (recognitionRef.current !== rec) return;
       setDictating(false);
       recognitionRef.current = null;
     };
     rec.onerror = (e) => {
-      if (
-        shouldRetryDictation(
-          e.error,
-          attempt,
-          dictationFinalRef.current,
-          dictationStoppedRef.current,
-        )
-      ) {
-        setInterim("Sun raha hoon… bolo");
-        startDictation(attempt + 1);
-        return;
-      }
-      if (recognitionRef.current === rec) recognitionRef.current = null;
       setDictating(false);
-      setInterim("");
-      const msg = dictationErrorMessage(e.error);
-      if (msg) setDictationError(msg);
+      recognitionRef.current = null;
+      if (e.error === "not-allowed") {
+        setDictationError(
+          "Mic blocked — allow microphone access for this page, then try again.",
+        );
+      } else if (e.error !== "aborted") {
+        setDictationError(`Dictation failed: ${e.error}.`);
+      }
     };
     rec.onresult = (e) => {
       let interimText = "";
@@ -191,7 +177,6 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
       }
       setInterim(interimText);
       if (finalText.trim()) {
-        dictationFinalRef.current = true;
         setInterim("");
         props.onDictated(finalText.trim());
       }
@@ -200,26 +185,9 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
     try {
       rec.start();
     } catch (err: unknown) {
-      if (recognitionRef.current === rec) recognitionRef.current = null;
-      setDictating(false);
-      setDictationError(
-        `Dictation start nahi hua (${String(err)}) — Dobara try karo.`,
-      );
+      recognitionRef.current = null;
+      setDictationError(`Could not start dictation: ${String(err)}`);
     }
-  };
-
-  const toggleDictation = () => {
-    if (dictating) {
-      stopDictation();
-      return;
-    }
-    if (recognitionRef.current) return;
-    setDictationError("");
-    setInterim("Sun raha hoon… bolo");
-    dictationStoppedRef.current = false;
-    dictationFinalRef.current = false;
-    setDictating(true);
-    startDictation(0);
   };
 
   const typeInstead = () => {
@@ -240,9 +208,10 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
     }
     if (!engineAvailable) {
       setJarvisNote(
-        "Jarvis talk abhi nahi chal sakta — local speech engine " +
-          "(whisper + Piper) PC pe installed nahi hai. Engine lagne " +
-          "par yehi toggle live P2P talk shuru karega.",
+        "Jarvis talk cannot run yet — the local speech engine " +
+          "(whisper + Piper) is not installed on the PC. Once the " +
+          "engine is installed, this same toggle will start live " +
+          "P2P talk.",
       );
       return;
     }
@@ -259,8 +228,8 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
         liveActive
           ? "Jarvis P2P realtime talk is live — tap to end"
           : engineAvailable
-            ? "Jarvis P2P realtime talk — bolo, Dot bol ke jawab dega, beech me tok bhi sakte ho"
-            : "Jarvis P2P realtime talk — engine abhi installed nahi hai"
+            ? "Jarvis P2P realtime talk — speak, Dot answers out loud, and you can interrupt it"
+            : "Jarvis P2P realtime talk — the engine is not installed yet"
       }
       aria-label="Jarvis P2P realtime talk"
       aria-pressed={liveActive}
@@ -360,12 +329,7 @@ export default function ComposerVoice(props: ComposerVoiceProps) {
       )}
       {interim && <p className="hint">Hearing: “{interim}”</p>}
       {dictationError && (
-        <p className="hint" role="alert">
-          {dictationError}{" "}
-          <button type="button" className="btn" onClick={toggleDictation}>
-            Dobara try karo
-          </button>
-        </p>
+        <p className="hint" role="alert">{dictationError}</p>
       )}
     </div>
   );

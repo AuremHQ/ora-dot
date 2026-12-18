@@ -172,21 +172,22 @@ export default function CredentialCard({
         setLocked(true);
         setError("");
       } else if (e instanceof Error && e.message.startsWith("HTTP ")) {
-        // Asli wajah dikhao (403/500/502 + server ki plain line) —
-        // generic message se Teji ko pata hi nahi chalta kya hua.
-        // Secret kabhi nahi: wajah me token ho to generic rakho.
+        // Show the real reason (403/500/502 + the server's plain
+        // line) — with a generic message Teji cannot tell what
+        // happened. Never the secret: if the reason contains the
+        // token, keep it generic.
         const detail = e.message.includes(secret) ? "" : e.message;
         setError(
           detail
-            ? `Could not save — Dot server ne mana kiya (${detail}). Token box me hi hai.`
-            : "Could not save — Dot server ne mana kiya. Token box me hi hai, dobara try karo.",
+            ? `Could not save — the Dot server refused it (${detail}). The token is still in the box.`
+            : "Could not save — the Dot server refused it. The token is still in the box, please try again.",
         );
       } else {
-        // Fetch hi nahi pahuncha: Dot band hai ya PC so raha hai.
+        // The fetch never arrived: Dot is off or the PC is asleep.
         setError(
-          "Could not save — Dot server tak baat nahi pahunchi. " +
-            "PC par Dot chalu hai ya nahi check karo, phir Save dabao. " +
-            "Token box me hi hai.",
+          "Could not save — could not reach the Dot server. " +
+            "Check whether Dot is running on the PC, then press Save. " +
+            "The token is still in the box.",
         );
       }
       return false;
@@ -296,8 +297,8 @@ export default function CredentialCard({
           {locked && (
             <div className="cred-locked" role="status">
               <p className="note">
-                🔒 Vault locked hai. Unlock karo — token yahi box me rahega,
-                dobara type nahi karna padega.
+                🔒 The vault is locked. Unlock it — the token stays in
+                this box, you will not have to type it again.
               </p>
               <button type="button" className="btn primary" disabled={busy} onClick={() => void unlockAndSave()}>
                 Unlock vault &amp; save

@@ -212,7 +212,7 @@ Section "ORA dot" SecMain
     DetailPrint "Registering the ORA Dot Watchdog task (auto-restart)..."
     ExecWait 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\watchdog.ps1" -Register' $0
     ${If} $0 != 0
-        DetailPrint "WARNING: watchdog task register nahi hua (code $0) - Dot crash ho to launcher dobara chalana padega."
+        DetailPrint "WARNING: watchdog task was not registered (code $0) - if Dot crashes, run the launcher again."
     ${EndIf}
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"

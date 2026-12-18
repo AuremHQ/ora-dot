@@ -54,7 +54,7 @@ def test_deploy_caller_flag_off_and_token_broker(db, tmp_path):
                           revert=lambda: calls.append("revert"),
                           token_provider=lambda: "tok-secret",
                           transport=lambda m, p, h: (_ for _ in ()).throw(
-                              AssertionError("flag OFF me canary nahi")))
+                              AssertionError("no canary when the flag is OFF")))
     assert r.status == "blocked-flag-off" and calls == []
     assert "tok-secret" not in json.dumps(r.digest)
 
@@ -81,9 +81,9 @@ def test_frontend_single_autonomy_namespace():
 
 
 def test_run_deploy_vault_token_join_live(db, tmp_path):
-    """Vault join: token_provider na do, sirf data_dir do — canary ko
-    desktop token header me mile, ledger/digest/result me kabhi nahi.
-    Transport fake hai, par token asli access.py wala hai (tmp data_dir)."""
+    """Vault join: pass no token_provider, only data_dir — the canary
+    gets the desktop token in its header, never in ledger/digest/result.
+    Transport is fake, but the token is the real access.py one (tmp data_dir)."""
     from ora_dot import access
     from ora_dot.autonomy_deploy import HttpResponse
 
@@ -102,7 +102,7 @@ def test_run_deploy_vault_token_join_live(db, tmp_path):
     assert r.status == "deployed", r.digest
     token = access.get_or_create_desktop_token(data_dir)
     assert token
-    assert seen, "canary chala hi nahi"
+    assert seen, "canary never ran"
     for _path, headers in seen:
         assert headers.get("Authorization") == f"Bearer {token}"
     ledger_text = (tmp_path / wiring.LEDGER_NAME).read_text(encoding="utf-8")
@@ -112,8 +112,8 @@ def test_run_deploy_vault_token_join_live(db, tmp_path):
 
 
 def test_desktop_token_provider_fresh_after_rotation(tmp_path):
-    """Provider har call par fresh token padhe — rotation ke baad purana
-    token canary me na jaye."""
+    """The provider reads a fresh token on every call — after rotation
+    the old token must not reach the canary."""
     from ora_dot import access
 
     provider = wiring.desktop_token_provider(tmp_path)
@@ -125,8 +125,8 @@ def test_desktop_token_provider_fresh_after_rotation(tmp_path):
 
 
 def test_loopback_transport_http_error_is_response_not_crash():
-    """401 = response (ALIVE signal), exception nahi; refused = OSError
-    (DEAD signal) — canary ka two-signal contract."""
+    """401 = response (ALIVE signal), not an exception; refused = OSError
+    (DEAD signal) — the canary two-signal contract."""
     import http.server
     import threading
 

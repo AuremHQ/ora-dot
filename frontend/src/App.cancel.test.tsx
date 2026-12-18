@@ -45,7 +45,7 @@ describe("App credential cancel (CV-6)", () => {
       },
       "/api/credentials/cancel": {
         ok: true, cancels: 1, skipped: false,
-        message: { id: 2, role: "assistant", content: "github ka token nahi diya — bina token ke jaari rakhun ya wait karun?" },
+        message: { id: 2, role: "assistant", content: "no GitHub token was given — continue without a token or wait?" },
       },
     });
     render(<App />);
@@ -54,7 +54,7 @@ describe("App credential cancel (CV-6)", () => {
     await waitFor(() => expect(calls.some((c) => c.path === "/api/credentials/cancel")).toBe(true));
     const sent = calls.find((c) => c.path === "/api/credentials/cancel")!;
     expect(sent.body).toEqual({ conversation_id: "c7", service: "github", card_id: 11 });
-    expect(await screen.findByText(/bina token ke jaari rakhun ya wait karun/)).toBeTruthy();
+    expect(await screen.findByText(/continue without a token or wait/)).toBeTruthy();
     expect(await screen.findByText(/Cancelled\. Dot is asking/i)).toBeTruthy();
   });
 

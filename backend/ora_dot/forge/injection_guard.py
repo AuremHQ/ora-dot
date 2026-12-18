@@ -48,9 +48,9 @@ def authorize_forge(source: str, user_task: str = "",
             "external_instruction_detected": detected,
             "failure": failures.describe(
                 failures.INJECTION_BLOCKED,
-                f"forge trigger source {source!r} hai, user nahi — "
-                "webpage/email/file ka instruction skill nahi "
-                "banwa sakta"),
+                f"forge trigger source {source!r} is not the user — "
+                "an instruction in a webpage/email/file cannot "
+                "create a skill"),
         }
     if not (user_task or "").strip():
         return {
@@ -58,7 +58,7 @@ def authorize_forge(source: str, user_task: str = "",
             "external_instruction_detected": detected,
             "failure": failures.describe(
                 failures.INJECTION_BLOCKED,
-                "user ka apna task khaali hai — sirf bahar ka text "
-                "forge trigger nahi kar sakta"),
+                "the user's own task is empty — outside text alone cannot "
+                "trigger the forge"),
         }
     return {"allowed": True, "external_instruction_detected": detected}

@@ -4,12 +4,12 @@ import App from "./App";
 import { installHealthyFetch } from "./test/mockFetch";
 
 // AUTONOMY A2 yield chat wire (Teji "continue" 2026-12-18):
-// goal chal raha ho aur Teji chat me message bheje to —
-// 1. POST /api/goals/message se goal pause (yield), note isi chat me.
-// 2. Jawab isi chat window me (normal chat run), user msg ek hi baar.
-// 3. Jawab ke baad goal resume, "dobara chal raha hai" note ek hi baar.
-// "rok do" = halt+save, chat run nahi. Paused goal par "aage chalao"
-// = resume, chat run nahi. Goal na ho to normal send bilkul pehle jaisa.
+// while a goal is running and Teji sends a chat message —
+// 1. POST /api/goals/message pauses the goal (yield), note in this chat.
+// 2. The answer lands in this chat window (normal chat run), user msg once.
+// 3. After the answer the goal resumes, "running again" note exactly once.
+// "rok do"/"stop" = halt+save, no chat run. On a paused goal,
+// "aage chalao"/"continue" = resume, no chat run. No goal = normal send.
 
 type Call = { path: string; method: string; body: Record<string, unknown> };
 
@@ -67,7 +67,7 @@ function installGoalFetch(opts: {
       return resp({
         run_id: "run-yield-1",
         status: "done",
-        result: { reply: "Yield jawab ye hai.", conversation_id: "tmp-c1" },
+        result: { reply: "This is the yield answer.", conversation_id: "tmp-c1" },
       });
     }
     return healthy(input as never, init as never);
@@ -86,7 +86,7 @@ describe("A2 yield chat wire", () => {
   beforeEach(() => window.localStorage.clear());
   afterEach(() => cleanup());
 
-  it("goal active + message: pause note, isi chat me jawab, phir resume note — sab ek-ek baar", async () => {
+  it("goal active + message: pause note, answer in this chat, then resume note — each exactly once", async () => {
     const calls = installGoalFetch({ active: "g1", action: "yield" });
     render(<App />);
     await sendText("mera sawal suno");
@@ -96,38 +96,60 @@ describe("A2 yield chat wire", () => {
     );
     const msg = calls.find((c) => c.path === "/api/goals/message")!;
     expect(msg.body.text).toBe("mera sawal suno");
-    // Order: message (pause) pehle, chat jawab beech me, resume sabse baad.
+    // Order: message (pause) first, chat answer in the middle, resume last.
     const order = calls.map((c) => c.path);
     expect(order.indexOf("/api/goals/message")).toBeLessThan(order.indexOf("/api/chat"));
     expect(order.indexOf("/api/chat")).toBeLessThan(order.indexOf("/api/goals/resume"));
     expect(calls.find((c) => c.path === "/api/goals/resume")!.body.goal_id).toBe("g1");
     expect(calls.filter((c) => c.path === "/api/goals/resume")).toHaveLength(1);
-    expect(await screen.findByText(/Yield jawab ye hai/)).toBeTruthy();
+    expect(await screen.findByText(/This is the yield answer/)).toBeTruthy();
     expect(screen.getAllByText(/mera sawal suno/)).toHaveLength(1);
-    expect(screen.getAllByText(/Goal pause kiya/)).toHaveLength(1);
-    expect(screen.getAllByText(/Goal dobara chal raha hai/)).toHaveLength(1);
+    expect(screen.getAllByText(/Goal paused/)).toHaveLength(1);
+    expect(screen.getAllByText(/Goal is running again/)).toHaveLength(1);
   });
 
-  it("'rok do': halt note, chat run nahi, resume nahi", async () => {
+  it("'rok do': halt note, no chat run, no resume", async () => {
     const calls = installGoalFetch({ active: "g1", action: "kill" });
     render(<App />);
     const input = await sendText("rok do");
-    expect(await screen.findByText(/Goal rok diya/)).toBeTruthy();
+    expect(await screen.findByText(/Goal stopped/)).toBeTruthy();
     expect(calls.some((c) => c.path === "/api/chat")).toBe(false);
     expect(calls.some((c) => c.path === "/api/goals/resume")).toBe(false);
     await waitFor(() => expect(input.value).toBe(""));
   });
 
-  it("paused goal + 'aage chalao': resume note, chat run nahi", async () => {
+  it("paused goal + 'aage chalao': resume note, no chat run", async () => {
     const calls = installGoalFetch({ active: null, pausedGoal: "g9" });
     render(<App />);
     await sendText("aage chalao");
-    expect(await screen.findByText(/Goal dobara chal raha hai/)).toBeTruthy();
+    expect(await screen.findByText(/Goal is running again/)).toBeTruthy();
     expect(calls.find((c) => c.path === "/api/goals/resume")!.body.goal_id).toBe("g9");
     expect(calls.some((c) => c.path === "/api/chat")).toBe(false);
   });
 
-  it("goal nahi: normal send, goals/message nahi jata", async () => {
+  it("'stop': halt note, no chat run, no resume", async () => {
+    const calls = installGoalFetch({ active: "g1", action: "kill" });
+    render(<App />);
+    const input = await sendText("stop");
+    expect(await screen.findByText(/Goal stopped/)).toBeTruthy();
+    expect(
+      calls.find((c) => c.path === "/api/goals/message")!.body.text,
+    ).toBe("stop");
+    expect(calls.some((c) => c.path === "/api/chat")).toBe(false);
+    expect(calls.some((c) => c.path === "/api/goals/resume")).toBe(false);
+    await waitFor(() => expect(input.value).toBe(""));
+  });
+
+  it("paused goal + 'continue': resume note, no chat run", async () => {
+    const calls = installGoalFetch({ active: null, pausedGoal: "g9" });
+    render(<App />);
+    await sendText("continue");
+    expect(await screen.findByText(/Goal is running again/)).toBeTruthy();
+    expect(calls.find((c) => c.path === "/api/goals/resume")!.body.goal_id).toBe("g9");
+    expect(calls.some((c) => c.path === "/api/chat")).toBe(false);
+  });
+
+  it("no goal: normal send, nothing goes to goals/message", async () => {
     const calls = installGoalFetch({ active: null });
     render(<App />);
     await sendText("normal sawal");

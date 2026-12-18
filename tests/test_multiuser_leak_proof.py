@@ -263,8 +263,8 @@ def test_leak_member_cannot_invite_or_admin(world):
 LIVE = os.environ.get("ORA_DOT_LEAK_PROOF_LIVE_URL", "").rstrip("/")
 
 
-@pytest.mark.skipif(not LIVE, reason="live URL set nahi "
-                    "(ORA_DOT_LEAK_PROOF_LIVE_URL) — merged build par chalao")
+@pytest.mark.skipif(not LIVE, reason="live URL not set "
+                    "(ORA_DOT_LEAK_PROOF_LIVE_URL) — run on the merged build")
 def test_leak_live_merged_build():
     """Merged build + asal tunnel par wahi matrix, sirf GET/galat
     login. Member account pehle se bana ho (env), owner bhi."""

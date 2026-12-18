@@ -201,7 +201,7 @@ export default function DocumentsPane({
     }
   }
 
-  // Open a document from a Chat source card ("Document kholo").
+  // Open a document from a Chat source card ("Open document").
   useEffect(() => {
     if (openDocId) {
       openDoc(openDocId);

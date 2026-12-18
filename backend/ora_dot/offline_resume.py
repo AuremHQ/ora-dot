@@ -236,7 +236,7 @@ class ResumeQueue:
                     if int(i.get("attempts") or 0) >= int(
                             i.get("max_attempts") or MAX_ATTEMPTS):
                         i["status"] = "failed"
-                        i["last_error"] = "attempts khatam (restart)"
+                        i["last_error"] = "attempts exhausted (restart)"
                     else:
                         i["status"] = "queued"
                         i["next_attempt_at"] = 0.0
@@ -281,8 +281,8 @@ class ResumeQueue:
                 if _is_stale(i, now):
                     i["status"] = "failed"
                     i["last_error"] = (
-                        "stale: 24h se zyada queued raha, resume "
-                        "expire kar diya (attempts "
+                        "stale: queued for over 24h, resume "
+                        "expired (attempts "
                         f"{int(i.get('attempts') or 0)})")
                     i["updated_at"] = _now_iso()
                     continue
@@ -311,14 +311,14 @@ def build_resume_note(item: dict) -> str:
     steps = (item.get("checkpoint") or {}).get("completed_steps") or []
     done = ""
     if steps:
-        done = (" Ye steps pehle hi ho chuke hain, inhe dobara mat "
-                "karna: " + "; ".join(str(s) for s in steps) + ".")
+        done = (" These steps are already done; do not repeat them: "
+                "" + "; ".join(str(s) for s in steps) + ".")
     return (
         "[Offline resume — not typed by the user] Connection/model "
-        "beech me ruk gaya tha, ab wapas online hai. Wahi kaam wahi "
-        f"se aage badhao jahan ruka tha. Original task: {item['task']}."
-        f"{done} Agar kisi step par approval card khule to wahi "
-        "rukna, gate bypass mat karna. Result isi chat me do.")
+        "stopped midway and is now back online. Continue the same work from "
+        f"where it stopped. Original task: {item['task']}."
+        f"{done} If an approval card opens at any step, stop there; "
+        "do not bypass the gate. Give the result in this chat.")
 
 
 class ResumeEngine:
@@ -376,7 +376,7 @@ class ResumeEngine:
                 try:
                     result = await self.executor(item)
                 except asyncio.CancelledError:
-                    self.queue.requeue(item["id"], "resume roka gaya")
+                    self.queue.requeue(item["id"], "resume was stopped")
                     raise
                 except (RuntimeError, OSError, ValueError, TypeError,
                         KeyError, AttributeError, sqlite3.Error,
@@ -392,8 +392,8 @@ class ResumeEngine:
                     # Card khula: kaam approval + AR-1 ke paas gaya.
                     self.queue.complete(
                         item["id"],
-                        note="approval card khula — approval resume "
-                             "aage badhayega")
+                        note="approval card opened — approval resume will "
+                             "carry it forward")
                     out["done"] += 1
                     self._audit("resume-approval", item)
                 elif result.get("ok"):
@@ -513,7 +513,7 @@ def classify_result(result) -> dict:
     retryable hai; approval card khula ho to gate ke paas gaya."""
     if not isinstance(result, dict):
         return {"ok": False, "retryable": False,
-                "error": "koi result nahi"}
+                "error": "no result"}
     if result.get("pending_approvals"):
         return {"ok": False, "approval_required": True,
                 "completed_steps": _completed_steps(result)}
@@ -524,7 +524,7 @@ def classify_result(result) -> dict:
                 "completed_steps": _completed_steps(result)}
     if result.get("status") == "cancelled":
         return {"ok": False, "retryable": False,
-                "error": "user ne roka"}
+                "error": "stopped by the user"}
     return {"ok": True, "completed_steps": _completed_steps(result)}
 
 
@@ -547,7 +547,7 @@ def note_run_terminal(app, run, result=None, error=None,
         for step in _completed_steps(result):
             queue.update_checkpoint(item["id"], completed_step=step)
         if cancelled:
-            queue.complete(item["id"], note="user ne roka")
+            queue.complete(item["id"], note="stopped by the user")
             return
         if error is not None:
             adapter = getattr(app.state, "adapter", None)
@@ -564,7 +564,7 @@ def note_run_terminal(app, run, result=None, error=None,
         if verdict.get("approval_required"):
             queue.complete(item["id"],
                            note="approval card khula — approval "
-                                "resume aage badhayega")
+                                "resume carry it forward")
         elif verdict.get("ok"):
             queue.complete(item["id"])
         elif verdict.get("retryable"):

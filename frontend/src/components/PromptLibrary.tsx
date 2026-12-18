@@ -107,7 +107,7 @@ export default function PromptLibrary({
                 onClick={() => void deletePrompt(p.id)}
                 aria-label={`Delete prompt ${p.title}`}
               >
-                {deleteArmed === p.id ? "Pakka delete?" : "✕"}
+                {deleteArmed === p.id ? "Really delete?" : "✕"}
               </button>
             </span>
           ))}

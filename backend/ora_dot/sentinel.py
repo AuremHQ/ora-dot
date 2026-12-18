@@ -455,20 +455,20 @@ class SentinelStore:
             self._save()
 
         reason = {
-            "job": "Reproduce ho gaya aur confirm bhi hai — job ban "
-                   "gaya, fix lane ka wait karega. Sentinel khud fix "
-                   "nahi karega.",
-            "watchlist": "Abhi pakka nahi hai — watchlist par rakha "
-                         "hai, dobara aaya to count badhega.",
-            "escalated": "Ye Teji wala area hai — report-only, "
-                         "sentinel haath nahi lagayega.",
-            "proposal": f"Ye {tag} khaana hai — code fix nahi, "
-                        "sirf proposal banega, Teji GO ke bina "
-                        "auto-fix nahi hoga.",
+            "job": "Reproduced and confirmed — a job was created; "
+                   "it will wait for the fix lane. Sentinel will not fix it itself."
+                   "",
+            "watchlist": "Not certain yet — kept on the watchlist; "
+                         "if it appears again the count will rise.",
+            "escalated": "This is Teji's area — report-only; "
+                         "sentinel will not touch it.",
+            "proposal": f"Ye {tag} bucket — not a code fix; "
+                        "only a proposal will be made, and without Teji's GO "
+                        "there will be no auto-fix.",
         }[disposition]
         if paused:
-            reason = ("Sentinel paused hai — sirf dekha, koi job "
-                      "nahi banaya.")
+            reason = ("Sentinel is paused — it only observed and created no job."
+                      "")
         result = {
             "disposition": disposition, "category": category,
             "triage_tag": tag,
@@ -501,7 +501,7 @@ class SentinelStore:
         """
         new_tag = str(new_tag or "").strip().upper()
         if new_tag not in TRIAGE_TAGS:
-            raise ValueError(f"tag inme se ho: {TRIAGE_TAGS}")
+            raise ValueError(f"tag must be one of: {TRIAGE_TAGS}")
         with self._fresh():
             record = self._state["records"].get(fp)
             if record is None:
@@ -571,7 +571,7 @@ class SentinelStore:
     def propose_noise(self, pattern, by):
         pattern = redact(str(pattern or "")).strip()[:200]
         if not pattern:
-            raise ValueError("pattern khali nahi ho sakta")
+            raise ValueError("pattern cannot be empty")
         by = str(by or "").strip().lower()
         with self._fresh():
             for entry in self._state["noise_approved"]:
@@ -597,14 +597,14 @@ class SentinelStore:
     def approve_noise(self, pattern, by="teji"):
         pattern = redact(str(pattern or "")).strip()[:200]
         if not pattern:
-            raise ValueError("pattern khali nahi ho sakta")
+            raise ValueError("pattern cannot be empty")
         by = str(by or "").strip().lower()
         if by != "teji":
             self._audit("approve_noise_refused", pattern, f"by={by}",
                         status="refused")
             return {"pattern": pattern, "status": "proposed",
                     "approved": False,
-                    "reason": "Noise approve sirf Teji kar sakta hai."}
+                    "reason": "Only Teji can approve noise."}
         with self._fresh():
             self._state["noise_proposed"] = [
                 e for e in self._state["noise_proposed"]
@@ -640,9 +640,9 @@ class SentinelStore:
                     f"paused={paused}")
         return {"paused": paused, "artifact_id": artifact_id,
                 "state": "WIRED",
-                "reason": ("Sentinel ruk gaya — ab sirf dekhega, "
-                           "job nahi banayega." if paused else
-                           "Sentinel phir chal pada.")}
+                "reason": ("Sentinel has stopped — now it will only observe and "
+                           "will not create jobs." if paused else
+                           "Sentinel is running again.")}
 
     # -- digest --
     def digest(self):
@@ -719,44 +719,44 @@ class SentinelStore:
         }
         if draft_ready:
             head = (
-                "Sentinel report — fix lane chala, draft taiyaar "
-                "hai (merge sirf Teji karega).\n"
+                "Sentinel report — the fix lane ran and a draft is ready "
+                "(only Teji will merge).\n"
                 f"Fixed: {len(draft_ready)} draft_ready — RED "
-                f"pehle fail, GREEN patch ke baad pass.\n")
+                f"failed first, GREEN passed after the patch.\n")
         elif fixes_attempted:
             head = (
-                "Sentinel report — fix lane chala, draft abhi "
-                "nahi bana.\n"
-                f"Fixed: 0 — {fixes_attempted} attempt hue, koi "
-                f"draft pass nahi hua.\n")
+                "Sentinel report — the fix lane ran, but no draft "
+                "was made yet.\n"
+                f"Fixed: 0 — {fixes_attempted} attempts were made and no "
+                f"draft passed.\n")
         else:
             head = (
-                "Sentinel report — sirf dekha hai, kuch fix nahi "
-                "kiya.\n"
-                "Fixed: 0 — observe-only hai, fix wala kaam abhi "
-                "nahi hua.\n")
+                "Sentinel report — it only observed and fixed nothing.\n"
+                ""
+                "Fixed: 0 — observe-only; the fix work has not "
+                "happened yet.\n")
         text = (
             head
-            + f"Waiting: {len(waiting)} job fix lane / Teji ka wait "
-            f"kar rahe hain.\n"
-            + (f"Proposals: {len(proposals)} non-CODE khaane "
-               f"(memory/skill/model) — sirf proposal, Teji GO "
-               f"ke bina auto-fix nahi.\n" if proposals else "")
-            + (f"Rocked: {len(rocked)} job pause — dusra root "
-               f"cause split ho gaya.\n" if rocked else "")
-            + f"Escalated: {len(escalated)} — ye Teji ko dekhna hai, "
-            f"sentinel haath nahi lagayega.\n"
-            f"Observed: {len(observed)} watchlist par hain, dobara "
-            f"aaye to count badhega.\n"
+            + f"Waiting: {len(waiting)} jobs are waiting for the fix lane / Teji.\n"
+            f""
+            + (f"Proposals: {len(proposals)} non-CODE buckets "
+               f"(memory/skill/model) — proposal only; without Teji's GO "
+               f"no auto-fix.\n" if proposals else "")
+            + (f"Rocked: {len(rocked)} jobs paused — a second root "
+               f"cause was split off.\n" if rocked else "")
+            + f"Escalated: {len(escalated)} — Teji needs to look at this; "
+            f"sentinel will not touch it.\n"
+            f"Observed: {len(observed)} are on the watchlist; if they appear again "
+            f"the count will rise.\n"
             f"Budget: total {budget['total_events']} events, "
             f"{budget['duplicates']} duplicate, "
-            f"paused={'haan' if budget['paused'] else 'nahi'}, "
-            f"fix attempts {fixes_attempted}, merge 0 (kabhi "
-            f"auto-merge nahi)."
+            f"paused={'yes' if budget['paused'] else 'no'}, "
+            f"fix attempts {fixes_attempted}, merges 0 (never "
+            f"auto-merge)."
             + (f"\n🔴 EVAL LOCK: {budget['eval_strikes']}/3 "
                f"strikes"
                + (f", auto-fix lane {budget['eval_lock_until']} "
-                  "tak band — reset sirf Teji"
+                  "until then — reset only by Teji"
                   if budget["eval_lock_until"] else "")
                if budget["eval_strikes"] else ""))
         return {"fixed": draft_ready, "waiting": waiting,

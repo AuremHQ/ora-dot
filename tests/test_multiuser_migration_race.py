@@ -306,7 +306,7 @@ def test_kill_mid_transaction_db_intact_then_resume(tmp_path):
             if lock.exists():
                 break
             threading.Event().wait(0.05)
-        assert lock.exists(), "child guard tak nahi pahuncha"
+        assert lock.exists(), "child never reached the guard"
         threading.Event().wait(1.0)             # txn ke beech me
     finally:
         proc.kill()

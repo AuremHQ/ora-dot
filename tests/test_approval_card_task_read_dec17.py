@@ -334,7 +334,7 @@ def test_e_resume_exception_writes_audit_row(tmp_path, monkeypatch):
     rows = db.query(
         "SELECT * FROM audit_events WHERE kind = 'approval' "
         "AND action LIKE 'resume%' AND status = 'failed'")
-    assert rows, "resume failure audit me aana chahiye, silent nahi"
+    assert rows, "resume failure must reach the audit, not stay silent"
 
 
 def test_e_frontend_resume_follow_not_blocked_by_running():

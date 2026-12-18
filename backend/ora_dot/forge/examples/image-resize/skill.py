@@ -14,11 +14,11 @@ from pathlib import Path
 def _resize_ppm(data: bytes, width: int, height: int) -> bytes:
     parts = data.split(None, 4)
     if len(parts) < 5 or parts[0] != b"P6":
-        raise ValueError("not a P6 PPM image (Pillow chahiye is format ke liye)")
+        raise ValueError("not a P6 PPM image (Pillow is needed for this format)")
     src_w, src_h, maxval = int(parts[1]), int(parts[2]), int(parts[3])
     pixels = parts[4]
     if maxval != 255 or len(pixels) < src_w * src_h * 3:
-        raise ValueError("unsupported PPM (maxval 255, pura pixel data chahiye)")
+        raise ValueError("unsupported PPM (maxval 255 and full pixel data required)")
     out = bytearray()
     for y in range(height):
         src_y = min(src_h - 1, y * src_h // height)
@@ -33,7 +33,7 @@ def run(payload, ctx):
     src = Path(payload["path"])
     width, height = int(payload["width"]), int(payload["height"])
     if width <= 0 or height <= 0:
-        raise ValueError("width/height positive chahiye")
+        raise ValueError("width/height must be positive")
     out_path = Path(payload.get("out_path")
                     or src.with_name(f"{src.stem}-{width}x{height}{src.suffix}"))
     try:

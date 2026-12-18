@@ -69,8 +69,8 @@ def _visible_detail(detail: Any) -> str:
             or "parsererror" in low \
             or "expectedexpression" in low \
             or "an expression was expected after" in low:
-        return ("command Windows par nahi chali — Dot ko wahi kaam "
-                "PowerShell me dobara likhna hoga")
+        return ("the command did not run on Windows — Dot has to "
+                "rewrite the same work in PowerShell")
     return text
 
 
@@ -120,11 +120,11 @@ def _note_parts(settings, row: Any, task: str = "",
                 if task else "")
              + f"Action: {action}. "
              f"{label}: {_short(detail, _MAX_RESULT)}. "
-             "Ab chat me seedha jawab do: asli task par ye result "
-             "batao, dobara wahi card mat kholo, raw JSON ya "
-             "template mat bhejo"
-             + (", aur user ne chat me print bola hai to jawab "
-                "chat me hi do, file/card nahi." if rejected
+             "Now answer directly in chat: report this result for the original task, "
+             "do not open the same card again, and do not send raw JSON or "
+             "a template"
+             + ("; and since the user asked for print in chat, answer "
+                "in chat itself, not as a file/card." if rejected
                 else "."))
     return (guard.mask_secrets(settings, visible)[:1500],
             guard.mask_secrets(settings, model)[:1500])

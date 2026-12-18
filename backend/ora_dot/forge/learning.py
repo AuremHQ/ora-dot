@@ -197,8 +197,8 @@ class LearningStore:
             newer = False
         if not newer:
             raise LearningError(
-                f"repair version {new_version!r} purane "
-                f"{entry['version']!r} se bada hona chahiye")
+                f"repair version {new_version!r} must be greater than the old "
+                f"{entry['version']!r}")
         self._remember_version(name, entry["version"], "pre-repair")
         updated = self.registry.update_version(name, manifest_data)
         self._remember_version(name, updated["version"], note)
@@ -303,7 +303,7 @@ class LearningStore:
             })
         return {
             "kind": "capability_summary",
-            "title": "Main kya kar sakta hun (forged skills)",
+            "title": "What I can do (forged skills)",
             "skills": skills,
             "disabled_count": disabled,
         }

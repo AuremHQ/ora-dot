@@ -1,9 +1,9 @@
 # resize-image (Darja 2 example, F4)
 
-Write/transform forged skill ka example: image file ko naye
-width/height par resize karke nayi file likhti hai. Medium risk
-hai, isiliye register hone se pehle code-diff approval card (P2)
-aur Teji ka GO (P9) lazmi hai — description-only approve nahi chalega.
+Example of a write/transform forged skill: it resizes an image file to a new
+width/height and writes a new file. It is medium risk,
+so before registering it needs a code-diff approval card (P2)
+and Teji's GO (P9) — description-only approval will not do.
 
-Pillow (pinned whitelist dependency) mile to PNG/JPG; warna
-stdlib PPM path. Venv/disk had P18: per-skill 200 MB, global 5 GB.
+With Pillow (pinned whitelist dependency) PNG/JPG work; otherwise
+the stdlib PPM path. Venv/disk limit P18: per-skill 200 MB, global 5 GB.

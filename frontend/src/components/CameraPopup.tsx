@@ -2,15 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Camera popup (Teji, 2026-12-16).
  *
- * Chat ke camera button par compact popup khulta hai, browser
- * permission maangta hai (getUserMedia), live feed popup me
- * dikhta hai. Photo lo = capture chat me attachment preview ban
- * jata hai (wahi route jo file attach karta hai). Band karo =
- * har track stop, camera light band.
+ * A compact popup opens from the chat camera button, the browser
+ * asks for permission (getUserMedia), the live feed shows in the
+ * popup. Take photo = the capture becomes an attachment preview
+ * in the chat (the same route a file attach takes). Close =
+ * every track stops, camera light off.
  *
- * Privacy sach: feed sirf user ke browser me rehta hai, server
- * par stream nahi jata; photo sirf user ke click par chat me
- * attach hota hai. Existing classes only, colours untouched. */
+ * Privacy truth: the feed stays only in the user's browser, no
+ * stream goes to the server; a photo attaches to the chat only on
+ * the user's click. Existing classes only, colours untouched. */
 
 type CamState =
   | "asking"
@@ -23,21 +23,21 @@ type CamState =
 
 const ERROR_TEXT: Record<string, string> = {
   denied:
-    "Camera permission nahi mili. Browser ke address bar me " +
-    "camera/lock icon par click karke Allow karo, phir " +
-    "“Dobara try karo” dabao.",
+    "Camera permission was not given. Click the camera/lock " +
+    "icon in the browser address bar and choose Allow, then " +
+    "press “Try again”.",
   notfound:
-    "Is device par camera nahi mila. Camera laga hai to " +
-    "check karke “Dobara try karo” dabao.",
+    "No camera found on this device. If a camera is connected, " +
+    "check it and press “Try again”.",
   insecure:
-    "Camera sirf secure (https) page par khulta hai. Dot ko " +
-    "https://dot.auremcto.com par kholo, phir camera dabao.",
+    "The camera only opens on a secure (https) page. Open Dot " +
+    "at https://dot.auremcto.com, then press the camera.",
   unsupported:
-    "Ye browser camera access support nahi karta. Chrome ya " +
-    "Edge me https://dot.auremcto.com khol kar try karo.",
+    "This browser does not support camera access. Open " +
+    "https://dot.auremcto.com in Chrome or Edge and try again.",
   error:
-    "Camera khul nahi paya — shayad koi aur app use kar raha " +
-    "hai. Wo band karke “Dobara try karo” dabao.",
+    "The camera could not open — another app may be using it. " +
+    "Close that app and press “Try again”.",
 };
 
 export default function CameraPopup({
@@ -83,7 +83,7 @@ export default function CameraPopup({
           audio: false,
         });
         if (gen !== genRef.current) {
-          // Popup band / flip ho gaya beech me — light band rakho.
+          // The popup closed / flipped in between — keep the light off.
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -119,7 +119,7 @@ export default function CameraPopup({
       genRef.current += 1;
       stopTracks();
     };
-    // facing flip apna start khud karta hai (flip handler).
+    // A facing flip starts itself (the flip handler).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -209,7 +209,7 @@ export default function CameraPopup({
             type="button"
             className="ghost"
             aria-label={
-              minimized ? "Camera popup bada karo" : "Camera popup chhota karo"
+              minimized ? "Make the camera popup bigger" : "Make the camera popup smaller"
             }
             aria-expanded={!minimized}
             onClick={() => setMinimized((m) => !m)}
@@ -220,7 +220,7 @@ export default function CameraPopup({
           <button
             type="button"
             className="ghost"
-            aria-label="Camera band karo"
+            aria-label="Close camera"
             onClick={onClose}
             style={{ padding: "2px 8px", lineHeight: 1 }}
           >
@@ -229,11 +229,11 @@ export default function CameraPopup({
         </span>
       </div>
 
-      {/* Minimize par bhi mounted (display none) taaki live
-          stream na tute; Band karo par tracks stop hote hain. */}
+      {/* Mounted even when minimized (display none) so the live
+          stream does not break; tracks stop on Close. */}
       <div style={{ marginTop: 8, display: minimized ? "none" : "block" }}>
-          {/* Video hamesha mounted: stream isi par lagta hai;
-              error/asking me bhi popup blank nahi rehta. */}
+          {/* The video is always mounted: the stream attaches to
+              it; even in error/asking the popup is never blank. */}
           <video
             ref={videoRef}
             autoPlay
@@ -250,8 +250,8 @@ export default function CameraPopup({
           />
           {state === "asking" && (
             <p className="note" role="status" style={{ margin: 0 }}>
-              Camera permission maang raha hu — browser jo puche,
-              Allow karo, live feed yahi dikhega.
+              Asking for camera permission — choose Allow when the
+              browser asks, the live feed will show here.
             </p>
           )}
           {state !== "live" && state !== "asking" && (
@@ -260,8 +260,8 @@ export default function CameraPopup({
             </p>
           )}
           <p className="note" style={{ margin: "8px 0 0" }}>
-            Feed sirf tumhare browser me hai — server par stream nahi jata. Photo sirf tumhare “Photo lo” click par
-            chat me attach hoga.
+            The feed is only in your browser — no stream goes to the server. A photo attaches to the
+            chat only when you click “Take photo”.
           </p>
           <div
             style={{
@@ -278,13 +278,13 @@ export default function CameraPopup({
                   className="btn btn-sm primary"
                   onClick={capture}
                 >
-                  Photo lo
+                  Take photo
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={flip}
-                  aria-label="Front/back camera flip karo"
+                  aria-label="Flip front/back camera"
                 >
                   🔄 Flip
                 </button>
@@ -296,7 +296,7 @@ export default function CameraPopup({
                 className="btn btn-sm primary"
                 onClick={() => void start(facing)}
               >
-                Dobara try karo
+                Try again
               </button>
             )}
             <button
@@ -304,7 +304,7 @@ export default function CameraPopup({
               className="btn btn-sm"
               onClick={onClose}
             >
-              Band karo
+              Close
             </button>
           </div>
       </div>

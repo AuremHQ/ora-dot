@@ -79,11 +79,11 @@ export default function AdminPanel45() {
     <section>
       <h2>Admin — users</h2>
       {/* Device pairing != invite: paired device = owner-level full
-          access. Users hamesha member invite se aayein, pairing se
-          kabhi nahi — ye galti silent hoti hai. */}
-      <p role="note">⚠️ Device pairing = owner access. Naye user ko
-        hamesha yahan se member invite bhejo — kisi ka phone paired
-        device mat banao.</p>
+          access. Users must always come in by member invite, never
+          by pairing — that mistake is silent. */}
+      <p role="note">⚠️ Device pairing = owner access. Always send
+        a new user a member invite from here — never make anyone's
+        phone a paired device.</p>
       {error && <p role="alert">{error}</p>}
       {notice && <p>{notice}</p>}
       <form onSubmit={(e) => { e.preventDefault();
@@ -142,8 +142,8 @@ export default function AdminPanel45() {
           Encrypted backup: {backup.configured
             ? `${backup.backups} backup(s), latest ${backup.latest || "none yet"}, ` +
               `${backup.retention_days}-day retention`
-            : "passphrase set nahi hai — PC par multiuser_backup " +
-              "set-passphrase chalao, tab tak daily backup nahi banta"}
+            : "no passphrase is set — run multiuser_backup " +
+              "set-passphrase on the PC; until then no daily backup is made"}
           {backup.last_error ? ` (last error: ${backup.last_error})` : ""}
           <br />{backup.delete_semantics}
         </p>

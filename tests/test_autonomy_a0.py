@@ -109,7 +109,7 @@ def test_ledger_entry_secret_free():
     try:
         autonomy.ledger_entry(op="x", artifact_id="a", snapshot_ref="s",
                               undo_cmd="token=abc123secret")
-        raise AssertionError("secret ledger me gaya")
+        raise AssertionError("secret reached the ledger")
     except ValueError:
         pass
 

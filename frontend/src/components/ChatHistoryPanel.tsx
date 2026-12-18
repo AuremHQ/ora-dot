@@ -8,7 +8,7 @@
 // Rules it follows:
 // - Older chats never vanish: trash is recoverable (Restore brings
 //   it back); Delete forever needs the chat in trash first AND two
-//   separate clicks — the button arms ("Pakka delete?") and only the
+//   separate clicks — the button arms ("Really delete?") and only the
 //   second click deletes.
 // - Import never runs silently: pick a .json export, Dot parses it
 //   and shows exactly what will be imported (title + message count
@@ -162,13 +162,13 @@ export default function ChatHistoryPanel({
   }
 
   async function deleteForever(id: string, title: string) {
-    // Two separate clicks: the first arms ("Pakka delete?"), the
+    // Two separate clicks: the first arms ("Really delete?"), the
     // second — a different click — deletes. The chat must already
     // be in trash; the server enforces that too.
     if (deleteArm !== id) {
       setDeleteArm(id);
       setNotice(
-        `“${title}” will be deleted forever — messages and all. Click “Pakka delete?” again to confirm.`,
+        `“${title}” will be deleted forever — messages and all. Click “Really delete?” again to confirm.`,
       );
       return;
     }
@@ -500,7 +500,7 @@ export default function ChatHistoryPanel({
                           onClick={() => deleteForever(c.id, c.title)}
                         >
                           {deleteArm === c.id
-                            ? "Pakka delete?"
+                            ? "Really delete?"
                             : "Delete forever"}
                         </button>
                       </>

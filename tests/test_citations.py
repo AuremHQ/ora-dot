@@ -4,7 +4,7 @@ The model is shown ONLY the passage IDs the tools returned in this
 run. The backend verifies every cited ID against that allowed set:
 verified citations carry their real excerpt; invented IDs land in
 citations_invalid and are never attached. Missing evidence is said
-plainly ("Selected documents mein nahi mila") and cites nothing.
+plainly ("Not found in the selected documents") and cites nothing.
 
 Fixtures reuse the P0 two proposals: Northline $48,000 / 6 weeks,
 Bluepeak $52,500 / 4 weeks. Fake adapters only — no Ollama needed.

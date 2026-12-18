@@ -66,14 +66,14 @@ def save_tool_artifact(db, root, task_id: str, name: str,
     """
     if kind in PERSONAL_KINDS or kind == "chat_reply":
         return {"saved": False, "gated": True,
-                "reason": f"{kind} gated hai — approval/chat-only flow"}
+                "reason": f"{kind} is gated — approval/chat-only flow"}
     if kind not in ARTIFACT_KINDS:
         return {"saved": False, "gated": True,
                 "reason": f"unknown artifact kind: {kind}"}
     if not autonomy.lane_allowed(db):
         return {"saved": False, "gated": False,
                 "reason": "autonomy lanes flag OFF / kill-switch — "
-                          "soak ke baad hi auto-save"}
+                          "auto-save only after the soak"}
     save_lane, _ = shared_lanes(db, root)
     entry = save_lane.save_artifact(task_id, name, content, kind=kind)
     return {"saved": True, "gated": False, "entry": entry}

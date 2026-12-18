@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { TEDDY_STILL_SRC, TEDDY_WALK_SRC } from "./teddyAssets";
 
-// Teji 2026-12-18 01:10 (preview approved): asal healthy bear
-// Generating dock me dheere-dheere asal chal se left se right
-// jata hai. Neeche line/dots/labels NAHI. Nakli % kabhi nahi —
-// bear asal stage ke floor par aage badhta hai, lambi task me
-// dheere creep karta hai, aur Done se pehle end par nahi
-// pahunchta. Done par bear end par rukta hai (still) aur phool
-// barste hain; fail/cancel par phool nahi.
+// Teji 2026-12-18 01:10 (preview approved): the real healthy bear
+// walks slowly with a real gait from left to right in the
+// Generating dock. NO line/dots/labels underneath. Never a fake %
+// — the bear moves forward on the real stage floor, creeps slowly
+// on a long task, and does not reach the end before Done. On Done
+// the bear stops at the end (still) and flowers rain down; no
+// flowers on fail/cancel.
 
 const FLOORS: Record<string, number> = {
   queued: 4,
@@ -16,16 +16,16 @@ const FLOORS: Record<string, number> = {
   verifying: 76,
 };
 export const TEDDY_END = 92;
-// Done se pehle bear isse aage kabhi nahi — end sirf asal Done ka.
+// Before Done the bear never goes past this — the end is only for real Done.
 const CREEP_CAP = 88;
-// Asal chal ki speed: Teji 01:28 — aur slow, ~1%/second
-// (pehle ~2.2%/second thi, aadhi kar di). Bhagna/jump nahi,
-// growth bhi isi slow speed se.
+// Real gait speed: Teji 01:28 — even slower, ~1%/second (before
+// it was ~2.2%/second, halved). No running/jumping, growth at
+// this same slow speed too.
 export const TEDDY_SPEED_PER_SEC = 1;
 const CREEP_PER_TICK = 0.5;
-// Teji 01:14: start size Generating text ki height jitna chhota
-// (bear width 38px ~ 21px uncha), end par lagbhag 3 guna bada.
-// Growth pos ke saath smooth — chal ke saath-saath, jump nahi.
+// Teji 01:14: start size as small as the Generating text height
+// (bear width 38px ~ 21px tall), about 3x bigger at the end.
+// Growth smooth with pos — along with the gait, no jump.
 export const TEDDY_START_W = 38;
 export const TEDDY_END_W = 114;
 export function teddyWidth(pos: number): number {
@@ -39,7 +39,7 @@ export function stageFloor(stage: string): number {
 }
 
 const PETALS = ["🌸", "🌼", "🌺", "✨", "🌸", "🌼"];
-// Deterministic positions — har render par naye random nahi.
+// Deterministic positions — no new random on every render.
 const PETAL_SPOTS = Array.from({ length: 36 }, (_, i) => ({
   left: (i * 37) % 97,
   delay: ((i * 13) % 10) / 14,
@@ -69,10 +69,10 @@ export default function TeddyWalk({
   const posRef = useRef(pos);
   posRef.current = pos;
 
-  // Teji 01:15: stage aane par bhi jump nahi — position aur
-  // size dono dheere-dheere, poori journey me phaila hua badhte
-  // hain. Stage floor sirf manzil hai, bear asal chal se wahan
-  // pahunchta hai; peeche kabhi nahi jata.
+  // Teji 01:15: no jump even when a stage arrives — position and
+  // size both grow slowly, spread over the whole journey. The
+  // stage floor is only the destination; the bear reaches it with
+  // its real gait and never goes backwards.
   useEffect(() => {
     if (done) {
       setPos(TEDDY_END);
@@ -103,7 +103,7 @@ export default function TeddyWalk({
         style={{
           left: `${pos}%`,
           width: teddyWidth(pos),
-          // Done par end tak bhi smooth chal, sudden bada nahi.
+          // On Done a smooth gait to the end too, not suddenly big.
           transitionDuration: done ? "3.6s, 3.6s" : undefined,
         }}
         draggable={false}

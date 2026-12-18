@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 
 /** Fix Bot status card (Lane 2, 2026-12-17).
  *
- * Fix bot error pakadta hai to user ko chat me live dikhna chahiye:
- * "Fix bot: error pakda, fix kar raha hai" + live step lines, phir
- * "fix ho gaya ✅" / "fix nahi ho paya ❌" (wajah ke saath), phir
- * card khud vanish. ForgeProgressPopup wala hi pattern: har 2s
- * poll, minimize toggle, fresh events only (60s), success 6s /
- * fail 12s me vanish. Existing classes only, colours untouched.
+ * When the fix bot catches an error the user should see it live
+ * in the chat: "Fix bot: caught an error, fixing it" + live step
+ * lines, then "fixed ✅" / "could not fix ❌" (with the reason),
+ * then the card vanishes on its own. The same pattern as
+ * ForgeProgressPopup: poll every 2s, minimize toggle, fresh events
+ * only (60s), vanish in 6s on success / 12s on failure. Existing
+ * classes only, colours untouched.
  *
  * Data: GET /api/fix-bot/status -> {events:[{id,ts,tool,title,
  * step,status,detail}]} (owner-only backend). */
@@ -28,24 +29,25 @@ const FAIL_VANISH_MS = 12000;
 const FRESH_SECONDS = 60;
 
 function statusLine(ev: FixBotEvent): string {
-  if (ev.status === "fixed") return "✅ fix ho gaya";
+  if (ev.status === "fixed") return "✅ fixed";
   if (ev.status === "could_not_fix") {
-    return `❌ fix nahi ho paya${ev.detail ? ` — ${ev.detail}` : ""}`;
+    return `❌ could not fix${ev.detail ? ` — ${ev.detail}` : ""}`;
   }
   if (ev.status === "needs_approval") {
-    return "⏸️ approval chahiye — tumhara GO mile to aage badhega";
+    return "⏸️ approval needed — it will continue once you give the GO";
   }
-  if (ev.status === "retrying") return "🔁 dobara try kar raha hai";
-  if (ev.status === "caught") return "👀 error pakda, dekh raha hai";
-  return "🛠️ fix kar raha hai";
+  if (ev.status === "retrying") return "🔁 trying again";
+  if (ev.status === "caught") return "👀 caught an error, looking into it";
+  return "🛠️ fixing it";
 }
 
 export default function FixBotCard({
   onOpenApprovals,
 }: {
-  // needs_approval par user atke nahi: popup se seedha Approvals
-  // pane khule jahan card par GO/Deny milta hai (approval #137 —
-  // Teji ne pucha tha approval kahan du, popup me button hi nahi tha).
+  // On needs_approval the user must not get stuck: the popup opens
+  // the Approvals pane directly, where the card has GO/Deny
+  // (approval #137 — Teji had asked where to give approval; the
+  // popup had no button at all).
   onOpenApprovals?: () => void;
 } = {}) {
   const [events, setEvents] = useState<FixBotEvent[]>([]);
@@ -61,15 +63,15 @@ export default function FixBotCard({
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (!alive || !d) return;
-          // Flicker fix: har 2s naya array set karne se card bina
-          // wajah rerender hota tha; same data = koi update nahi.
+          // Flicker fix: setting a new array every 2s rerendered
+          // the card for no reason; same data = no update.
           const next = d.events ?? [];
           const json = JSON.stringify(next);
           if (json === lastJson.current) return;
           lastJson.current = json;
           setEvents(next);
         })
-        .catch(() => { /* card chup rahe, chat kabhi na ruke */ });
+        .catch(() => { /* the card stays quiet, the chat never stops */ });
     };
     poll();
     const id = window.setInterval(poll, 2000);
@@ -84,7 +86,7 @@ export default function FixBotCard({
     !vanished.has(ev.id)
     && nowSeconds - (ev.ts || 0) <= FRESH_SECONDS);
 
-  // Terminal dikhte hi vanish timer: success 6s, fail 12s.
+  // Vanish timer as soon as a terminal state shows: success 6s, fail 12s.
   useEffect(() => {
     for (const ev of visible) {
       if (ev.status !== "fixed" && ev.status !== "could_not_fix") {
@@ -108,12 +110,12 @@ export default function FixBotCard({
   const hasApproval = visible.some(
     (e) => e.status === "needs_approval");
   const headline = hasActive
-    ? "Fix bot: error pakda, fix kar raha hai"
+    ? "Fix bot: caught an error, fixing it"
     : hasApproval
-      ? "Fix bot: approval chahiye hai"
+      ? "Fix bot: approval needed"
       : visible[0].status === "fixed"
-        ? "Fix bot: fix ho gaya ✅"
-        : "Fix bot: fix nahi ho paya ❌";
+        ? "Fix bot: fixed ✅"
+        : "Fix bot: could not fix ❌";
 
   return (
     <div
@@ -123,8 +125,8 @@ export default function FixBotCard({
       aria-label="Fix bot status"
       style={{
         position: "fixed",
-        // Forge popup (top:12) ke neeche — dono ek hi jagah par
-        // text overlap karte the (Teji video 2026-12-17).
+        // Below the forge popup (top:12) — at the same spot the two
+        // texts overlapped (Teji video 2026-12-17).
         top: 140,
         // left/right 0 + auto margin: har screen width par
         // centered aur viewport ke andar (translateX
@@ -156,8 +158,8 @@ export default function FixBotCard({
         <button
           type="button"
           className="ghost"
-          aria-label={minimized ? "Fix bot card bada karo"
-            : "Fix bot card chhota karo"}
+          aria-label={minimized ? "Make the fix bot card bigger"
+            : "Make the fix bot card smaller"}
           aria-expanded={!minimized}
           onClick={() => setMinimized((m) => !m)}
           style={{ padding: "2px 8px", lineHeight: 1 }}
@@ -180,7 +182,7 @@ export default function FixBotCard({
               onClick={onOpenApprovals}
               style={{ marginTop: 6, padding: "4px 10px" }}
             >
-              Approvals kholo — wahan GO do
+              Open Approvals — give the GO there
             </button>
           ) : null}
         </div>

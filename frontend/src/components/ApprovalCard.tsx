@@ -141,9 +141,10 @@ export function displayApprovalWhat(approval: Approval): string {
   return approval.what;
 }
 
-/** Banner ke liye chhoti line: card ka poora `what` (numbered chain
- * steps ke saath) banner me dohra hua aata tha (approval #133) —
- * sirf pehli line, capped. Card par poora what waisa hi dikhta hai. */
+/** Short line for the banner: the card's full `what` (with the
+ * numbered chain steps) used to repeat in the banner (approval
+ * #133) — only the first line, capped. The card still shows the
+ * full what as it is. */
 export function bannerWhat(approval: Approval): string {
   const first = displayApprovalWhat(approval).split(/\r?\n/)[0].trim();
   return first.length > 110 ? `${first.slice(0, 107)}...` : first;
@@ -152,8 +153,8 @@ export function bannerWhat(approval: Approval): string {
 /** AR-5: one plain line from a recorded result — the error when it
  * failed, else the first line of what it printed. Text only, cut to 120
  * characters; the server already masked secrets. Raw shell error
- * ("'head' is not recognized...") screen par nahi jata — saaf matlab
- * jata hai (approval #133). */
+ * ("'head' is not recognized...") never reaches the screen — a
+ * clear meaning goes instead (approval #133). */
 export function resultLine(approval: Approval): string {
   const r = approval.result;
   if (!r || typeof r !== "object") return "";
@@ -171,7 +172,7 @@ export function resultLine(approval: Approval): string {
     )
   ) {
     line =
-      "command Windows par nahi chali — Dot ko PowerShell me dobara likhna hoga";
+      "the command did not run on Windows — Dot needs to rewrite it for PowerShell";
   }
   return line.length > 120 ? `${line.slice(0, 117)}...` : line;
 }
@@ -285,11 +286,11 @@ export default function ApprovalCard({
   const [deciding, setDeciding] = useState<"approving" | "denying" | null>(
     null,
   );
-  // Glow halo (Teji 2026-12-18): Approve click karte hi card ke
-  // chaaron taraf soft glowing ring phail kar fade ho. Sirf visual —
-  // approval flow/logic untouched; Deny par glow nahi. Status
-  // badalne (decided card) par bhi class rehti hai taaki halo
-  // collapse ke saath kat na jaye; nayi approval par reset.
+  // Glow halo (Teji 2026-12-18): as soon as Approve is clicked, a
+  // soft glowing ring spreads around the card and fades. Visual
+  // only — approval flow/logic untouched; no glow on Deny. The
+  // class stays when the status changes (decided card) so the halo
+  // is not cut off by the collapse; reset on a new approval.
   const [glow, setGlow] = useState(false);
   // Fire a decision and revert the instant state if it did not land.
   // A void return means "no report" — the status change (or the next
@@ -505,12 +506,12 @@ export default function ApprovalCard({
           <span className="tag undo-tag">Cannot be undone</span>
         </div>
         <p>
-          <strong>Kyun:</strong> {approval.why}
+          <strong>Why:</strong> {approval.why}
         </p>
         <FileList approval={approval} />
         <p className="note">
-          Pehli confirmation mil gayi. Pakka delete kar dun? Ye wapas nahi
-          hoga.
+          First confirmation received. Really delete it? This cannot
+          be undone.
         </p>
         {denyOpen ? (
           <DenyReason
@@ -538,8 +539,8 @@ export default function ApprovalCard({
               {deciding === "approving"
                 ? "Deleting…"
                 : helloRequired
-                  ? "Pakka delete kar do — Windows Hello (2 of 2)"
-                  : "Pakka delete kar do (2 of 2)"}
+                  ? "Yes, delete it — Windows Hello (2 of 2)"
+                  : "Yes, delete it (2 of 2)"}
             </button>
             <button type="button" className="btn" onClick={() => setDenyOpen(true)}>
               Deny
@@ -570,7 +571,7 @@ export default function ApprovalCard({
         </p>
       )}
       <p>
-        <strong>Kyun:</strong> {approval.why}
+        <strong>Why:</strong> {approval.why}
       </p>
       <FileList approval={approval} />
       {diff && <DiffView diff={diff} target={target} />}
@@ -757,8 +758,8 @@ export default function ApprovalCard({
       )}
       <p className="note">
         {approval.kind === "delete"
-          ? "Delete ke liye do baar confirm karna hoga. Ye wapas nahi hoga."
-          : "Approve ke baad 24 ghante tak Undo milega. Countdown tabhi shuru hoga."}
+          ? "Delete needs two confirmations. This cannot be undone."
+          : "After you approve, Undo is available for 24 hours. The countdown starts then."}
       </p>
     </article>
   );
@@ -816,7 +817,7 @@ function FileList({ approval }: { approval: Approval }) {
   return (
     <div>
       <p>
-        <strong>Kya chhuega:</strong> {approval.files.length} file(s) ·{" "}
+        <strong>What it touches:</strong> {approval.files.length} file(s) ·{" "}
         {formatBytes(approval.total_bytes)}
       </p>
       <ul style={{ margin: "4px 0", paddingLeft: 18, fontSize: 13 }}>

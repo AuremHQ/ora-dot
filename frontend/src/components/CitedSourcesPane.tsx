@@ -23,12 +23,11 @@ export default function CitedSourcesPane() {
       <div className="answer">
         <span className="flag cited">Sourced — 2 documents</span>
         <p>
-          <strong>Bluepeak</strong> proposal mein <strong>2 training sessions</strong> included
-          hain.
+          The <strong>Bluepeak</strong> proposal includes <strong>2 training sessions</strong>.
         </p>
         <p>
-          <strong>Northline</strong> proposal mein <strong>0 training sessions</strong> included
-          hain. Training alag se <strong>$1,200 per day</strong> par hai.
+          The <strong>Northline</strong> proposal includes <strong>0 training sessions</strong>.
+          Training is separate at <strong>$1,200 per day</strong>.
         </p>
         <div className="sources" aria-label="Sources">
           <div className="src">
@@ -44,7 +43,7 @@ export default function CitedSourcesPane() {
         </div>
       </div>
       <div className="answer uncited" style={{ marginTop: 12 }}>
-        <span className="flag none">No sources — documents mein nahi mila</span>
+        <span className="flag none">No sources — not found in the documents</span>
         <p>
           A claim with no source looks like this: dashed border, weaker,
           clearly marked. An answer without a source is a guess — it must

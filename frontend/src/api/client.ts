@@ -879,8 +879,9 @@ export interface AutonomySettings {
 }
 
 /** §6 daily digest (GET /api/autonomy/digest) — backend shape
- * autonomy_wiring.daily_digest se exact. lines me evidence label
- * bracket me aata hai, jaise "[EVIDENCE: LOCAL-ONLY (reason)]". */
+ * exactly as autonomy_wiring.daily_digest sends it. In lines the
+ * evidence label arrives in brackets, e.g.
+ * "[EVIDENCE: LOCAL-ONLY (reason)]". */
 export interface AutonomyDigest {
   mode: string;
   lanes_enabled: boolean;
@@ -1600,10 +1601,11 @@ function csrfHeaders(): Record<string, string> {
   return match ? { "x-csrf-token": decodeURIComponent(match[1]) } : {};
 }
 
-// Dot server tak baat hi nahi pahunchi (server band / restart ho
-// raha hai / PC so gaya). Raw "TypeError: Failed to fetch" user ko
-// kabhi na dikhe — ye saaf wajah wala error jaye (Teji screenshot
-// 2026-12-16: Settings me naya token add karte hi wahi raw line).
+// The Dot server was never reached (server off / restarting / PC
+// asleep). The raw "TypeError: Failed to fetch" must never reach
+// the user — this error with a clear reason goes instead (Teji
+// screenshot 2026-12-16: that raw line on adding a new token in
+// Settings).
 export class DotServerDownError extends Error {
   constructor(message: string = OFFLINE_MESSAGE) {
     super(message);
@@ -1611,9 +1613,9 @@ export class DotServerDownError extends Error {
   }
 }
 
-/** Kisi bhi pakde gaye error ko user ke samajhne wali ek line me
- * badlo. Raw TypeError / "HTTP 502 on /api/..." / stack kabhi
- * nahi; server ki apni saaf wajah (4xx detail) waisi hi rahe. */
+/** Turn any caught error into one line the user can understand.
+ * Never a raw TypeError / "HTTP 502 on /api/..." / stack; the
+ * server's own clear reason (4xx detail) stays as it is. */
 export function friendlyError(e: unknown): string {
   if (e instanceof DotServerDownError) return e.message;
   const raw = e instanceof Error ? e.message : "";
@@ -1624,37 +1626,37 @@ export function friendlyError(e: unknown): string {
     if (GATEWAY_STATUSES.has(code)) return UPDATE_MESSAGE;
     if (code >= 500) return SERVER_MESSAGE;
     if (detail && !detail.startsWith("{") && !detail.startsWith("[")) return detail;
-    if (code === 401) return "Login khatam ho gaya hai — dobara login karo.";
-    return "Ye kaam nahi ho paya — dobara try karo.";
+    if (code === 401) return "Your login has expired — please log in again.";
+    return "That could not be done — please try again.";
   }
   if (e instanceof TypeError) return OFFLINE_MESSAGE;
   if (raw === OFFLINE_MESSAGE || raw === UPDATE_MESSAGE) return raw;
-  return "Kuch gadbad ho gayi — dobara try karo.";
+  return "Something went wrong — please try again.";
 }
 
-// Ek hi request double-tap / double-render se do baar na jaye:
-// jab tak pehli chal rahi hai, waisi hi dusri request wahi jawab
-// share karti hai. Khatam hote hi entry hat jati hai, to jaan-
-// boojh kar dobara bhejna (sequential) bilkul allowed hai. Ye
-// POST duplicate rokta hai bina auto-retry kiye.
+// The same request must not go twice on a double-tap /
+// double-render: while the first is running, an identical second
+// request shares the same answer. The entry is removed as soon as
+// it finishes, so deliberately sending again (sequential) is fully
+// allowed. This stops POST duplicates without auto-retrying.
 const inFlight = new Map<string, Promise<unknown>>();
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   const body = typeof init?.body === "string" ? init.body : "";
   const key = `${method} ${path} ${body}`;
-  // Sirf likhne wali request dedupe — GET poll overlap jaan-boojh
-  // kar allowed hai (reply-once guard App me hai, test usi ko
-  // overlapping polls se prove karta hai).
+  // Only writing requests dedupe — GET poll overlap is allowed on
+  // purpose (the reply-once guard is in App, its test proves it
+  // with overlapping polls).
   const dedupe = method !== "GET" && method !== "HEAD";
   const existing = dedupe ? inFlight.get(key) : undefined;
   if (existing) return existing as Promise<T>;
   const run = (async (): Promise<T> => {
     let r: Response;
     try {
-      // GET/HEAD: timeout + retry/backoff (connection.ts). POST
-      // ek hi baar jata hai — andha retry duplicate bana sakta hai.
-      // Lambi POST (backup/voice/model) ko zyada time milta hai.
+      // GET/HEAD: timeout + retry/backoff (connection.ts). A POST
+      // goes only once — a blind retry could create a duplicate.
+      // Long POSTs (backup/voice/model) get more time.
       const longPost =
         method !== "GET" &&
         (/^\/api\/(backup|voice)\//.test(path) || path === "/api/models/select");
@@ -1679,8 +1681,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       // "HTTP 403" tells the user nothing; "Windows Hello check
       // needed…" tells them what to do next. FastAPI validation
       // errors carry detail as a list — stringify those (lane K).
-      // friendlyError() isey user ke liye saaf line me badalta hai;
-      // 502/503/504 (PC band/update) par Hinglish update line.
+      // friendlyError() turns this into a clear line for the user;
+      // on 502/503/504 (PC off/updating) the English update line.
       if (GATEWAY_STATUSES.has(r.status)) {
         throw new DotServerDownError(UPDATE_MESSAGE);
       }
@@ -1728,9 +1730,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({
         message,
-        // Reply-quote (Teji, 2026-12-17 23:07): quoted response ka
-        // reference backend tak — server verify karke agent context
-        // me dalta hai. Bina quote ke field jata hi nahi.
+        // Reply-quote (Teji, 2026-12-17 23:07): the quoted
+        // response's reference to the backend — the server verifies
+        // it and puts it in the agent context. Without a quote the
+        // field is not sent at all.
         reply_to: reply_to || undefined,
         conversation_id,
         skill: skill || undefined,
@@ -1741,9 +1744,9 @@ export const api = {
         image_attachments,
       }),
     }),
-  // Vision link (2026-12-16): attached/camera photo ke bytes PC par
-  // save hote hain; jawab ka path chat message ke marker me jata hai
-  // aur vision_read_image tool use padhta hai (OCR, no download).
+  // Vision link (2026-12-16): attached/camera photo bytes are saved
+  // on the PC; the returned path goes in the chat message marker
+  // and the vision_read_image tool reads it (OCR, no download).
   chatImageUpload: async (file: File) => {
     const buf = new Uint8Array(await file.arrayBuffer());
     let bin = "";
@@ -2975,7 +2978,7 @@ export const api = {
         { method: "PUT", body: JSON.stringify({ mode }) },
       ),
     // Autonomy Pack (A0): mode/kill-switch/caps + daily digest.
-    // Pill wala mode aur pack mode ek hi namespace me hain.
+    // The pill mode and the pack mode are in one namespace.
     pack: {
       get: () =>
         req<{ settings: AutonomySettings; hard_gates: Record<string, string> }>(
@@ -3272,15 +3275,13 @@ export const api = {
         "/api/goals/active",
       ),
     stop: () => req<{ ok: boolean; error?: string }>("/api/goals/stop", { method: "POST" }),
-    // AUTONOMY A2 yield wire: chat message goal ko pause/resume/kill
-    // karta hai (backend user_message). action: yield|kill|resume.
-    message: (text: string) =>
-      req<{ ok: boolean; action?: string; error?: string }>("/api/goals/message", {
+    answer: (text: string) =>
+      req<{ ok: boolean; error?: string }>("/api/goals/answer", {
         method: "POST",
         body: JSON.stringify({ text }),
       }),
-    answer: (text: string) =>
-      req<{ ok: boolean; error?: string }>("/api/goals/answer", {
+    message: (text: string) =>
+      req<{ ok: boolean; action?: string; error?: string }>("/api/goals/message", {
         method: "POST",
         body: JSON.stringify({ text }),
       }),

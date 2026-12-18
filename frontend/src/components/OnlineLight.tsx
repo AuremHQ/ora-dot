@@ -2,29 +2,29 @@ import { useEffect, useRef, useState } from "react";
 
 /** Corner online light (Teji, 2026-12-17).
  *
- * Bottom-right corner me hamesha dikhne wali chhoti light — real
- * heartbeat, koi fake green nahi. Har 5s GET /api/health poll hota
- * hai (8s timeout, AbortController), jawab ka time (latency) bhi
- * naapa jata hai:
+ * A small light always visible in the bottom-right corner — a
+ * real heartbeat, no fake green. GET /api/health is polled every
+ * 5s (8s timeout, AbortController), and the reply time (latency)
+ * is measured too:
  *   green  — health ok + ollama_available + latency <= 2500ms
- *   yellow — jawab slow (>2500ms), ya ollama_available false,
- *            ya 2 lagatar poll fail (abhi pakka offline nahi)
- *   red    — 3 ya zyada lagatar poll fail / timeout
- * 1 akela fail state nahi badalta, aur red/yellow se wapas
- * green ke liye 2 lagatar ok poll chahiye. Wajah (2026-12-17
+ *   yellow — reply slow (>2500ms), or ollama_available false,
+ *            or 2 polls in a row failed (not surely offline yet)
+ *   red    — 3 or more polls in a row failed / timed out
+ * 1 single failure does not change the state, and going back from
+ * red/yellow to green needs 2 ok polls in a row. Reason (2026-12-17
  * live probe): phone -> Helsinki VPS -> Tailscale DERP relay
- * -> PC chain ki latency aam taur par 600-1800ms hai, kabhi 3s
- * se upar bhi, jabki Dot khud loopback par 4-30ms me jawab
- * deta hai. Purane 1500ms slow / 3000ms timeout / 1-fail-yellow
- * par light green/yellow/red flap hoti thi, server down hue
- * bina. Pehla jawab aane se pehle yellow — online ka dawa bina
- * saboot ke nahi.
+ * -> PC chain latency is usually 600-1800ms, sometimes over 3s,
+ * while Dot itself replies on loopback in 4-30ms. With the old
+ * 1500ms slow / 3000ms timeout / 1-fail-yellow the light flapped
+ * green/yellow/red without the server being down. Yellow before
+ * the first reply arrives — no claim of online without proof.
  *
- * Top-bar wala Local / Ollama-down pill (PR #253 ke baad ka) apni
- * jagah rehta hai; ye light usse alag hai — corner me har section
- * par dikhti hai. Existing "approval" class (card bg/border),
- * sirf light ke rang green/yellow/red inline (Teji ka order),
- * baaki colours/model untouched. z-index popups se neeche. */
+ * The top-bar Local / Ollama-down pill (from after PR #253) stays
+ * in its place; this light is separate from it — it shows in the
+ * corner on every section. Existing "approval" class (card
+ * bg/border), only the light's colours green/yellow/red inline
+ * (Teji's order), other colours/model untouched. z-index below
+ * the popups. */
 
 type LightState = "green" | "yellow" | "red";
 
@@ -34,17 +34,17 @@ const SLOW_MS = 2500;
 
 const LABEL: Record<LightState, string> = {
   green: "Online",
-  yellow: "Slow hai",
+  yellow: "Slow",
   red: "Offline",
 };
 
 const TITLE: Record<LightState, string> = {
-  green: "Online — Dot server aur Ollama dono jawab de rahe hain",
-  yellow: "Slow hai — jawab der se aaya, ya Ollama down hai",
-  red: "Offline — Dot server jawab nahi de raha",
+  green: "Online — the Dot server and Ollama are both replying",
+  yellow: "Slow — the reply came late, or Ollama is down",
+  red: "Offline — the Dot server is not replying",
 };
 
-// Sirf light ke rang (Teji order: green/red/yellow).
+// Only the light's colours (Teji's order: green/red/yellow).
 const DOT_COLOUR: Record<LightState, string> = {
   green: "#22c55e",
   yellow: "#eab308",
@@ -54,13 +54,13 @@ const DOT_COLOUR: Record<LightState, string> = {
 export default function OnlineLight() {
   const [state, setState] = useState<LightState>("yellow");
   const fails = useRef(0);
-  // Flicker fix (Teji video 2026-12-17): latency threshold ke
-  // aas-paas ghumti thi to light har 5s poll par Online/Slow flip
-  // hoti thi aur poori screen fluctuate lagti thi. Slow-yellow aur
-  // wapas green dono ke liye 2 lagatar same sample chahiye; akela
-  // slow/fast sample flip nahi karega. Fail bhi debounced hai:
-  // 1 fail state rakhta hai, 2 fail yellow, 3+ fail red — relay
-  // chain ka ek hiccup offline ka saboot nahi hai.
+  // Flicker fix (Teji video 2026-12-17): when latency hovered
+  // around the threshold the light flipped Online/Slow on every 5s
+  // poll and the whole screen looked like it was fluctuating. Both
+  // slow-yellow and back-to-green need 2 same samples in a row; a
+  // single slow/fast sample will not flip it. Failure is debounced
+  // too: 1 fail keeps the state, 2 fails yellow, 3+ fails red — one
+  // hiccup in the relay chain is not proof of offline.
   const stateRef = useRef<LightState>("yellow");
   const confirmed = useRef(false);
   const pending = useRef<{ state: LightState; count: number } | null>(
@@ -121,8 +121,8 @@ export default function OnlineLight() {
       } catch {
         fails.current += 1;
         if (!alive) return;
-        // 1 fail: state wahi rakho (pending slow/green sample
-        // bhi todo — lagatar wala hisaab fail se toot gaya).
+        // 1 fail: keep the state as it is (break the pending
+        // slow/green sample too — the in-a-row count broke).
         // 2 fail: yellow. 3+ fail: red.
         pending.current = null;
         if (fails.current === 1) return;
@@ -151,17 +151,17 @@ export default function OnlineLight() {
       style={{
         position: "fixed",
         right: 12,
-        // Composer ke upar, corner me.
-        // Generating dock (Stop) + composer ke upar — pehle 110
-        // par Stop button se takrata tha (video proof).
+        // Above the composer, in the corner.
+        // Above the Generating dock (Stop) + composer — at 110
+        // before it collided with the Stop button (video proof).
         bottom: 196,
-        // Popups (forge 9999, menus 60) se neeche.
+        // Below the popups (forge 9999, menus 60).
         zIndex: 30,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        // Fixed width: Online/Slow hai/Offline label badalne par
-        // pill ki width jump nahi karegi.
+        // Fixed width: when the Online/Slow/Offline label changes
+        // the pill's width will not jump.
         width: 96,
         boxSizing: "border-box",
         pointerEvents: "none",

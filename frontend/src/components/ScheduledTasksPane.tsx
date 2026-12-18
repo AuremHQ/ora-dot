@@ -374,7 +374,7 @@ export default function ScheduledTasksPane({
         </button>
         <p className="hint">
           Understands tomorrow, next Friday, every weekday at 8, in 30
-          minutes, every day at 7:30 — and kal / aaj / baje too. It
+          minutes, every day at 7:30. It
           also understands events: “when an email from Acme arrives,
           draft a reply” and “when a webhook to acme-order arrives,
           summarise it”.

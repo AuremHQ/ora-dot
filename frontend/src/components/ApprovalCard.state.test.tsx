@@ -129,7 +129,7 @@ describe("approveOutcome (what the app tells the user after a click)", () => {
     });
     expect(o.kind).toBe("info");
   });
-  it("approval #133: banner me numbered steps dohre nahi, raw cmd error nahi", () => {
+  it("approval #133: no repeated numbered steps in the banner, no raw cmd error", () => {
     const o = approveOutcome({
       ok: true,
       approval: make({
@@ -153,7 +153,7 @@ describe("approveOutcome (what the app tells the user after a click)", () => {
     expect(o.text).toContain("PowerShell");
     expect(o.text.length).toBeLessThan(260);
   });
-  it("approval #137: banner me ParserError raw nahi, saaf matlab", () => {
+  it("approval #137: no raw ParserError in the banner, plain meaning instead", () => {
     const o = approveOutcome({
       ok: true,
       approval: make({
@@ -175,7 +175,7 @@ describe("approveOutcome (what the app tells the user after a click)", () => {
 });
 
 describe("ApprovalCard glow halo (Teji 2026-12-18)", () => {
-  it("Approve click par card par glow halo class lagti hai, double-click par approval ek hi baar", () => {
+  it("Approve click adds the glow halo class to the card, double-click approves only once", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-18T00:20:00Z"));
     const onApprove = vi.fn();
@@ -196,7 +196,7 @@ describe("ApprovalCard glow halo (Teji 2026-12-18)", () => {
     vi.useRealTimers();
   });
 
-  it("Deny par glow nahi lagta", () => {
+  it("Deny gets no glow", () => {
     const onReject = vi.fn();
     const { container } = render(
       <ApprovalCard

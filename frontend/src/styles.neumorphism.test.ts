@@ -20,7 +20,7 @@ const RAISED = [
 ];
 
 describe("neumorphism soft UI cards", () => {
-  it("shadow vars existing canvas se derive, dono theme auto", () => {
+  it("shadow vars derive from the existing canvas, both themes automatic", () => {
     expect(css).toMatch(
       /--neu-dark:\s*color-mix\(in srgb, var\(--canvas\)[^)]*black\)/,
     );
@@ -41,13 +41,13 @@ describe("neumorphism soft UI cards", () => {
     }
   });
 
-  it("failure-card semantic amber bg rakhe, sirf dual shadow mile", () => {
+  it("failure-card keeps its semantic amber bg, gains only the dual shadow", () => {
     expect(css).toMatch(
       /\.failure-card\s*\{[^}]*background:\s*var\(--warn-soft\)[^}]*box-shadow:\s*6px 6px 12px var\(--neu-dark\),\s*-6px -6px 12px var\(--neu-light\)/,
     );
   });
 
-  it("Approve button strong style rahe, neumorphism akele nahi", () => {
+  it("Approve button keeps its strong style, not neumorphism alone", () => {
     expect(css).toMatch(
       /\.btn\.primary\s*\{[^}]*background:\s*var\(--accent\)/,
     );
@@ -55,7 +55,7 @@ describe("neumorphism soft UI cards", () => {
     expect(neu).not.toContain(".btn");
   });
 
-  it("glow halo ke baad bhi card ki soft shadow wapas aaye", () => {
+  it("after the glow halo the card soft shadow comes back", () => {
     const frames =
       css.match(/@keyframes\s+approval-glow-halo\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     // Har frame me neu shadow maujood — glow fade ke baad card flat na ho.
@@ -63,7 +63,7 @@ describe("neumorphism soft UI cards", () => {
     expect(frames.match(/var\(--neu-light\)/g)?.length).toBeGreaterThanOrEqual(3);
   });
 
-  it("card-expand + teddy + daynight regress nahi", () => {
+  it("card-expand + teddy + daynight do not regress", () => {
     expect(css).toMatch(/@keyframes\s+card-expand/);
     expect(css).toMatch(/\.teddy-walk-bear\s*\{/);
     expect(css).toMatch(/\.daynight-switch\s*\{/);

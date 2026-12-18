@@ -19,9 +19,9 @@ _TOOL_PREFIX = {"github_": "github"}
 
 SKIP_AFTER = 2
 
-ASK_LINE = ("{service} ka token nahi diya — bina token ke jaari rakhun ya "
-            "wait karun?")
-SKIP_LINE = "{service} token missing — ye kaam skip"
+ASK_LINE = ("No {service} token was given — continue without a token or "
+            "wait?")
+SKIP_LINE = "{service} token missing — skipping this work"
 
 
 _CREATE = """
@@ -75,8 +75,8 @@ def refusal_for(db, name: str, args: dict | None, gate) -> dict | None:
     if svc is None or not is_skipped(db, cid, svc):
         return None
     return {"ok": False, "skipped": True,
-            "error": skip_message(svc) + " — user ne token nahi diya, "
-                     "is service ka koi call nahi hoga."}
+            "error": skip_message(svc) + " — the user gave no token, so "
+                     "no call will be made to this service."}
 
 
 def clear(db, service: str) -> None:

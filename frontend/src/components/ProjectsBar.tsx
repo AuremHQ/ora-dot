@@ -233,7 +233,7 @@ export default function ProjectsBar({
             disabled={busy}
           >
             {deleteArmed
-              ? "Pakka delete kar dun? Chats stay, only the folder goes."
+              ? "Really delete it? Chats stay, only the folder goes."
               : "Delete project"}
           </button>
           {deleteArmed && (
