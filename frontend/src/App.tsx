@@ -11,7 +11,6 @@ import {
   type ChatRun,
   type ContextUsage,
   type DesktopStatus,
-  type GpuStatus,
   type Health,
   type HelloStatus,
   type ModelInfo,
@@ -37,7 +36,6 @@ import { parseLegacyLocation } from "./sectionAlias";
 import { routeSelect } from "./navRouting";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FailureCard from "./components/FailureCard";
-import ModelSelect from "./components/ModelSelect";
 import BrowserAgentPane from "./components/BrowserAgentPane";
 import BrowserChatCard from "./components/BrowserChatCard";
 import MemoryCard from "./components/MemoryCard";
@@ -293,6 +291,9 @@ function AppMain() {
   // card can Retry it without retyping; and the failure count per
   // prompt, so the second failure changes the offer.
   const runPromptRef = useRef("");
+  // Model clean-up: effective model captured at send time
+  // (window > bot > main), shown under the reply.
+  const runModelRef = useRef("");
   // AUTONOMY A2 yield wire: the goal was paused and the answer
   // given; as soon as the answer ends this goal resumes (once).
   const yieldGoalRef = useRef<string | null>(null);
@@ -317,7 +318,6 @@ function AppMain() {
     autoResizeComposer();
   }, [input]);
   const [ctxUsage, setCtxUsage] = useState<ContextUsage | null>(null);
-  const [gpu, setGpu] = useState<GpuStatus | null>(null);
   const [installedModels, setInstalledModels] = useState<ModelInfo[]>([]);
   const [resumeSummary, setResumeSummary] = useState<string | null>(null);
   const [resumeDismissed, setResumeDismissed] = useState(false);
@@ -1067,11 +1067,9 @@ function AppMain() {
   // installed-model list for the picker (once, plus whenever the
   // health model changes).
   useEffect(() => {
-    api.gpu().then(setGpu).catch(() => {});
     api.models().then((r) => setInstalledModels(r.models ?? [])).catch(() => {});
     const t = setInterval(() => {
-      api.gpu().then(setGpu).catch(() => {});
-      // Part E spec 20: the Local / Ollama-down pill must turn
+        // Part E spec 20: the Local / Ollama-down pill must turn
       // within seconds of Ollama dying — health was fetched once
       // on mount, so refresh it on the same tick.
       api.health().then(setHealth).catch(() => {});
@@ -1094,10 +1092,6 @@ function AppMain() {
       setError(friendlyError(e));
       return false;
     }
-  }
-
-  async function handleModelChange(name: string) {
-    await switchModel(name);
   }
 
   // Part E spec 8: failures of one prompt in a row. The second
@@ -1181,6 +1175,7 @@ function AppMain() {
                   run_id: s.run_id,
                   // Lane A (10.1): measured timing, from the run itself.
                   timing: formatTiming(s.result!.ttft_ms, s.result!.total_ms),
+                  model_name: runModelRef.current || undefined,
                   failure,
                   trace,
                 },
@@ -1222,6 +1217,7 @@ function AppMain() {
                   run_id: s.run_id,
                   // Lane A (10.1): measured timing, from the run itself.
                   timing: formatTiming(s.result!.ttft_ms, s.result!.total_ms),
+                  model_name: runModelRef.current || undefined,
                   // Part E spec 18: the trace receipt for this turn.
                   trace,
                 },
@@ -2009,6 +2005,12 @@ function AppMain() {
       // persona, skill subset and model. An existing conversation's
       // bot wins over it on the server, so a reopened Coder thread
       // never silently becomes a Dot turn.
+      runModelRef.current =
+        windowModel && windowModel !== health?.model
+          ? windowModel
+          : bots.find((b) => b.id === activeBotId)?.model ||
+            health?.model ||
+            "";
       const r = await api.chatStart(
         text,
         temporary ? null : conversationId,
@@ -3171,8 +3173,8 @@ function AppMain() {
                 </button>
                 {installedModels.length > 0 && (
                   <select
-                    aria-label="Window model"
-                    title="Model for this window. A different model than the other window runs at the same time, on CPU, so nothing queues."
+                    aria-label="Model for this window"
+                    title="Model for this window only. Picking a different model runs it on CPU (slower, but both windows answer at the same time). Main model is set in Settings."
                     value={windowModel ?? ""}
                     onChange={(e) => setWindowModel(e.target.value || null)}
                     style={{ maxWidth: "min(150px, 42vw)" }}
@@ -3203,42 +3205,12 @@ function AppMain() {
                 OnlineLight pill (state machine api/connection.ts).
                 Header pill hata diya (Teji 2026-12-18): insert/
                 remove par header buttons shift hote the. */}
-            <span className="model">
-              {/* Local pill removed (Teji 2026-12-18 13:46);
-                  the Ollama-down warning stays — that one matters. */}
-              {health && !health.ollama_available ? (
-                <span className="pill-offline">Ollama down</span>
-              ) : null}
-              {installedModels.length > 0 ? (
-                <ModelSelect
-                  models={installedModels}
-                  value={health?.model ?? ""}
-                  onChange={handleModelChange}
-                />
-              ) : (
-                <>{health ? `model ${health.model}` : "model …"}</>
-              )}
-            </span>
-            {/* Lane A (10.9): GPU-busy / VRAM, from the live system.
-                Hidden while Ollama is down (the pill above says so). */}
-            {gpu && gpu.ollama_available && (
-              <span
-                className={`gpu-pill${gpu.busy ? " busy" : ""}`}
-                title={
-                  gpu.models_loaded.length > 0
-                    ? `Loaded: ${gpu.models_loaded
-                        .map((m) => m.name)
-                        .join(", ")}`
-                    : "No model loaded right now"
-                }
-              >
-                {gpu.busy
-                  ? "GPU busy"
-                  : gpu.vram_bytes > 0
-                    ? `GPU free · VRAM ${formatBytes(gpu.vram_bytes)}`
-                    : "GPU free"}
-              </span>
-            )}
+            {/* Main/global model lives in Settings -> Model and
+                the GPU pill is gone (Teji 2026-12-18 14:36 model
+                clean-up). Only the Ollama-down warning stays. */}
+            {health && !health.ollama_available ? (
+              <span className="pill-offline">Ollama down</span>
+            ) : null}
             {/* NOTE (rebase onto #45): no Scheduler pill here —
                 #45's preview-match test forbids it in the top bar;
                 scheduler state lives in ScheduledTasksPane. */}
@@ -3828,6 +3800,11 @@ function AppMain() {
                         <p className="invalid-note">
                           {m.citations_invalid.length} reference(s) could not be
                           verified and were not attached.
+                        </p>
+                      )}
+                      {m.model_name && (
+                        <p className="hint reply-model">
+                          Model: {m.model_name}
                         </p>
                       )}
                       <div className="msg-actions">

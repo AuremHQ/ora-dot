@@ -530,6 +530,8 @@ export default function BotRoster({
               }
             />
           </label>
+          <details className="bot-advanced">
+            <summary>Advanced — model for this bot</summary>
           <label>
             Model — local Ollama models only
             <select
@@ -546,6 +548,7 @@ export default function BotRoster({
               ))}
             </select>
           </label>
+          </details>
           <label>
             Voice — this bot&apos;s own local Piper voice
             <select

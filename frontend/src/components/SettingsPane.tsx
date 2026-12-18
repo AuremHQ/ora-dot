@@ -434,9 +434,9 @@ export default function SettingsPane({
 
       {page === "model" && (
         <div>
-          <h3>Model</h3>
+          <h3>Main model</h3>
           <p className="hint">
-            Current model: <b>{health?.model ?? model ?? "…"}</b>
+            Main model for the whole Dot: <b>{health?.model ?? model ?? "…"}</b>
             {health && !health.ollama_available
               ? " — Ollama is down, so the list below is empty. Type the model name instead."
               : ""}
@@ -444,7 +444,7 @@ export default function SettingsPane({
           <div className="form">
             {models.length > 0 ? (
               <label>
-                Default model
+                Main model
                 <select
                   value={model}
                   onChange={(e) => {
@@ -464,7 +464,7 @@ export default function SettingsPane({
               </label>
             ) : (
               <label>
-                Default model
+                Main model
                 <input
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
