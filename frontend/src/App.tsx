@@ -24,7 +24,7 @@ import {
 } from "./api/client";
 import ApprovalCard, {
   approveOutcome,
-  displayApprovalWhat,
+  bannerWhat,
 } from "./components/ApprovalCard";
 import ApprovalsPane from "./components/ApprovalsPane";
 import TeddyWalk from "./components/TeddyWalk";
@@ -1479,7 +1479,7 @@ function AppMain() {
           setError(approveOutcome(res).text);
         } else {
           showSuccess(
-            `✓ Successfully done — ${displayApprovalWhat(next)}`,
+            `✓ Successfully done — ${bannerWhat(next)}`,
           );
         }
       }
@@ -1567,7 +1567,7 @@ function AppMain() {
       );
       // The card has vanished from the waiting list — say plainly
       // that the denial landed (same receipt as an approval).
-      showSuccess(`Denied — ${displayApprovalWhat(res.approval!)}`);
+      showSuccess(`Denied — ${bannerWhat(res.approval!)}`);
       // E (2026-12-17): on reject too the server runs a resume turn
       // — show the note and follow that run, so the answer lands in
       // the chat (before, there was silence after a reject).
@@ -3222,11 +3222,7 @@ function AppMain() {
           </p>
         )}
         {successNote && section !== "documents" && (
-          <p
-            className="success"
-            role="status"
-            style={{ padding: "10px 28px 0" }}
-          >
+          <p className="success" role="status" title={successNote}>
             {successNote}
           </p>
         )}

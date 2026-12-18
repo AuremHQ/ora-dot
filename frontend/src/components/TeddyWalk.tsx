@@ -20,9 +20,24 @@ export const TEDDY_END = 92;
 const CREEP_CAP = 88;
 // Real gait speed: Teji 01:28 — even slower, ~1%/second (before
 // it was ~2.2%/second, halved). No running/jumping, growth at
-// this same slow speed too.
+// this same slow speed too. Ye mobile speed hai, waisi hi rehti
+// hai. Teji 2026-12-18 18:20: desktop par bear slow karo —
+// desktop dock chat column jitna wide hai, wahi %/second wahan
+// dugne pixel/second lagta tha aur bear bina kuch hue 50% tak
+// aa jata tha. Desktop (>=768px, wahi breakpoint jahan mobile
+// layout khatm hota hai) par creep 0.4%/second.
 export const TEDDY_SPEED_PER_SEC = 1;
-const CREEP_PER_TICK = 0.5;
+export const TEDDY_DESKTOP_SPEED_PER_SEC = 0.4;
+export function teddySpeedPerSec(desktop: boolean): number {
+  return desktop ? TEDDY_DESKTOP_SPEED_PER_SEC : TEDDY_SPEED_PER_SEC;
+}
+function isDesktopViewport(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(min-width: 768px)").matches
+  );
+}
 // Teji 01:14: start size as small as the Generating text height
 // (bear width 38px ~ 21px tall), about 3x bigger at the end.
 // Growth smooth with pos — along with the gait, no jump.
@@ -84,7 +99,10 @@ export default function TeddyWalk({
   useEffect(() => {
     if (done || reduced) return;
     const t = setInterval(() => {
-      setPos((p) => Math.min(CREEP_CAP, p + CREEP_PER_TICK));
+      // Har tick par viewport dekho — resize/rotate par bhi sahi
+      // speed mile, bear kabhi peeche nahi jata.
+      const step = (teddySpeedPerSec(isDesktopViewport()) * TICK_MS) / 1000;
+      setPos((p) => Math.min(CREEP_CAP, p + step));
     }, TICK_MS);
     return () => clearInterval(t);
   }, [done, reduced]);
