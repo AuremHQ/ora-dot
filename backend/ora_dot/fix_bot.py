@@ -27,6 +27,7 @@ round, max 5 pieces. On failure the ORIGINAL error is preserved.
 """
 
 import contextlib
+import contextvars
 import re
 import threading
 import time
@@ -49,6 +50,27 @@ _SECRET_SHAPE = re.compile(
     r"|\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|odd_[A-Za-z0-9_-]{10,}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b")
+
+# Card scope (Teji Dec 17): gap card sirf usi user ki screen par
+# jahan gap mila. Scope = audit actor normalized: "user:<id>" member
+# ka apna, baaki sab (desktop/device/ora-dot) owner ki screens.
+# ContextVar taaki nested shell-retry bhi usi user ke naam lage.
+_SCOPE = contextvars.ContextVar("_FIX_BOT_SCOPE", default="owner")
+
+
+def normalize_scope(actor) -> str:
+    text = str(actor or "").strip()
+    return text if re.fullmatch(r"user:\d+", text) else "owner"
+
+
+@contextlib.contextmanager
+def scope_context(actor):
+    token = _SCOPE.set(normalize_scope(actor))
+    try:
+        yield
+    finally:
+        _SCOPE.reset(token)
+
 
 _lock = threading.Lock()
 _events: deque = deque(maxlen=MAX_EVENTS)
@@ -79,11 +101,12 @@ def _clean(event: dict) -> dict:
         "step": _scrub(event.get("step"), 80),
         "status": status,
         "detail": _scrub(event.get("detail")),
+        "scope": normalize_scope(event.get("scope") or _SCOPE.get()),
     }
 
 
 def record(event=None, tool="", title="", step="",
-           status="caught", detail="", **_extra) -> dict:
+           status="caught", detail="", scope=None, **_extra) -> dict:
     """Record one fix-bot event instantly. Never raises.
 
     Both contracts: record({...}) (instant catch) and
@@ -93,24 +116,33 @@ def record(event=None, tool="", title="", step="",
         if not isinstance(event, dict):
             event = {"tool": event if isinstance(event, str) else tool,
                      "title": title, "step": step,
-                     "status": status, "detail": detail}
+                     "status": status, "detail": detail,
+                     "scope": scope}
         clean = _clean(event)
         with _lock:
             _events.append(clean)
         return dict(clean)
     except Exception:  # noqa: BLE001 — fail-open, never break a tool
         return {"id": "", "ts": time.time(), "tool": "", "title": "",
-                "step": "", "status": "caught", "detail": ""}
+                "step": "", "status": "caught", "detail": "",
+                "scope": "owner"}
 
 
-def recent(limit: int = 20) -> list[dict]:
-    """Newest first, at most ``limit`` (clamped 0..50)."""
+def recent(limit: int = 20, scope=None) -> list[dict]:
+    """Newest first, at most ``limit`` (clamped 0..50). ``scope``
+    diya to sirf usi user ke events — card dusre user ko nahi."""
     try:
         n = max(0, min(int(limit), MAX_EVENTS))
     except (TypeError, ValueError):
         n = 20
+    if not n:
+        return []
     with _lock:
-        return [dict(e) for e in list(_events)[-n:]][::-1] if n else []
+        events = [dict(e) for e in _events]
+    if scope is not None:
+        want = normalize_scope(scope)
+        events = [e for e in events if e.get("scope") == want]
+    return events[-n:][::-1]
 
 
 def update(event_id, **fields) -> dict | None:
@@ -140,7 +172,8 @@ clear = clear_for_tests
 
 # ---- instant catch: final tool result -----------------------------------
 
-def observe_tool_result(name, result, audit_events=True) -> dict | None:
+def observe_tool_result(name, result, audit_events=True,
+                        scope=None) -> dict | None:
     """Catch a real tool failure the moment it lands. Decisions are
     not errors: needs-approval / held / refused / paused are
     skipped, exactly like sentinel hooks. ``audit_events=False``
@@ -163,7 +196,7 @@ def observe_tool_result(name, result, audit_events=True) -> dict | None:
             return None
         return record({
             "tool": str(name), "title": f"Tool failed: {name}",
-            "step": "caught", "status": "caught",
+            "step": "caught", "status": "caught", "scope": scope,
             "detail": error or f"tool {name} returned ok=False "
                                "without an error message"})
     except Exception:  # noqa: BLE001 — chat must never break
@@ -246,7 +279,8 @@ def _push(parts: list[str], buf: list[str]) -> None:
         parts.append(piece)
 
 
-def retry_shell_mangling(settings, command, args, original) -> dict:
+def retry_shell_mangling(settings, command, args, original,
+                         scope=None) -> dict:
     """One retry round for a mangled compound command: split into
     simple commands, correct quoting, run each via PowerShell.
     Read-only pieces ONLY (see module safety rule). Returns the
@@ -256,7 +290,7 @@ def retry_shell_mangling(settings, command, args, original) -> dict:
     args = args or {}
     seed = {
         "tool": "shell", "title": "Shell command mangled — fixing",
-        "step": "caught", "status": "caught",
+        "step": "caught", "status": "caught", "scope": scope,
         "detail": str(original.get("error")
                       or original.get("output") or "")}
     # Temporary chat (audit suppressed): the retry may still run,

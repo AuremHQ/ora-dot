@@ -1,8 +1,9 @@
 """Lane 2: Fix Bot visible status card — GET /api/fix-bot/status.
 
-Chain: fix bot event (fix_bot.record/update) -> owner-only API ->
-chat card. Member must never see it (404, no existence leak, same
-as sentinel_api._require_owner); unauthenticated -> 401.
+Chain: fix bot event (fix_bot.record/update) -> per-user API ->
+chat card. Card sirf usi user ko jahan gap mila (Teji Dec 17):
+member ko sirf apne scope ke events, owner-scope event member ko
+kabhi nahi; unauthenticated -> 401.
 """
 import sys
 from pathlib import Path
@@ -93,13 +94,14 @@ def test_update_moves_event_to_fixed(tmp_path):
     assert events[0]["step"] == "ho gaya"
 
 
-def test_member_gets_404_no_leak(tmp_path):
+def test_member_never_sees_owner_card(tmp_path):
     fix_bot.record(tool="browser", title="secret-ish title",
                    step="fixing", status="fixing", detail="hidden")
     client = make_client(tmp_path)
     r = client.get("/api/fix-bot/status",
                    headers=_headers(client, "member-session"))
-    assert r.status_code == 404, r.text
+    assert r.status_code == 200, r.text
+    assert r.json() == {"events": []}
     assert "secret-ish" not in r.text
     assert "hidden" not in r.text
 

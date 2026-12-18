@@ -168,6 +168,8 @@ def _member_allowed(path: str, method: str) -> bool:
     if path.startswith("/auth/") or path == "/api/me" \
             or path.startswith("/api/me/"):
         return True
+    if path == "/api/fix-bot/status" and method == "GET":
+        return True  # route sirf apne scope ke events deta hai
     if path == "/api/chat" and method == "POST":
         return True
     if path.startswith("/api/chat/runs/"):

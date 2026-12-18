@@ -2144,7 +2144,8 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
                 "error": f"{svc[0]} token expire/invalid hai — {svc[0]} "
                          "work is paused for this task until a new token "
                          "is saved in the card. Other work can go on."}
-    with browser.bot_scope(getattr(gate, "bot_id", None)):
+    with browser.bot_scope(getattr(gate, "bot_id", None)), \
+            fix_bot.scope_context(actor):
         result = _run_tool_dispatch(
             db, settings, name, args, actor=actor, gate=gate,
             skill=skill, audit_events=audit_events)
@@ -2170,7 +2171,7 @@ def run_tool(db: Database, settings: Settings, name: str, args: dict,
     # Fix Bot instant catch: a real failure becomes a fix-bot
     # event turant (same skip rules as sentinel; fail-open inside).
     fix_bot.observe_tool_result(name, masked,
-                                audit_events=audit_events)
+                                audit_events=audit_events, scope=actor)
     return masked
 
 
