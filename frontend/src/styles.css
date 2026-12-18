@@ -604,6 +604,42 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 .install-prompt span { flex: 1; min-width: 180px; }
 
+/* Card expand entrance (Teji 2026-12-18, motion reel ka 5th
+ * motion): screen par aane wala HAR card ease-out se khule —
+ * fast first, then slow, 350ms. Ek shared keyframes + ek shared
+ * selector list; colours/size/position wahi purane, sirf
+ * opacity/transform (layout jump nahi, content readable).
+ * .approval = approval/FixBot/forge/camera/browser/credential +
+ * CardShell chat cards; .card = pane cards. */
+@keyframes card-expand {
+  from { opacity: 0; transform: scale(0.96) translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.approval,
+.card,
+.file-card,
+.failure-card,
+.src-card,
+.onboarding-card,
+.toast,
+.palette,
+.install-prompt,
+.notice,
+.hist-notice,
+.plus-menu,
+.prompt-menu,
+.empty-state {
+  animation: card-expand 350ms ease-out both;
+  transform-origin: top center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .approval, .card, .file-card, .failure-card, .src-card,
+  .onboarding-card, .toast, .palette, .install-prompt, .notice,
+  .hist-notice, .plus-menu, .prompt-menu, .empty-state {
+    animation: none;
+  }
+}
+
 /* Approval card — 3px amber left bar, red for a delete. */
 .approval {
   border: 1px solid var(--line);
