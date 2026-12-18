@@ -557,23 +557,38 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 }
 .running .step { flex: 1; font-size: 14px; min-width: 0; }
 .running .step small { display: block; color: var(--muted); }
-/* Teji 2026-12-17 22:44: teddy Generating ke bilkul upar,
- * stop emoji button Generating ke right same line par.
- * Colours wahi purane vars — koi colour change nahi. */
-.generating-teddy { display: block; margin-bottom: 2px; }
-.generating-head { display: flex; align-items: center; gap: 8px; }
+/* Teji 2026-12-17 22:44 + 23:13: teddy Generating ke bilkul
+ * upar chipka (green line, gap khatm), stop emoji chhota —
+ * green line se upar, teddy ke top se neeche. Dono flex-end se
+ * ek hi bottom line par; stop 26px, teddy 28px se chhota. Colours wahi purane vars. */
+.generating-top {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  line-height: 0;
+  margin-bottom: 0;
+}
+.generating-teddy { display: block; margin-bottom: 0; }
+.generating-head { display: flex; align-items: center; gap: 8px; line-height: 1.25; }
 .stop {
+  position: relative;
   background: var(--card);
   border: 1px solid var(--ink);
   color: var(--ink);
   font-weight: 600;
-  padding: 6px;
-  min-width: 44px;
-  min-height: 44px;
+  padding: 2px;
+  min-width: 26px;
+  min-height: 26px;
   border-radius: var(--radius-md);
-  font-size: 20px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
+}
+/* Chhota dikhe, tap area phone par usable rahe. */
+.stop::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
 }
 /* Generating dock (Teji, 2026-12-16): the status bar sticks to the
  * bottom card, outside the scrolling thread — the chat above it
@@ -1404,7 +1419,13 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 /* Message action rows: Copy / Edit on your messages, Copy /
  * Regenerate on answers. Small, quiet, under the bubble. */
 .msg-wrap { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
-.msg-actions { display: flex; gap: 6px; flex-wrap: wrap; padding-left: 40px; }
+.msg-actions { display: flex; gap: 5px; flex-wrap: wrap; padding-left: 40px; }
+/* Assistant actions .answer ke andar hain jo pehle se
+ * padding-left:40px rakhta hai — row ka apna 40px icons ko text
+ * ki starting line se right khiskata tha (Teji, 2026-12-17 23:07,
+ * red line). Andar wali row 0, taaki pehla icon text ke bilkul
+ * neeche se shuru ho. User row sibling hai, uska 40px sahi hai. */
+.answer .msg-actions { padding-left: 0; }
 .msg-actions .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 /* Back bar above every sidebar-opened panel: the way back to the
  * main chat screen (Teji, 2026-11-29 — no panel had one). It sits
@@ -1428,18 +1449,27 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
  * Branch actions, as small square toggles. The words live in title
  * + aria-label so each action stays discoverable. */
 .msg-action-btn {
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  min-height: 30px;
+  /* Thode chhote toggles (Teji, 2026-12-17 23:07): 30px -> 26px,
+   * icon 16px -> 14px. Tap area ::after se bada rakha hai taaki
+   * phone par dabana mushkil na ho. Colours untouched. */
+  position: relative;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
+.msg-action-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
 .msg-action-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -1664,6 +1694,39 @@ header.top h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
 
 /* Spec 23: attachment preview chips above the composer — thumbnail
  * for images, name + size, per-file destination, × to remove. */
+/* Reply-quote box (Teji, 2026-12-17 23:07): input ke upar alag
+ * box, sirf ek line preview (ellipsis), × se cancel. Wahi purane
+ * colours (--card/--line/--muted), koi naya colour nahi. */
+.reply-quote {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.reply-quote-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reply-quote button {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  min-width: 28px;
+  min-height: 28px;
+  cursor: pointer;
+  flex: none;
+}
 .attach-chip {
   display: inline-flex;
   align-items: center;

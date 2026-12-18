@@ -137,6 +137,18 @@ interface Attachment {
   destination: "message" | "documents";
 }
 
+// Reply-quote preview (Teji, 2026-12-17 23:07): quote box me sirf
+// EK line — response ki pehli khaali-na-hone wali line, markdown
+// nishan saaf karke, lambi ho to kaat kar. Poora output kabhi
+// input chip me nahi aata.
+function replyPreview(text: string): string {
+  const line = text
+    .split("\n")
+    .map((l) => l.replace(/^[#>*\-\s]+/, "").replace(/\*\*/g, "").trim())
+    .find((l) => l.length > 0) ?? "";
+  return line.length > 120 ? line.slice(0, 117).trimEnd() + "…" : line;
+}
+
 // G3: /login, /invite, /reset par sirf AuthGate — baaki app
 // pehle jaisa. Shell bina login ke milta hai (access.py), data nahi.
 export default function App() {
@@ -166,6 +178,14 @@ function AppMain() {
   const [openExcerpts, setOpenExcerpts] = useState<Record<string, string>>({});
   const [excerptMissing, setExcerptMissing] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
+  // Reply-quote (Teji, 2026-12-17 23:07): ek time par ek hi quote.
+  // preview = box me dikhne wali ek line; snippet backend ko jata
+  // hai, messageId ho to server asal content verify karta hai.
+  const [replyQuote, setReplyQuote] = useState<{
+    messageId: number | null;
+    preview: string;
+    snippet: string;
+  } | null>(null);
   // Live voice in the composer (lane I, spec 15): while a live
   // session runs, the text composer is disabled — the voice turn
   // owns the one-active-run slot.
@@ -542,6 +562,7 @@ function AppMain() {
   function newChat() {
     // Explicit user action only — nothing ever clears a chat on its own.
     setChat([]);
+    setReplyQuote(null);
     setConversationId(null);
     setReadOnly(false);
   }
@@ -1703,6 +1724,7 @@ function AppMain() {
       if (d.summary) setResumeSummary(d.summary);
       setResumeDismissed(false);
       setEditingId(null);
+      setReplyQuote(null);
       setAttachments([]);
       setError("");
     } catch (e) {
@@ -1803,7 +1825,11 @@ function AppMain() {
                             name: string; mime_type: string;
                             data_base64: string; width?: number;
                             height?: number;
-                          }[] = []) {
+                          }[] = [],
+                          replyTo: {
+                            message_id: number | null;
+                            snippet: string;
+                          } | null = null) {
     if (!text || sending || running || (ollamaDown && !force)) return;
     // Sending your own message re-pins to the bottom: you asked,
     // you watch the answer arrive.
@@ -1830,6 +1856,7 @@ function AppMain() {
         null,
         activeBotId,
         imageAttachments,
+        replyTo,
       );
       // A temporary chat has no stored conversation — its throwaway
       // id is never kept.
@@ -1961,7 +1988,16 @@ function AppMain() {
         width: a.width,
         height: a.height,
       }));
-    await startRun(composed, true, false, imageAttachments);
+    // Reply-quote is turn ke saath jata hai; bhejte hi box clear —
+    // quote agle message par chipka nahi rehta.
+    const quote = replyQuote;
+    setReplyQuote(null);
+    await startRun(
+      composed, true, false, imageAttachments,
+      quote
+        ? { message_id: quote.messageId, snippet: quote.snippet }
+        : null,
+    );
   }
 
   // Part E spec 8: Retry resends the preserved prompt — no retype,
@@ -3637,23 +3673,31 @@ function AppMain() {
                             <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
                           </svg>
                         </button>
-                        {m.id != null && (
-                          <button
-                            type="button"
-                            className="btn btn-sm msg-action-btn"
-                            aria-label="Branch from here"
-                            onClick={() => handleBranch(m.id as number)}
-                            disabled={branchBusy}
-                            title="Continue this chat separately from this message"
-                          >
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                              <line x1="6" y1="3" x2="6" y2="15" />
-                              <circle cx="18" cy="6" r="3" />
-                              <circle cx="6" cy="18" r="3" />
-                              <path d="M18 9a9 9 0 0 1-9 9" />
-                            </svg>
-                          </button>
-                        )}
+                        {/* Reply toggle (Teji, 2026-12-17 23:07):
+                            output ke end wala branch toggle gaya,
+                            uski jagah Reply — click par ek line ka
+                            quote box input ke upar, send par quote
+                            reference backend/agent context tak. */}
+                        <button
+                          type="button"
+                          className="btn btn-sm msg-action-btn"
+                          aria-label="Reply"
+                          title="Reply to this response"
+                          onClick={() => {
+                            const text = messageExportText(m);
+                            setReplyQuote({
+                              messageId: m.id ?? null,
+                              preview: replyPreview(text),
+                              snippet: text.slice(0, 800),
+                            });
+                            composerRef.current?.focus();
+                          }}
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <polyline points="9 17 4 12 9 7" />
+                            <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+                          </svg>
+                        </button>
                       </div>
                     </div>
                     {inThreadForRun(m.run_id).map((a) => (
@@ -3779,14 +3823,19 @@ function AppMain() {
                         me) — thread me door akela nahi. Stop
                         emoji button Generating ke right, same
                         line; 3 step bars remove. */}
-                    <img
-                      className="header-logo generating-teddy"
-                      src="/icon-192.png"
-                      alt=""
-                      data-testid="reply-robo"
-                    />
-                    <div className="generating-head">
-                      <b>{running.stage_label || running.stage}</b>
+                    {/* Teji 2026-12-17 23:13: teddy neeche green
+                        line par (Generating ke bilkul upar chipka),
+                        stop emoji chhota — green line se upar lekin
+                        teddy ke top se neeche. Dono ka bottom ek
+                        hi line par (flex-end), stop teddy se chhota
+                        hai isliye uska top neeche rehta hai. */}
+                    <div className="generating-top">
+                      <img
+                        className="header-logo generating-teddy"
+                        src="/icon-192.png"
+                        alt=""
+                        data-testid="reply-robo"
+                      />
                       <button
                         type="button"
                         className="stop"
@@ -3796,6 +3845,9 @@ function AppMain() {
                       >
                         <span aria-hidden="true">🛑</span>
                       </button>
+                    </div>
+                    <div className="generating-head">
+                      <b>{running.stage_label || running.stage}</b>
                     </div>
                     <small>
                       {running.status === "queued"
@@ -3820,6 +3872,21 @@ function AppMain() {
                       ✕
                     </button>
                   </span>
+                )}
+                {replyQuote && (
+                  <div className="reply-quote" data-testid="reply-quote">
+                    <span className="reply-quote-text">
+                      <b>Replying to:</b> {replyQuote.preview}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReplyQuote(null)}
+                      aria-label="Cancel reply"
+                      title="Cancel reply"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 )}
                 {attachments.map((a, i) => (
                   <span key={`${a.name}-${i}`} className="chip attach-chip">

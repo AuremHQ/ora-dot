@@ -1698,11 +1698,15 @@ export const api = {
   // through chatRun() once the run is done. botId is the roster bot
   // the turn runs as (Phase 1); an existing conversation's bot wins
   // over it, and an unknown id is a 400.
-  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null, image_attachments: ChatImageAttachment[] = []) =>
+  chatStart: (message: string, conversation_id?: string | null, skill?: string | null, temporary = false, botId?: string | null, speaker?: string | null, image_attachments: ChatImageAttachment[] = [], reply_to?: { message_id: number | null; snippet: string } | null) =>
     req<ChatRun>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
+        // Reply-quote (Teji, 2026-12-17 23:07): quoted response ka
+        // reference backend tak — server verify karke agent context
+        // me dalta hai. Bina quote ke field jata hi nahi.
+        reply_to: reply_to || undefined,
         conversation_id,
         skill: skill || undefined,
         bot_id: speaker ? undefined : botId || undefined,
