@@ -100,3 +100,47 @@ describe("FixBotCard flicker/overlap fix", () => {
     ).toBeGreaterThanOrEqual(140);
   });
 });
+
+describe("FixBotCard close (X) — Teji 2026-12-18 14:12", () => {
+  it("X button hides the popup, backend keeps working (no cancel call)", async () => {
+    mockFetch([ev()]);
+    const { container } = render(<FixBotCard />);
+    const x = await screen.findByRole("button", {
+      name: /close.*fix bot|hide.*fix bot/i,
+    });
+    fireEvent.click(x);
+    expect(container.firstChild).toBeNull();
+    // Only the status poll may run — closing must never call a
+    // cancel/stop endpoint, the fix continues in the background.
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn>)
+      .mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(calls.every((u: string) => u === "/api/fix-bot/status"))
+      .toBe(true);
+  });
+
+  it("says closing only hides it, fixing continues", async () => {
+    mockFetch([ev()]);
+    render(<FixBotCard />);
+    expect(
+      await screen.findByText(/continues in the background/i),
+    ).toBeTruthy();
+  });
+
+  it("closed popup does not come back on the next poll (same event)", async () => {
+    vi.useFakeTimers();
+    try {
+      mockFetch([ev()]);
+      const { container } = render(<FixBotCard />);
+      await vi.waitFor(() =>
+        expect(screen.queryByLabelText("Fix bot status")).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", {
+        name: /close.*fix bot|hide.*fix bot/i,
+      }));
+      expect(container.firstChild).toBeNull();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(container.firstChild).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
