@@ -144,3 +144,69 @@ describe("FixBotCard close (X) — Teji 2026-12-18 14:12", () => {
     }
   });
 });
+
+describe("FixBotCard live progress — Teji 2026-12-18 18:15", () => {
+  it("fixing: stage line + progress bar + % from backend state", async () => {
+    mockFetch([ev({
+      status: "fixing", stage_index: 2, stage_total: 3,
+      stage_label: "fixing", progress_percent: 33,
+    })]);
+    render(<FixBotCard />);
+    expect(await screen.findByText(/stage 2 of 3/i)).toBeTruthy();
+    expect(screen.getByText(/33%/)).toBeTruthy();
+    const bar = screen.getByRole("progressbar");
+    expect(bar.getAttribute("aria-valuenow")).toBe("33");
+  });
+
+  it("caught: stage 1 of 3, 0% — no invented progress", async () => {
+    mockFetch([ev({ status: "caught", step: "caught" })]);
+    render(<FixBotCard />);
+    expect(await screen.findByText(/stage 1 of 3/i)).toBeTruthy();
+    expect(screen.getByRole("progressbar")
+      .getAttribute("aria-valuenow")).toBe("0");
+  });
+
+  it("retry pieces: real done/total shows in the stage line", async () => {
+    mockFetch([ev({
+      status: "retrying", step: "retry piece 2 of 4",
+      stage_index: 2, stage_total: 3, stage_label: "retrying",
+      progress_percent: 50, progress_done: 2, progress_total: 4,
+    })]);
+    render(<FixBotCard />);
+    expect(await screen.findByText(/2 of 4 steps/)).toBeTruthy();
+    expect(screen.getByRole("progressbar")
+      .getAttribute("aria-valuenow")).toBe("50");
+  });
+
+  it("elapsed time is shown and ticks while fixing", async () => {
+    mockFetch([ev({ ts: Date.now() / 1000 - 65 })]);
+    render(<FixBotCard />);
+    expect(await screen.findByText(/1m 0[5-9]s|65s|1m 5s/)).toBeTruthy();
+  });
+
+  it("active event older than 60s stays visible (long fix)", async () => {
+    mockFetch([ev({ ts: Date.now() / 1000 - 600 })]);
+    render(<FixBotCard />);
+    expect(
+      await screen.findByText("Fix bot: caught an error, fixing it"),
+    ).toBeTruthy();
+  });
+
+  it("fixed: stage 3 of 3, 100%", async () => {
+    mockFetch([ev({ status: "fixed", step: "fixed" })]);
+    render(<FixBotCard />);
+    expect(await screen.findByText(/stage 3 of 3/i)).toBeTruthy();
+    expect(screen.getByRole("progressbar")
+      .getAttribute("aria-valuenow")).toBe("100");
+  });
+
+  it("390px mobile: popup width stays inside the viewport", async () => {
+    mockFetch([ev()]);
+    render(<FixBotCard />);
+    const card = await screen.findByLabelText("Fix bot status");
+    const el = card as HTMLElement;
+    expect(el.style.maxWidth).toBe("92vw");
+    expect(el.style.width).toContain("92vw");
+    expect(el.style.boxSizing).toBe("border-box");
+  });
+});
