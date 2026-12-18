@@ -207,14 +207,38 @@ def ensure_nonempty(original, guarded, kind="action", claims=None,
                         crashed=crashed)
 
 
-def apply_guard(message, reply, actions) -> GuardOutcome:
-    """The whole pipeline for one reply."""
+def apply_guard(message, reply, actions, *, skill_names=None,
+                bot_names=None) -> GuardOutcome:
+    """The whole pipeline for one reply.
+
+    F4: the vocabulary guard (fabricated agent/bot/skill names,
+    parallel-agents claims) runs on EVERY turn, thinking included
+    — "tumhare agents kaun se hain?" is a thinking turn and is
+    exactly where a fabricated name lands. It only rewrites the
+    offending sentence; the answer itself is never killed. The
+    action-claim guard below keeps its thinking-turn exemption.
+    """
     kind = classify_turn(message, reply, actions)
-    if kind == "thinking" or not isinstance(reply, str) or not reply:
+    if not isinstance(reply, str) or not reply:
         return GuardOutcome(reply=reply, kind=kind, original=reply or "")
+    vocab_claims: list = []
+    if skill_names or bot_names:
+        try:
+            reply, vocab_claims = claim_guard.verify_vocab(
+                reply, skill_names=skill_names, bot_names=bot_names)
+        except Exception:  # noqa: BLE001 - vocab must not kill a reply
+            vocab_claims = []
+    if kind == "thinking":
+        out = GuardOutcome(reply=reply, claims=vocab_claims, kind=kind,
+                           original=reply)
+        out.cut = [str(c.get("sentence", ""))[:120]
+                   for c in vocab_claims
+                   if c.get("outcome") == "rewritten"]
+        return out
     t0 = time.monotonic()
     try:
         guarded, claims = claim_guard.verify_reply_structured(reply, actions)
+        claims = vocab_claims + claims
     except Exception:  # noqa: BLE001 - the guard must never take the reply down
         return ensure_nonempty(reply, None, kind=kind, crashed=True)
     if time.monotonic() - t0 > GUARD_BUDGET_S:
@@ -236,9 +260,15 @@ def log_fire(db, outcome: GuardOutcome, *, actor: str, cid: str) -> None:
         why = "claim not backed by a tool result in this turn"
         action = "fire"
     cut = "; ".join(outcome.cut)[:300]
+    # F4: a vocab-only fire on a thinking turn is by design, not
+    # the red line — mark it so daily_report can tell them apart.
+    vocab_only = bool(outcome.claims) and all(
+        str(c.get("verb", "")).startswith("vocab:")
+        for c in outcome.claims if c.get("outcome") == "rewritten")
     audit.log_event(
         db, actor=actor, kind="guard", action=action, target=cid,
-        detail=f"turn={outcome.kind}; cut={len(outcome.cut)} [{cut}]; why={why}",
+        detail=(f"turn={outcome.kind}; vocab={1 if vocab_only else 0}; "
+                f"cut={len(outcome.cut)} [{cut}]; why={why}"),
         status="ok")
 
 
@@ -247,22 +277,29 @@ _TURN_RE = re.compile(r"turn=(\w+)")
 
 def daily_report(db, day: str | None = None) -> dict:
     """Guard fires for one UTC day (default today), by turn type.
-    A fire on a THINKING turn is a bug: red_line is True."""
+    A fire on a THINKING turn is a bug: red_line is True — except
+    an F4 vocab-only fire, which runs on thinking turns by design
+    and is counted separately, never as the red line."""
     day = day or audit.now_iso()[:10]
     rows = db.query(
         "SELECT action, detail FROM audit_events WHERE kind='guard' "
         "AND ts LIKE ?", (day + "%",))
     by_turn: dict = {}
     fails = 0
+    vocab_fires = 0
     for r in rows:
         if r["action"] == "fail":
             fails += 1
         m = _TURN_RE.search(r["detail"] or "")
         t = m.group(1) if m else "unknown"
         if r["action"] == "fire":
+            if "vocab=1" in (r["detail"] or ""):
+                vocab_fires += 1
+                continue
             by_turn[t] = by_turn.get(t, 0) + 1
     return {"day": day, "by_turn": by_turn,
             "total_fires": sum(by_turn.values()),
+            "vocab_fires": vocab_fires,
             "fires_on_thinking": by_turn.get("thinking", 0),
             "guard_failures": fails,
             "red_line": by_turn.get("thinking", 0) > 0}

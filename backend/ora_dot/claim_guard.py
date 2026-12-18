@@ -28,6 +28,15 @@ Two rules:
 Structured output gets the same treatment: fields naming files,
 moves, downloads, confirmations, or test results are verified
 against the tool results; unverified entries are dropped.
+
+F4 (vocabulary truth): verify_vocab checks agent/bot/skill NAMES
+in the reply against the live registry (skill names + bot roster
+names passed in by the caller, read direct from the registry —
+never a fact-sheet). A fabricated name ("mera Muse agent", a
+slug skill that is not in the registry) and a parallel-agents
+claim are flagged and the sentence is rewritten with the sahi
+list / the sequential reality. EXTERNAL names honestly labelled
+external pass; a registry name (vision-assistant IS one) passes.
 """
 
 import difflib
@@ -462,6 +471,128 @@ def _units(sentence: str) -> list[str]:
     if len(sentence) <= _LONG_SENTENCE:
         return [sentence]
     return [x for x in _CLAUSE_SPLIT_RE.split(sentence) if x != ""]
+
+
+# ---------------------------------------------------------------------------
+# F4 vocabulary guard — agent/bot/skill names vs the live registry.
+# ---------------------------------------------------------------------------
+
+_VOCAB_STOPWORDS = {
+    "the", "this", "that", "my", "our", "your", "an", "one", "main",
+    "mera", "meri", "hamara", "hamari", "koi", "ek", "ye", "wo",
+    "browser",  # "Browser Agent" = browser-agent skill, slug check below
+}
+# Slug-style name + agent/bot/skill: "photo-assistant skill".
+_VOCAB_SLUG_RE = re.compile(
+    r"\b([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s+(agent|bot|skill)\b", re.IGNORECASE)
+# Reverse: "skill photo-assistant hai".
+_VOCAB_SLUG_REV_RE = re.compile(
+    r"\b(agent|bot|skill)\s+`?([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`?\b", re.IGNORECASE)
+# Capitalised name + agent/bot/skill: "Muse agent", "Browser Agent".
+_VOCAB_NAME_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9]+)\s+(?i:(agent|bot|skill))\b")
+# Possessive + name + agent/bot/skill: "mera Muse agent".
+_VOCAB_POSSESSIVE_RE = re.compile(
+    r"\b(?:mera|meri|hamara|hamari|my|our)\s+([A-Za-z][\w-]*)\s+"
+    r"(agent|bot|skill)\b", re.IGNORECASE)
+# Parallel-agents claim: one run at a time is the reality (runs.py).
+_VOCAB_PARALLEL_RE = re.compile(
+    r"\b(parallel\s+agents?|agents?\s+in\s+parallel|"
+    r"agents?\s+running\s+at\s+once|"
+    r"multiple\s+agents?\s+simultaneously|"
+    r"agents?\s+ek\s+saath|kai\s+agents?\b[^.]{0,40}\bek\s+saath)\b",
+    re.IGNORECASE)
+_VOCAB_NEGATED_RE = re.compile(
+    r"\b(nahi|not|never|no)\b[^.]{0,30}\b(chalte|chalta|hai|hain|"
+    r"run|running|exist)\b|\bexternal\b", re.IGNORECASE)
+_VOCAB_PARALLEL_TRUTH = (
+    "Sach ye hai: parallel agents nahi chalte — ek time par ek "
+    "hi run chalta hai, steps sequential (ek ke baad ek) hote "
+    "hain, aur multi-agent-workflow EXPERIMENTAL hai.")
+
+
+def _vocab_sahi_list(skill_names, bot_names) -> str:
+    bots_line = ", ".join(bot_names) if bot_names else "Dot"
+    skills_line = ", ".join(skill_names) if skill_names else "(registry)"
+    return (
+        "Sahi list ye hai — Bots: " + bots_line + ".\n"
+        "Skills: " + skills_line + ".\n"
+        "Iske alawa koi agent, bot ya skill mera nahi hai; Muse "
+        "jaise naam EXTERNAL hain, mere nahi.")
+
+
+def _vocab_name_ok(name: str, kind: str, skill_set, bot_set) -> bool:
+    low = name.lower()
+    if low in _VOCAB_STOPWORDS:
+        return True
+    if low in bot_set or low in skill_set:
+        return True
+    # "Browser Agent" / "Vision Assistant" spoken form of a slug.
+    if f"{low}-{kind.lower()}" in skill_set:
+        return True
+    return low.replace(" ", "-") in skill_set
+
+
+def verify_vocab(reply, *, skill_names=None, bot_names=None):
+    """Flag fabricated agent/bot/skill names + parallel claims.
+
+    skill_names / bot_names come from the live registry at turn
+    time (caller reads skills.load_skills() + the bot roster).
+    Without them there is nothing to match against, so the reply
+    passes unchanged — never guess a registry. Returns
+    (new_reply, claims); a flagged sentence is replaced by the
+    sahi list (names) or the sequential truth (parallel), the
+    rest of the reply stays. Honest EXTERNAL labelling and
+    negated parallel claims pass untouched.
+    """
+    if not isinstance(reply, str) or not reply:
+        return reply, []
+    skill_names = [str(s) for s in (skill_names or []) if s]
+    bot_names = [str(b) for b in (bot_names or []) if b]
+    if not skill_names and not bot_names:
+        return reply, []
+    skill_set = {s.lower() for s in skill_names}
+    bot_set = {b.lower() for b in bot_names}
+    claims: list[dict] = []
+    seen_corrections: set[str] = set()
+    out_lines = []
+    for line in reply.split("\n"):
+        parts = []
+        for sentence in _SENTENCE_SPLIT_RE.split(line):
+            correction = None
+            verb = None
+            if (_VOCAB_PARALLEL_RE.search(sentence)
+                    and not _VOCAB_NEGATED_RE.search(sentence)):
+                correction, verb = _VOCAB_PARALLEL_TRUTH, "vocab:parallel"
+            elif not _VOCAB_NEGATED_RE.search(sentence):
+                bad = None
+                for rx, name_i, kind_i in (
+                        (_VOCAB_SLUG_RE, 1, 2),
+                        (_VOCAB_SLUG_REV_RE, 2, 1),
+                        (_VOCAB_POSSESSIVE_RE, 1, 2),
+                        (_VOCAB_NAME_RE, 1, 2)):
+                    for m in rx.finditer(sentence):
+                        if not _vocab_name_ok(m.group(name_i),
+                                              m.group(kind_i),
+                                              skill_set, bot_set):
+                            bad = m.group(name_i)
+                            break
+                    if bad:
+                        break
+                if bad:
+                    correction = _vocab_sahi_list(skill_names, bot_names)
+                    verb = f"vocab:{bad}"
+            if correction is None:
+                parts.append(sentence)
+                continue
+            claims.append({"sentence": sentence, "verb": verb,
+                           "outcome": "rewritten"})
+            if correction in seen_corrections:
+                continue
+            seen_corrections.add(correction)
+            parts.append(correction)
+        out_lines.append(" ".join(p for p in parts if p != ""))
+    return "\n".join(out_lines), claims
 
 
 def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
