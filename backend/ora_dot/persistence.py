@@ -105,21 +105,31 @@ def user_asked_to_save(message: str) -> bool:
 
 
 def save_offer_for(message: str, reply: str, actions=None,
-                   pending_approvals=None) -> str | None:
+                   pending_approvals=None,
+                   autonomy_auto: bool = False) -> str | None:
     """F2: list/plan/summary reply par offer line, auto-save nahi.
 
     Offer tabhi jab: reply artifact/ambiguous shape ki ho, user ne
     save NA manga ho (save manga to card path hai, offer nahi), is
     turn me koi persistence tool chala/pending na ho, aur reply me
     offer pehle se na ho.
+
+    Unify (Teji 2026-12-18): fully-autonomous AUTO mode me ye
+    footer nahi aata — user ne ek baar automation ON kar diya,
+    har reply par "save karun?" poochna usi order ke khilaf hai.
+    Is turn me file asal me save/write ho chuki ho to bhi offer
+    jhootha hai ("save nahi hua" galat), isliye nahi aata.
     """
+    if autonomy_auto:
+        return None
     if user_asked_to_save(message):
         return None
     if pending_approvals:
         return None
     for action in actions or []:
         name = action.get("tool") or action.get("name") or ""
-        if name in ("save_note", "save_document", "remember"):
+        if name in ("save_note", "save_document", "remember",
+                    "write_file"):
             return None
     if "save karun" in (reply or "").lower():
         return None

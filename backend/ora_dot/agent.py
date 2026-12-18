@@ -2804,7 +2804,9 @@ async def _run_chat_async_core(
     if persist:
         _offer = persistence.save_offer_for(
             message, reply, actions=actions,
-            pending_approvals=pending_approvals)
+            pending_approvals=pending_approvals,
+            autonomy_auto=(
+                gates.get_autonomy_mode(db) == "run-everything"))
         if _offer:
             try:
                 _wt = persistence.write_through(
