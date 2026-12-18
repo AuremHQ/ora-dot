@@ -67,7 +67,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from . import speaker_recognition, voice_task_loop
+from . import speaker_recognition, voice_affect, voice_task_loop
 from .audit import now_iso
 from .database import Database
 from .voice import (
@@ -557,6 +557,14 @@ class LiveVoiceSession:
         # har utterance par set_speaker_embedding karega.
         self._speaker_gate = None
         self._speaker_embedding = None
+        # V4 affect/style hookup: face provider optional hai —
+        # bina provider (MediaPipe download Teji GO ke bina nahi)
+        # style neutral rehta hai, sirf serious-topic override
+        # transcript se lagta hai. Utterance PCM feed_mic se
+        # yahan store hota hai (prosody ke liye, disk par nahi).
+        self._face_provider = None
+        self._last_utterance_pcm: bytes = b""
+        self.last_style_decision: dict | None = None
         self.speaker_audit_events: list[dict] = []
         self.last_speaker_decision: dict | None = None
 
@@ -585,6 +593,18 @@ class LiveVoiceSession:
                 kind=event.get("kind", "speaker"),
                 action=event.get("kind", "speaker"),
                 detail=event.get("detail", ""), status="blocked")
+
+    def attach_face_provider(self, provider) -> None:
+        """V4: camera face-affect provider lagao (interface:
+        voice_affect.FaceAffectProvider). None = koi face signal
+        nahi, style shift kabhi nahi hoga."""
+        self._face_provider = provider
+
+    def note_utterance_audio(self, pcm: bytes) -> None:
+        """V4: handler is utterance ka PCM de sakta hai jab
+        feed_mic wala rasta na use ho (prosody isi se banta hai;
+        audio store/record nahi hota, sirf session memory)."""
+        self._last_utterance_pcm = bytes(pcm or b"")
 
     def set_speaker_embedding(self, embedding) -> None:
         """Is utterance ka embedding (embedder lane dega). Raw
@@ -616,12 +636,34 @@ class LiveVoiceSession:
             "failures": self.failures,
             "last_transcript": self.last_transcript,
             "last_reply": self.last_reply,
+            "style": self.last_style_decision,
         }
 
-    def voice_addendum(self) -> str:
-        return voice_system_addendum(
+    def voice_addendum(self, transcript: str = "") -> str:
+        base = voice_system_addendum(
             self.settings.get("reply_language", "en"),
             self.settings.get("voice", ""))
+        # V4: prosody + face agree karein tabhi subtle style line
+        # judti hai; serious topic par humor/filler OFF override
+        # transcript se hi lag jata hai (face ho ya na ho). Koi
+        # signal na ho to neutral line — purana behaviour safe.
+        face = None
+        if self._face_provider is not None:
+            try:
+                face = self._face_provider.sample()
+            except Exception:  # noqa: BLE001 — face fail = neutral
+                face = None
+        decision = voice_affect.route_style(
+            voice_affect.extract_prosody(
+                self._last_utterance_pcm, SAMPLE_RATE, transcript),
+            face=face, topic_text=transcript)
+        self.last_style_decision = {
+            "style": decision.style,
+            "shift_applied": decision.shift_applied,
+            "serious_override": decision.serious_override,
+            "reason": decision.reason,
+        }
+        return base + " " + voice_affect.style_addendum(decision)
 
     # -- mic input ------------------------------------------------------
 
@@ -646,8 +688,9 @@ class LiveVoiceSession:
             self.controller.feed_mic(frame, 0.0)
             mark = self.detector.feed(frame)
             if mark == "utterance_end":
-                return [{"type": "confirm_ready",
-                         "audio": self.detector.take_audio()}]
+                audio = self.detector.take_audio()
+                self.note_utterance_audio(audio)
+                return [{"type": "confirm_ready", "audio": audio}]
             return []
         if self.state != STATE_LISTENING:
             return []
@@ -656,6 +699,7 @@ class LiveVoiceSession:
             return [{"type": "speech_started"}]
         if mark == "utterance_end":
             audio = self.detector.take_audio()
+            self.note_utterance_audio(audio)
             return [{"type": "utterance", "audio": audio}]
         return []
 
@@ -804,7 +848,7 @@ class LiveVoiceSession:
             if result is None:
                 result = await run_chat_fn(
                     transcript, self.conversation_id,
-                    self.voice_addendum())
+                    self.voice_addendum(transcript))
         except asyncio.CancelledError:
             # Barge-in cancelled the run: the "stopped" event already
             # went out; just end the task, stay in confirming.
