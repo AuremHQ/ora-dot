@@ -4356,16 +4356,8 @@ function AppMain() {
                       </span>
                     )}
                   </span>
-                  <button
-                    type="button"
-                    className="plus"
-                    onClick={() => setCameraOpen(true)}
-                    aria-label="Open camera"
-                    title="Open camera — live feed popup, the browser will ask for permission"
-                    style={{ alignSelf: "flex-end", flex: "none" }}
-                  >
-                    📷
-                  </button>
+                  {/* Teji 2026-12-18 14:06: no camera button beside
+                      the input — camera stays in the plus menu. */}
                   <input
                     ref={fileRef}
                     type="file"
