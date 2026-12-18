@@ -104,6 +104,16 @@ class ModelProducer:
         adapter.timeout = _MODEL_TIMEOUT_SECONDS
         adapter.num_predict = _MODEL_NUM_PREDICT
         adapter.keep_alive = _MODEL_KEEP_ALIVE
+        # G2 live proof 2026-12-18 (job d1f5ece483e3e808):
+        # qwen3:8b thinking model hai — real prompt par pura
+        # num_predict 1024 budget thinking me gaya (4630 chars,
+        # content 0, done_reason "length"), JSON proposal shuru
+        # hi nahi hua, corrective retry bhi waisa hi. Producer
+        # ko sirf JSON chahiye, reasoning nahi: think=False
+        # sirf is adapter instance par; chat payload/model/temp
+        # lock untouched. Probe think=False: content 696 chars,
+        # thinking 0, done_reason "stop", 3.5s.
+        adapter.think = False
         # Producer-only context cap: OllamaAdapter.num_ctx_for
         # delegates to settings (32768 on the PC), which makes
         # every producer prompt eval pay the full chat window.
@@ -230,6 +240,16 @@ class ModelProducer:
              "holding one regression test, and use it as "
              "test_path; it is applied first and must fail on the "
              "unfixed code, then code edits must make it pass. "
+             "Shape (2) must contain AT LEAST 2 edits: "
+             "first the regression content edit, second the "
+             "suspected code file's old/new edit — sending only "
+             "a test or only code will be refused. Always write "
+             "the import for any function the regression test "
+             "uses (a real ora_dot import, copied from the "
+             "suspected file). NEVER use a backend. prefix in "
+             "imports: the correct shape is "
+             "'from ora_dot.<module> import <name>'; "
+             "'from backend.ora_dot...' will be refused. "
              "Edit paths must copy the suspected-file header "
              "exactly, backend/ prefix included, forward slashes "
              "only. Imports: stdlib, pytest and ora_dot only — never "
@@ -276,7 +296,34 @@ class ModelProducer:
                                       fingerprint=fp)
             except ProducerError as exc:
                 if attempt == 2:
+                    if not (isinstance(content, str)
+                            and content.strip()):
+                        # Khaali content ka asal sabab naam se:
+                        # done_reason "length" + thinking_len =
+                        # budget thinking me gaya (2026-12-18
+                        # G2 proof), warna model ne kuch bheja hi
+                        # nahi. Generic refusal se root cause
+                        # chhupa rehta tha.
+                        thinking = reply.get("thinking") \
+                            if isinstance(reply, dict) else None
+                        raise ProducerError(
+                            "model returned no proposal "
+                            f"(done_reason="
+                            f"{reply.get('done_reason')!r}, "
+                            f"thinking_len="
+                            f"{len(thinking) if isinstance(thinking, str) else 0})"
+                        ) from exc
                     raise
+                # G2 live proof 2026-12-17/18: a patch old-text
+                # mismatch (file already changed, stale job) used
+                # to fail at sandbox apply with no retry chance.
+                # Parse-stage refusal plus the FRESH current file
+                # content in the retry lets old be copied verbatim.
+                fresh = "\n\n".join(
+                    f"--- {rel} ---\n{text}"
+                    for rel, text in self._context_files(
+                        diagnosis, repo_root)) \
+                    or "(no suspected file content available)"
                 messages = messages + [
                     {"role": "assistant",
                      "content": _clean(content, 2000)},
@@ -291,10 +338,21 @@ class ModelProducer:
                      f"if a new regression file {regression} "
                      "is the test_path, the edits must include that path's "
                      f'content add-edit {{"path": "{regression}", '
-                     '"content": "..."}} content, together with the code edits. '
-                     "Copy edit paths exactly from the suspected-file header, "
-                     "including the backend/ prefix, "
-                     "forward slashes only."}]
+                     '"content": "..."}} content, together with the code edits '
+                     "— BOTH in one proposal, at least 2 edits: "
+                     "(1) the regression content edit including its "
+                     "import, (2) the code file's old/new edit. If "
+                     "either is missing it will be refused again. "
+                     "Copy edit paths exactly from the suspected-file "
+                     "header, including the backend/ prefix, forward "
+                     "slashes only. Copy each edit's old verbatim "
+                     "from the current file content — old must occur "
+                     "exactly once in the file; a stale old will not "
+                     "work. Even if the bug already looks fixed in "
+                     "the current content, keep the edit minimal "
+                     "against the current content.\n\n"
+                     "Current suspected file content (fresh, "
+                     "redacted):\n" + fresh}]
 
 
 def _normalize_rel_path(raw, repo_root):
@@ -531,6 +589,50 @@ def _check_imports(text, path, repo_root, added):
                     f"refused import {root!r} in {path}: only "
                     "stdlib, pytest and ora_dot imports allowed")
 
+def _check_patch_old_text(clean_edits, repo_root):
+    """Each old/new edit's old must occur exactly once in the
+    current file.
+
+    G2 live proof 2026-12-17/18 (job a567789b800bf9ec): this check
+    lived only in sandbox apply (sentinel_fix._apply_edits), so a
+    proposal with stale old text passed parse and burned the whole
+    job attempt — no corrective-retry chance. Refusal at parse
+    stage = propose()'s existing ONE corrective retry with the
+    exact error plus fresh content. Content add-edits (new
+    regression file) and empty-old new-file edits are outside this
+    check. Edits simulate sequentially (like sandbox apply): on
+    one file, the first edit can create the second edit's old.
+    """
+    simulated = {}
+    for item in clean_edits:
+        rel = item["path"]
+        if "content" in item:
+            simulated[rel] = item["content"]
+            continue
+        if not item.get("old"):
+            simulated[rel] = item.get("new", "")
+            continue
+        if rel not in simulated:
+            target = Path(repo_root) / rel
+            if not target.is_file():
+                raise ProducerError(f"patch file missing: {rel}")
+            try:
+                simulated[rel] = target.read_text(
+                    encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                raise ProducerError(
+                    f"patch file unreadable: {rel}") from None
+        text = simulated[rel]
+        found = text.count(item["old"])
+        if found != 1:
+            raise ProducerError(
+                "patch old text not found exactly once in "
+                f"{rel} (found {found}); copy old verbatim "
+                "from the current file content")
+        simulated[rel] = text.replace(
+            item["old"], item.get("new", ""), 1)
+
+
 def parse_proposal(content, repo_root, fingerprint=None):
     """Strict JSON proposal -> patch + validated test_path."""
     if not isinstance(content, str) or not content.strip():
@@ -593,6 +695,7 @@ def parse_proposal(content, repo_root, fingerprint=None):
             _check_imports(item.get("content")
                            or item.get("new") or "", item["path"],
                            repo_root, added)
+    _check_patch_old_text(clean_edits, repo_root)
     if is_new_regression and not (
             Path(repo_root) / test_path).is_file() and not any(
             e["path"] == test_path
@@ -600,6 +703,19 @@ def parse_proposal(content, repo_root, fingerprint=None):
             for e in clean_edits):
         raise ProducerError(
             f"new regression {test_path!r} needs its add edit")
+    # G2 live proof 2026-12-18 (job d1f5ece483e3e808, think
+    # fix ke baad staged probe): model ne sirf regression test
+    # add-edit bheja, code edit ek bhi nahi — parse paar, phir
+    # sandbox GREEN lazmi fail aur poora attempt burn. Test-only
+    # proposal yahin refuse = corrective retry exact wajah ke
+    # sath. Existing-test shape me bhi code edit lazmi hai,
+    # warna fix hi nahi hai.
+    if not any(not e["path"].startswith("tests/")
+               for e in clean_edits):
+        raise ProducerError(
+            "proposal has no code edit: a test edit alone does "
+            "not fix the bug; also send the suspected file's "
+            "minimal code edit (old/new, old verbatim)")
     return {"patch": {"edits": clean_edits},
             "test_path": test_path,
             "diagnosis": _clean(data.get("diagnosis"), 500)}
