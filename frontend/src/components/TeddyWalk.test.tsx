@@ -78,8 +78,9 @@ describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
       vi.advanceTimersByTime(10000);
     });
     expect(pos()).toBeGreaterThan(start);
-    // 10 second me bhaga nahi — asal chal, jump nahi.
-    expect(pos() - start).toBeLessThanOrEqual(30);
+    // Teji 01:28: aur slow — ~1%/second, 10 second me ~10 hi aage.
+    expect(pos() - start).toBeGreaterThanOrEqual(8);
+    expect(pos() - start).toBeLessThanOrEqual(12);
     act(() => {
       vi.advanceTimersByTime(120000);
     });

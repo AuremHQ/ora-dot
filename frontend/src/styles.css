@@ -648,11 +648,21 @@ body, header.top, .side, .main, .card, .approval {
 }
 .running .step { flex: 1; font-size: 14px; min-width: 0; }
 .running .step small { display: block; color: var(--muted); }
-/* Teji 2026-12-18 01:10 (preview approved): asal healthy bear
- * Generating dock me dheere asal chal se left se right jata hai.
- * Neeche line/dots/labels NAHI — sirf bear. Transparent asset,
- * dono theme me sahi. Bear 130px, mobile par kata nahi (track
- * ke andar hi rehta hai, left % bear ke center par hai). */
+/* Teji 2026-12-18 01:28: teddy + stop wapas purani position
+ * (#319) — Generating ke upar wali line (.generating-top),
+ * stop emoji bear ke right me chhota (26px, bear ke top se
+ * neeche), dono flex-end se ek hi bottom line par. Asal bear
+ * dheere asal chal (~1%/second, 01:28 aur slow) se left se
+ * right, chhota shuru ~3 guna bada. Neeche line/dots/labels
+ * NAHI. Transparent asset, dono theme, mobile par kata nahi. */
+.generating-top {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  line-height: 0;
+  margin-bottom: 0;
+}
+.generating-top > .stop { margin-bottom: 2px; flex: none; }
 .teddy-walk {
   position: relative;
   flex: 1;
@@ -692,9 +702,8 @@ body, header.top, .side, .main, .card, .approval {
   .teddy-walk-bear { transition: none; }
   .teddy-petal { animation: none; }
 }
-.generating-head { display: flex; align-items: flex-end; gap: 8px; line-height: 1.25; }
-.generating-head > b { padding-bottom: 22px; white-space: nowrap; }
-.generating-head > .stop { margin-bottom: 20px; }
+.generating-head { display: flex; align-items: center; gap: 8px; line-height: 1.25; }
+.generating-head > b { white-space: nowrap; }
 .stop {
   position: relative;
   background: var(--card);

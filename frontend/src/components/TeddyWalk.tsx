@@ -18,9 +18,11 @@ const FLOORS: Record<string, number> = {
 export const TEDDY_END = 92;
 // Done se pehle bear isse aage kabhi nahi — end sirf asal Done ka.
 const CREEP_CAP = 88;
-// Asal chal ki speed: ~2.2%/second. Bhagna/jump nahi, pairon ki
-// animation se match (preview me Teji ne yahi approve kiya).
-const CREEP_PER_TICK = 1.1;
+// Asal chal ki speed: Teji 01:28 — aur slow, ~1%/second
+// (pehle ~2.2%/second thi, aadhi kar di). Bhagna/jump nahi,
+// growth bhi isi slow speed se.
+export const TEDDY_SPEED_PER_SEC = 1;
+const CREEP_PER_TICK = 0.5;
 // Teji 01:14: start size Generating text ki height jitna chhota
 // (bear width 38px ~ 21px uncha), end par lagbhag 3 guna bada.
 // Growth pos ke saath smooth — chal ke saath-saath, jump nahi.
@@ -102,7 +104,7 @@ export default function TeddyWalk({
           left: `${pos}%`,
           width: teddyWidth(pos),
           // Done par end tak bhi smooth chal, sudden bada nahi.
-          transitionDuration: done ? "1.8s, 1.8s" : undefined,
+          transitionDuration: done ? "3.6s, 3.6s" : undefined,
         }}
         draggable={false}
       />

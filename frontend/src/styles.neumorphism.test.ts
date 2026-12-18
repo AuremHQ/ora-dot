@@ -65,7 +65,7 @@ describe("neumorphism soft UI cards", () => {
 
   it("card-expand + teddy + daynight regress nahi", () => {
     expect(css).toMatch(/@keyframes\s+card-expand/);
-    expect(css).toMatch(/@keyframes\s+teddy-dance/);
+    expect(css).toMatch(/\.teddy-walk-bear\s*\{/);
     expect(css).toMatch(/\.daynight-switch\s*\{/);
   });
 });
