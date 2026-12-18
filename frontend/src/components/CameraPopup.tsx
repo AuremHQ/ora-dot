@@ -176,13 +176,21 @@ export default function CameraPopup({
       style={{
         position: "fixed",
         top: 12,
-        left: "50%",
-        transform: "translateX(-50%)",
+        // left/right 0 + auto margin: har screen width par
+        // centered aur viewport ke andar (translateX
+        // centering animation se toot sakta tha).
+        left: 0,
+        right: 0,
         zIndex: 10000,
         width: minimized ? "auto" : "min(94vw, 420px)",
         maxWidth: "94vw",
         padding: minimized ? "6px 10px" : "10px 12px",
-        margin: 0,
+        marginTop: 0,
+        marginBottom: 0,
+        marginLeft: "auto",
+        marginRight: "auto",
+        maxHeight: "calc(100dvh - 24px)",
+        overflowY: "auto",
       }}
     >
       <div
