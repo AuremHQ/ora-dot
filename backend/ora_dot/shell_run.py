@@ -21,6 +21,7 @@ and reports truthfully what happened.
 
 from __future__ import annotations
 
+import base64
 import codecs
 import contextlib
 import math
@@ -29,6 +30,7 @@ import re
 import shutil
 import signal
 import subprocess  # nosec B404 — this IS the shell tool
+import tempfile
 import threading
 import time
 import uuid
@@ -42,6 +44,8 @@ OUTPUT_LIMIT = 8000          # chars per stream handed back to the model
 LIVE_TAIL_CHARS = 4000       # what the live view keeps
 _KEEP_FINISHED = 20          # finished runs kept for a late `live()`
 SHELLS = ("auto", "powershell", "cmd", "bash")
+LONG_SCRIPT_BYTES = 6144     # isse lambi script temp .ps1 se chalti hai
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -95,6 +99,7 @@ class _Capture:
         self.total = 0
 
     def feed(self, text: str) -> None:
+        text = _ANSI.sub("", text)
         self.total += len(text)
         if len(self.head) < self.head_n:
             take = self.head_n - len(self.head)
@@ -543,12 +548,79 @@ def normalize_windows_command(command: str, shell: str = "auto",
             or shell != "powershell"}
 
 
-def build_argv(command: str, shell: str = "auto"):
+# --- Shell V2 pack v2.1, Lane A: S0 detection + S1 transport -------------
+# C1: PowerShell 5.1 primary (har Windows par hota hai), pwsh 7 opt-in
+# bonus, detection sirf log ke liye. C2: ExecutionPolicy Bypass sirf
+# Dot ke apne temp .ps1 par, process-scoped. C4: EncodedCommand sirf
+# transport hai — card/audit/digest me hamesha plaintext (guard_text).
+
+def detection_matrix() -> dict:
+    """Kaunsa shell maujood hai (log-only, selection-order nahi)."""
+    return {"found": {name: shutil.which(name)
+                      for name in ("pwsh", "powershell", "cmd")},
+            "preference": "powershell"}
+
+
+def _powershell_exe(prefer_pwsh: bool = False) -> str:
+    if prefer_pwsh and shutil.which("pwsh"):
+        return "pwsh"
+    if os.name == "nt":
+        return "powershell"
+    return "pwsh" if shutil.which("pwsh") else "powershell"
+
+
+def wrap_powershell(command: str) -> str:
+    """Wrapper v2.1 — 5.1-safe. Encoding try/catch me, $PSStyle guard
+    ke saath, native exit code $LASTEXITCODE se propagate (fake
+    success = sabse bada violation)."""
+    return (
+        "try { [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        "$OutputEncoding=[Console]::OutputEncoding } catch {}\n"
+        "if ($PSStyle) { $PSStyle.OutputRendering='PlainText' }\n"
+        "$ErrorActionPreference='Stop'\n"
+        f"try {{ {command} }}\n"
+        "catch { [Console]::Error.WriteLine(($_ | Out-String)); "
+        "exit 1 }\n"
+        "if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\n"
+        "exit 0")
+
+
+def transport_plan(command: str, shell: str = "powershell", *,
+                   temp_dir=None, prefer_pwsh: bool = False) -> dict:
+    """PowerShell command ko chalane ka plan: chhoti script
+    -EncodedCommand (quoting ka bug-class khatm), lambi (>~6KB)
+    temp .ps1 UTF-8 BOM + scoped Bypass + delete-after (dispose)."""
+    exe = _powershell_exe(prefer_pwsh)
+    script = wrap_powershell(command)
+    if len(script.encode("utf-8")) <= LONG_SCRIPT_BYTES:
+        b64 = base64.b64encode(script.encode("utf-16-le")).decode()
+        return {"argv": [exe, "-NoLogo", "-NoProfile",
+                         "-NonInteractive", "-EncodedCommand", b64],
+                "cleanup": None, "dispose": lambda: None}
+    folder = Path(temp_dir) if temp_dir else Path(tempfile.gettempdir())
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="dot-shell-", suffix=".ps1",
+                                 dir=str(folder))
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(script.encode("utf-8-sig"))  # BOM: 5.1 Hindi garble na kare
+
+    def dispose():
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+
+    return {"argv": [exe, "-NoLogo", "-NoProfile", "-NonInteractive",
+                     "-ExecutionPolicy", "Bypass", "-File", name],
+            "cleanup": name, "dispose": dispose}
+
+
+def build_argv(command: str, shell: str = "auto",
+               prefer_pwsh: bool = False):
     """What to hand to Popen. ``auto`` = the command string through the
     system shell (as before), unless it is PowerShell syntax, which is
     routed to PowerShell (see resolve_shell). The others are argv
     LISTS, so the command stays one argument and is never re-parsed
-    by another shell."""
+    by another shell. PowerShell hamesha -EncodedCommand se jata hai
+    (lambi script ka temp-file rasta run() transport_plan se leta hai)."""
     shell = (shell or "auto").lower()
     if shell not in SHELLS:
         raise ValueError(f"unknown shell {shell!r}")
@@ -556,10 +628,10 @@ def build_argv(command: str, shell: str = "auto"):
     if shell == "auto":
         return command
     if shell == "powershell":
-        exe = "powershell"
-        if os.name != "nt" and shutil.which("pwsh"):
-            exe = "pwsh"
-        return [exe, "-NoProfile", "-NonInteractive", "-Command", command]
+        b64 = base64.b64encode(
+            wrap_powershell(command).encode("utf-16-le")).decode()
+        return [_powershell_exe(prefer_pwsh), "-NoLogo", "-NoProfile",
+                "-NonInteractive", "-EncodedCommand", b64]
     if shell == "cmd":
         return ["cmd", "/c", command]
     return ["bash", "-c", command]
@@ -754,8 +826,18 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
                 "refused_by": normalized["refused_by"]}
     command = normalized["command"]
     shell = resolve_shell(command, normalized["shell"])
+    plan = None
     try:
-        argv = build_argv(command, shell)
+        if shell == "powershell":
+            data = getattr(settings, "data_dir", None)
+            plan = transport_plan(
+                command, shell,
+                temp_dir=(Path(data) / "shell-tmp") if data else None,
+                prefer_pwsh=bool(getattr(settings,
+                                         "shell_prefer_pwsh", False)))
+            argv = plan["argv"]
+        else:
+            argv = build_argv(command, shell)
     except ValueError:
         return {"ok": False,
                 "error": f"unknown shell '{shell}' — use one of "
@@ -763,6 +845,7 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
     if shell != "auto":
         exe = argv[0]
         if shutil.which(exe) is None:
+            if plan: plan["dispose"]()
             return {"ok": False,
                     "error": f"{exe} is not available on this PC, so the "
                              f"command was not run"}
@@ -772,19 +855,23 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
         asked = guard.resolve(base, str(cwd)) if cwd else base
         folder = (asked if asked is not None else base).resolve()
     except (OSError, ValueError):
+        if plan: plan["dispose"]()
         return {"ok": False, "error": f"cannot use that folder: {cwd}"}
     if not folder.is_dir():
+        if plan: plan["dispose"]()
         return {"ok": False,
                 "error": f"the working folder does not exist or is not "
                          f"a folder: {cwd or folder}"}
     refusal = cwd_refusal(settings, cwd)
     if refusal is not None:
+        if plan: plan["dispose"]()
         return refusal
 
     timeout = clamp_timeout(settings, timeout_s)
     run_id = run_id or f"shell-{uuid.uuid4().hex[:10]}"
     item = _register(run_id, command)
     if item is None:
+        if plan: plan["dispose"]()
         return {"ok": False,
                 "error": "a command with this id is already running"}
 
@@ -800,6 +887,7 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
             start_new_session=(os.name != "nt"))
     except Exception as e:  # noqa: BLE001 — a failed start is data
         item.running = False
+        if plan: plan["dispose"]()
         return {"ok": False, "error": f"cannot run command: {e}"}
     item.proc = proc
     readers = [
@@ -841,6 +929,7 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
             proc.wait(timeout=2)
     finally:
         item.running = False
+        if plan: plan["dispose"]()
 
     stdout, cut_o = out_cap.render()
     stderr, cut_e = err_cap.render()
@@ -859,4 +948,12 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
                       error="command cancelled by the user")
     else:
         result["ok"] = proc.returncode == 0
+        if not result["ok"] and re.search(
+                r"requires elevation|run as administrator|"
+                r"elevated privileges|access is denied.*admin",
+                stderr, re.IGNORECASE):
+            result["error"] = ("elevated (admin) chahiye — ye command "
+                               "manual admin terminal me chalao: "
+                               + command)
+            result["error_class"] = "elevation"
     return result
