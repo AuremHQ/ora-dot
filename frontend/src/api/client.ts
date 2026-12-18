@@ -3256,6 +3256,13 @@ export const api = {
         "/api/goals/active",
       ),
     stop: () => req<{ ok: boolean; error?: string }>("/api/goals/stop", { method: "POST" }),
+    // AUTONOMY A2 yield wire: chat message goal ko pause/resume/kill
+    // karta hai (backend user_message). action: yield|kill|resume.
+    message: (text: string) =>
+      req<{ ok: boolean; action?: string; error?: string }>("/api/goals/message", {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      }),
     answer: (text: string) =>
       req<{ ok: boolean; error?: string }>("/api/goals/answer", {
         method: "POST",
