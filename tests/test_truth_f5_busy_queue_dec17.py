@@ -4,7 +4,7 @@ Chain: user poochhe / UI dekhe "kaam chal raha hai ya queue me hai?"
 -> GET /api/chat/runs busy-flag + asli running/queued counts deta hai
 -> har run entry existing public() shape hi hai (duplicate shape nahi)
 -> slot na mila run "queued" hi dikhta hai, jhootha "running" nahi
--> HOUSE_RULES rule 16: pehli line sach, fake parallel lines banned.
+-> HOUSE_RULES rule 17: pehli line sach, fake parallel lines banned.
 Real parallel subagents is phase ke scope se bahar hain.
 """
 
