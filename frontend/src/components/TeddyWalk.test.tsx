@@ -1,0 +1,113 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import TeddyWalk, { stageFloor } from "./TeddyWalk";
+
+// Teji 2026-12-18 01:10 (preview approved): asal healthy bear,
+// transparent, Generating dock me dheere asal chal se left->right.
+// Neeche line/dots/labels NAHI. Nakli % nahi — asal stage floor.
+// Done par bear end par ruke (still) + phoolon ki baarish;
+// fail/cancel par phool nahi.
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function bear() {
+  return screen.getByTestId("teddy-walk-bear") as HTMLImageElement;
+}
+function pos() {
+  return Number(bear().dataset.pos);
+}
+
+describe("TeddyWalk (asal bear, Teji 2026-12-18)", () => {
+  it("asal bear asset hai — icon/emoji nahi, transparent webp embed", () => {
+    render(<TeddyWalk stage="generating" />);
+    expect(bear().src.startsWith("data:image/webp;base64,")).toBe(true);
+    expect(bear().src).not.toContain("icon-192");
+    expect(bear().alt).toBe("");
+  });
+
+  it("neeche line, dots, labels kuch nahi", () => {
+    const { container } = render(<TeddyWalk stage="generating" />);
+    expect(container.querySelector(".teddy-track-line")).toBeNull();
+    expect(container.querySelector(".teddy-dot")).toBeNull();
+    expect(container.textContent).not.toMatch(/Queued|Soch raha|%/);
+  });
+
+  it("stage floor asal stage par hai, nakli % nahi", () => {
+    expect(stageFloor("queued")).toBeLessThan(stageFloor("reading"));
+    expect(stageFloor("reading")).toBeLessThan(stageFloor("generating"));
+    expect(stageFloor("generating")).toBeLessThan(stageFloor("verifying"));
+    expect(stageFloor("verifying")).toBeLessThan(92);
+    render(<TeddyWalk stage="queued" />);
+    expect(pos()).toBe(stageFloor("queued"));
+  });
+
+  it("stage aane par bear aage badhta hai, peeche nahi jata", () => {
+    const { rerender } = render(<TeddyWalk stage="generating" />);
+    const before = pos();
+    rerender(<TeddyWalk stage="reading" />);
+    expect(pos()).toBeGreaterThanOrEqual(before);
+    rerender(<TeddyWalk stage="verifying" />);
+    expect(pos()).toBeGreaterThanOrEqual(stageFloor("verifying"));
+  });
+
+  it("lambi task me dheere creep karta hai, end se pehle nahi pahunchta", () => {
+    vi.useFakeTimers();
+    render(<TeddyWalk stage="generating" />);
+    const start = pos();
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    expect(pos()).toBeGreaterThan(start);
+    // 10 second me bhaga nahi — asal chal, jump nahi.
+    expect(pos() - start).toBeLessThanOrEqual(30);
+    act(() => {
+      vi.advanceTimersByTime(120000);
+    });
+    // Done se pehle end (92) par kabhi nahi.
+    expect(pos()).toBeLessThan(92);
+  });
+
+  it("done par bear end par rukta hai (still) aur phool barste hain", () => {
+    render(<TeddyWalk stage="done" done />);
+    expect(pos()).toBe(92);
+    expect(bear().dataset.still).toBe("true");
+    const shower = screen.getByTestId("flower-shower");
+    expect(shower.textContent).toMatch(/🌸|🌼|🌺/);
+  });
+
+  it("fail/cancel par phool nahi barste", () => {
+    const { rerender } = render(<TeddyWalk stage="error" />);
+    expect(screen.queryByTestId("flower-shower")).toBeNull();
+    rerender(<TeddyWalk stage="cancelled" />);
+    expect(screen.queryByTestId("flower-shower")).toBeNull();
+  });
+
+  it("reduced-motion par still image, creep band", () => {
+    window.matchMedia = ((q: string) => ({
+      matches: q.includes("reduced-motion"),
+      media: q,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    vi.useFakeTimers();
+    render(<TeddyWalk stage="generating" />);
+    expect(bear().dataset.still).toBe("true");
+    const start = pos();
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    expect(pos()).toBe(start);
+    const css = readFileSync("src/styles.css", "utf8");
+    const reduced =
+      css
+        .match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/g)
+        ?.join("\n") ?? "";
+    expect(reduced).toMatch(/\.teddy-walk-bear\s*\{[^}]*transition:\s*none/);
+    expect(reduced).toMatch(/\.teddy-petal\s*\{[^}]*animation:\s*none/);
+  });
+});

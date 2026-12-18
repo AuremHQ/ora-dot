@@ -97,7 +97,7 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
 
   it("teddy dock me Generating ke bilkul upar hai, thread me nahi", async () => {
     const dock = await startRun();
-    const teddy = dock.querySelector('[data-testid="reply-robo"]');
+    const teddy = dock.querySelector('[data-testid="teddy-walk-bear"]');
     expect(teddy).toBeTruthy();
     const label = Array.from(dock.querySelectorAll("b")).find(
       (b) => b.textContent === "Generating",
@@ -108,59 +108,41 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
       teddy!.compareDocumentPosition(label!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     const thread = screen.getByRole("log", { name: "Chat history" });
-    expect(thread.querySelector('[data-testid="reply-robo"]')).toBeNull();
+    expect(thread.querySelector('[data-testid="teddy-walk-bear"]')).toBeNull();
   });
 
-  it("teddy green line par chipka, stop chhota aur teddy-top se neeche (Teji 23:13)", async () => {
+  it("asal bear dock me chalta hai; line/dots nahi; stop chhota (Teji 2026-12-18)", async () => {
     const dock = await startRun();
-    const teddy = dock.querySelector('[data-testid="reply-robo"]')!;
+    const bear = dock.querySelector(
+      '[data-testid="teddy-walk-bear"]',
+    ) as HTMLImageElement;
+    expect(bear).toBeTruthy();
+    // Asal bear asset embed hai, purana icon nahi.
+    expect(bear.src.startsWith("data:image/webp;base64,")).toBe(true);
+    expect(dock.querySelector('img[src="/icon-192.png"]')).toBeNull();
+    // Neeche line/dots/labels nahi.
+    expect(dock.querySelector(".teddy-track-line")).toBeNull();
+    expect(dock.querySelector(".teddy-dot")).toBeNull();
     const stop = screen.getByRole("button", { name: "Stop" });
-    const label = Array.from(dock.querySelectorAll("b")).find(
-      (b) => b.textContent === "Generating",
-    )!;
-    // Teddy aur stop ek hi top row me, Generating uske neeche:
-    // dono ka bottom green line (Generating ke bilkul upar) par.
-    const top = teddy.parentElement!;
-    expect(top.className).toContain("generating-top");
-    expect(top.contains(stop)).toBe(true);
-    expect(
-      top.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(dock.contains(stop)).toBe(true);
     const css = readFileSync("src/styles.css", "utf8");
-    // Bottom align: stop green line se upar, teddy ke top se neeche
-    // (stop teddy se chhota hai, isliye uska top neeche rehta hai).
-    expect(css).toMatch(/\.generating-top\s*\{[^}]*align-items:\s*flex-end/);
-    // Teddy aur Generating ke beech gap lagbhag khatm.
-    expect(css).toMatch(/\.generating-teddy\s*\{[^}]*margin-bottom:\s*0/);
+    // Bear dheere chalta hai: left transition linear, jump nahi.
+    expect(css).toMatch(
+      /\.teddy-walk-bear\s*\{[^}]*transition:\s*left\s+[\d.]+s\s+linear/,
+    );
+    // Purana dance wala chhota icon gaya.
+    expect(css).not.toMatch(/@keyframes\s+teddy-dance/);
     const stopCss = css.match(/\.stop\s*\{([^}]*)\}/)?.[1] ?? "";
     const minW = Number(stopCss.match(/min-width:\s*(\d+)px/)?.[1] ?? 999);
     expect(minW).toBeLessThan(44);
     expect(minW).toBeGreaterThanOrEqual(26);
-    expect(Number(stopCss.match(/font-size:\s*(\d+)px/)?.[1] ?? 999)).toBeLessThanOrEqual(16);
-  });
-
-  it("teddy dance karta hai generating me; stop static (Teji 2026-12-18)", async () => {
-    const dock = await startRun();
-    const teddy = dock.querySelector('[data-testid="reply-robo"]')!;
-    expect(teddy.className).toContain("generating-teddy");
-    const css = readFileSync("src/styles.css", "utf8");
-    // Dance keyframes: bounce + sway, pair line par tike rahen
-    // (transform-origin bottom center).
-    expect(css).toMatch(/@keyframes\s+teddy-dance\s*\{/);
-    const frames = css.match(/@keyframes\s+teddy-dance\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
-    expect(frames).toMatch(/translateY\(/);
-    expect(frames).toMatch(/rotate\(/);
-    const teddyCss = css.match(/\.generating-teddy\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(teddyCss).toMatch(/animation:\s*teddy-dance\s+[\d.]+s[^;]*infinite/);
-    expect(teddyCss).toMatch(/transform-origin:\s*bottom\s+center/);
-    // Stop tap target hilna nahi chahiye.
-    const stopCss = css.match(/\.stop\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(stopCss).not.toMatch(/animation/);
-    // Reduced motion par dance band.
-    const reduced = css.match(
-      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/g,
-    )?.join("\n") ?? "";
-    expect(reduced).toMatch(/\.generating-teddy\s*\{[^}]*animation:\s*none/);
+    // Reduced motion par bear transition + phool band.
+    const reduced =
+      css
+        .match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/g)
+        ?.join("\n") ?? "";
+    expect(reduced).toMatch(/\.teddy-walk-bear\s*\{[^}]*transition:\s*none/);
   });
 
   it("top-left corner wala teddy gaya, Chat title waisa hi hai", async () => {

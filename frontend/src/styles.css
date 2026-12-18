@@ -648,36 +648,49 @@ body, header.top, .side, .main, .card, .approval {
 }
 .running .step { flex: 1; font-size: 14px; min-width: 0; }
 .running .step small { display: block; color: var(--muted); }
-/* Teji 2026-12-17 22:44 + 23:13: teddy Generating ke bilkul
- * upar chipka (green line, gap khatm), stop emoji chhota —
- * green line se upar, teddy ke top se neeche. Dono flex-end se
- * ek hi bottom line par; stop 26px, teddy 28px se chhota. Colours wahi purane vars. */
-.generating-top {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  line-height: 0;
-  margin-bottom: 0;
+/* Teji 2026-12-18 01:10 (preview approved): asal healthy bear
+ * Generating dock me dheere asal chal se left se right jata hai.
+ * Neeche line/dots/labels NAHI — sirf bear. Transparent asset,
+ * dono theme me sahi. Bear 130px, mobile par kata nahi (track
+ * ke andar hi rehta hai, left % bear ke center par hai). */
+.teddy-walk {
+  position: relative;
+  height: 76px;
+  margin: 0 4px;
+  overflow: visible;
 }
-.generating-teddy {
-  display: block;
-  margin-bottom: 0;
-  /* Teji 2026-12-18: generating ke time teddy dance kare —
-     halka bounce + sway, pair green line par tike rahen
-     (origin bottom center). Dock sirf running state me render
-     hota hai, isliye idle par teddy static hai. Size/position/
-     colours wahi purane. Stop button static rehta hai. */
-  transform-origin: bottom center;
-  animation: teddy-dance 0.9s ease-in-out infinite;
+.teddy-walk-bear {
+  position: absolute;
+  bottom: 0;
+  width: 130px;
+  max-width: 42vw;
+  transform: translateX(-50%);
+  /* Creep tick (500ms) se match — ruk-ruk ke jump nahi, lagatar
+   * asal chal. Stage floor par bhi yahi speed, bhagna nahi. */
+  transition: left 0.55s linear;
+  pointer-events: none;
+  user-select: none;
 }
-@keyframes teddy-dance {
-  0%, 100% { transform: translateY(0) rotate(-4deg); }
-  25% { transform: translateY(-2px) rotate(0deg); }
-  50% { transform: translateY(0) rotate(4deg); }
-  75% { transform: translateY(-2px) rotate(0deg); }
+.teddy-shower {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.teddy-petal {
+  position: absolute;
+  top: -16px;
+  line-height: 1;
+  animation-name: teddy-petal-fall;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+@keyframes teddy-petal-fall {
+  to { transform: translateY(96px) rotate(320deg); opacity: 0.15; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .generating-teddy { animation: none; }
+  .teddy-walk-bear { transition: none; }
+  .teddy-petal { animation: none; }
 }
 .generating-head { display: flex; align-items: center; gap: 8px; line-height: 1.25; }
 .stop {
