@@ -10,6 +10,12 @@ import { useEffect, useRef, useState } from "react";
  * only (60s), vanish in 6s on success / 12s on failure. Existing
  * classes only, colours untouched.
  *
+ * Close (X) — Teji 2026-12-18 14:12: the user may not want this
+ * on screen. X only hides the popup (the shown event ids are
+ * dismissed locally, so the next poll does not bring them back);
+ * it NEVER calls the backend, so the fix keeps running in the
+ * background. A new event (new id) shows again.
+ *
  * Data: GET /api/fix-bot/status -> {events:[{id,ts,tool,title,
  * step,status,detail}]} (owner-only backend). */
 
@@ -155,18 +161,41 @@ export default function FixBotCard({
           overflow: "hidden", textOverflow: "ellipsis" }}>
           {headline}
         </strong>
-        <button
-          type="button"
-          className="ghost"
-          aria-label={minimized ? "Make the fix bot card bigger"
-            : "Make the fix bot card smaller"}
-          aria-expanded={!minimized}
-          onClick={() => setMinimized((m) => !m)}
-          style={{ padding: "2px 8px", lineHeight: 1 }}
-        >
-          {minimized ? "▾" : "▴"}
-        </button>
+        <span style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+          <button
+            type="button"
+            className="ghost"
+            aria-label={minimized ? "Make the fix bot card bigger"
+              : "Make the fix bot card smaller"}
+            aria-expanded={!minimized}
+            onClick={() => setMinimized((m) => !m)}
+            style={{ padding: "2px 8px", lineHeight: 1 }}
+          >
+            {minimized ? "▾" : "▴"}
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            aria-label="Close the fix bot popup — fixing continues"
+            title="Close — fixing continues in the background"
+            onClick={() => setVanished((prev) => {
+              const next = new Set(prev);
+              for (const ev of visible) next.add(ev.id);
+              return next;
+            })}
+            style={{ padding: "2px 8px", lineHeight: 1 }}
+          >
+            ✕
+          </button>
+        </span>
       </div>
+
+      {!minimized && (hasActive || hasApproval) ? (
+        <p className="note" style={{ margin: "4px 0 0" }}>
+          You can close this with ✕ — fixing continues in the
+          background.
+        </p>
+      ) : null}
 
       {!minimized && visible.map((ev) => (
         <div key={ev.id} style={{ marginTop: 8 }}>
