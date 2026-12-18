@@ -125,24 +125,26 @@ def test_ruff_isolated_recount_ignores_per_file_ignores(tmp_path):
     assert ratchet.count_ruff_isolated(tmp_path) == 2
 
 
-def test_ruff_isolated_recount_missing_binary_fails_closed(monkeypatch, tmp_path):
-    # No ruff on PATH and no repo .venv ruff either: fail closed.
+def test_ruff_isolated_recount_missing_binary_fails_closed(tmp_path, monkeypatch):
+    # No ruff on PATH, none in <root>/.venv, none beside the interpreter.
     monkeypatch.setattr(ratchet.shutil, "which", lambda _: None)
+    monkeypatch.setattr(ratchet.sys, "executable", str(tmp_path / "python"))
     with pytest.raises(ValueError):
         ratchet.count_ruff_isolated(tmp_path)
 
 
-def test_ruff_isolated_recount_falls_back_to_repo_venv(tmp_path, monkeypatch):
-    # CI backend job installs ruff only into .venv (not on PATH) and
-    # invokes .venv/bin/ruff; the recount must find that same binary
-    # instead of failing with "ruff binary not found on PATH", which
-    # killed the backend job before pytest ever ran.
-    if sys.platform == "win32":
-        pytest.skip("fake ruff is a POSIX shell script")
+def test_ruff_recount_finds_venv_ruff_when_not_on_path(tmp_path, monkeypatch):
+    # CI backend job installs ruff into .venv (not on PATH) and pipes
+    # `.venv/bin/ruff check .` into this ratchet. The recount must find
+    # <root>/.venv/bin/ruff instead of failing "not found on PATH" and
+    # hiding pytest entirely (backend job died at 32s, run 50231004253).
+    real = ratchet.shutil.which("ruff") or str(
+        Path(sys.executable).parent / "ruff")
+    if not Path(real).exists():
+        pytest.skip("ruff not installed")
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "ruff").symlink_to(real)
+    (tmp_path / "a.py").write_text("import os\n")
     monkeypatch.setattr(ratchet.shutil, "which", lambda _: None)
-    bindir = tmp_path / ".venv" / "bin"
-    bindir.mkdir(parents=True)
-    fake = bindir / "ruff"
-    fake.write_text("#!/bin/sh\necho 'a.py:1:1: F401 unused'\nexit 1\n")
-    fake.chmod(0o755)
     assert ratchet.count_ruff_isolated(tmp_path) == 1
