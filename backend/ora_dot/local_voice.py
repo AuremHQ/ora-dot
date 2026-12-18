@@ -241,13 +241,39 @@ def pcm16_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
     return buf.getvalue()
 
 
-def wav_to_pcm16(data: bytes) -> bytes:
+def _resample_pcm16_mono(pcm: bytes, src_rate: int,
+                         dst_rate: int = SAMPLE_RATE) -> bytes:
+    """Linear-interpolation resample of PCM16 mono, stdlib only.
+
+    Piper medium voices (Rohan included) speak at 22050 Hz while
+    the live protocol is 16000 Hz; without this the TTS adapter
+    refused every real reply. Linear interpolation is enough for
+    speech playback and keeps duration exact: N src samples become
+    round(N * dst / src) dst samples."""
+    if src_rate == dst_rate or not pcm:
+        return pcm
+    src = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+    count = round(len(src) * dst_rate / src_rate)
+    out = []
+    for i in range(count):
+        pos = i * src_rate / dst_rate
+        lo = int(pos)
+        hi = min(lo + 1, len(src) - 1)
+        frac = pos - lo
+        out.append(round(src[lo] * (1 - frac) + src[hi] * frac))
+    return struct.pack(f"<{count}h", *out)
+
+
+def wav_to_pcm16(data: bytes, *, resample: bool = False) -> bytes:
     """Decode a 16-bit PCM WAV to raw PCM16 mono at 16 kHz.
 
     Only 16-bit PCM WAV is accepted. Anything else (webm/opus from
-    MediaRecorder, MP3, a resample) is refused with a plain reason —
-    the pane captures raw PCM16, so a WAV here means a real bug, not
-    a format to silently transcode.
+    MediaRecorder, MP3) is refused with a plain reason — the pane
+    captures raw PCM16, so a WAV here means a real bug, not a
+    format to silently transcode. A wrong sample rate is refused
+    too, UNLESS ``resample=True``: that is only for Piper TTS
+    output (22050 Hz medium voices), which is resampled locally
+    to 16000 Hz for the live protocol.
     """
     try:
         with wave.open(io.BytesIO(data), "rb") as w:
@@ -257,10 +283,11 @@ def wav_to_pcm16(data: bytes) -> bytes:
                     hint="The Voice pane sends raw PCM16; re-record "
                          "from the pane.",
                     retryable=True)
-            if w.getframerate() != SAMPLE_RATE:
+            rate = w.getframerate()
+            if rate != SAMPLE_RATE and not resample:
                 raise VoiceError(
                     f"audio must be {SAMPLE_RATE} Hz, got "
-                    f"{w.getframerate()} Hz",
+                    f"{rate} Hz",
                     hint="The Voice pane records at 16 kHz; re-record "
                          "from the pane.",
                     retryable=True)
@@ -268,9 +295,10 @@ def wav_to_pcm16(data: bytes) -> bytes:
             if w.getnchannels() == 2:
                 # Downmix stereo to mono, sample by sample.
                 samples = struct.unpack(f"<{len(frames) // 2}h", frames)
-                mono = struct.pack(f"<{len(samples) // 2}h",
-                                   *samples[0::2])
-                return mono
+                frames = struct.pack(f"<{len(samples) // 2}h",
+                                     *samples[0::2])
+            if rate != SAMPLE_RATE:
+                return _resample_pcm16_mono(frames, rate)
             return frames
     except VoiceError:
         raise
@@ -792,7 +820,9 @@ class LiveTtsAdapter:
         voice_id = resolve_tts_voice(
             language if language in REPLY_LANGUAGES else "en")
         wav = self._engine.synthesize(text, voice_id)
-        pcm = wav_to_pcm16(wav)
+        # Piper medium voices (Rohan) output 22050 Hz WAV; the live
+        # protocol is 16000 Hz PCM16 — resample locally, never refuse.
+        pcm = wav_to_pcm16(wav, resample=True)
         step = SAMPLE_RATE  # ~0.5 s of PCM16 per chunk
         for i in range(0, len(pcm), step):
             yield pcm[i:i + step]
