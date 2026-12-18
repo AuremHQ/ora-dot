@@ -766,9 +766,9 @@ body, header.top, .side, .main, .card, .approval {
  * naye colours nahi. Card-expand entrance animation se alag
  * property (box-shadow) hai, conflict nahi. */
 @keyframes approval-glow-halo {
-  0% { box-shadow: 0 0 0 0 var(--accent), 0 0 0 0 var(--accent-soft); }
-  35% { box-shadow: 0 0 0 2px var(--accent), 0 0 24px 8px var(--accent-soft); }
-  100% { box-shadow: 0 0 0 6px transparent, 0 0 40px 18px transparent; }
+  0% { box-shadow: 6px 6px 12px var(--neu-dark), -6px -6px 12px var(--neu-light), 0 0 0 0 var(--accent), 0 0 0 0 var(--accent-soft); }
+  35% { box-shadow: 6px 6px 12px var(--neu-dark), -6px -6px 12px var(--neu-light), 0 0 0 2px var(--accent), 0 0 24px 8px var(--accent-soft); }
+  100% { box-shadow: 6px 6px 12px var(--neu-dark), -6px -6px 12px var(--neu-light), 0 0 0 6px transparent, 0 0 40px 18px transparent; }
 }
 .approval.approval-glow {
   animation: approval-glow-halo 800ms ease-out both;
@@ -2024,7 +2024,7 @@ body, header.top, .side, .main, .card, .approval {
  * (paused, not red): a failure is a pause, not a disaster. The
  * trace lines are quiet by design — small, muted, under the reply.
  * Nothing here uses a toast: the card IS the error surface. */
-.failure-card { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--radius-md); padding: 12px; margin-top: 10px; font-size: 13.5px; line-height: 1.5; }
+.failure-card { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--radius-md); padding: 12px; margin-top: 10px; font-size: 13.5px; line-height: 1.5; box-shadow: 6px 6px 12px var(--neu-dark), -6px -6px 12px var(--neu-light); }
 .failure-card b { color: var(--ink); }
 .failure-card p { margin: 6px 0 0; color: var(--muted); }
 .failure-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
@@ -2322,3 +2322,34 @@ body, header.top, .side, .main, .card, .approval {
 
 /* Browser card screenshot: same look as the old inline style. */
 .browser-shot-img { max-width: 100%; border: 1px solid var(--line); }
+
+/* Neumorphism / Soft UI (Teji 2026-12-18, reel trick): card ka
+ * background page (canvas) jaisa hi, do shadows — dark
+ * bottom-right, light top-left — card page se ubhra hua lage.
+ * Shadow rang existing --canvas se color-mix derive hote hain,
+ * isliye light/dark dono theme me apne aap sahi baithe hain;
+ * naye brand colours nahi. Reel ki warning: contrast low hota
+ * hai — text vars (--ink/--muted) wahi purane hain (canvas par
+ * contrast card se kam nahi), aur Approve jaise important
+ * button (.btn.primary accent) par ye style NAHI lagaya.
+ * .failure-card apna amber semantic bg rakhta hai, sirf dual
+ * shadow milta hai. Card-expand (opacity/transform) se conflict
+ * nahi; glow halo keyframes me neu shadow har frame me hai taaki
+ * glow fade ke baad card flat na ho jaye. */
+:root {
+  --neu-dark: color-mix(in srgb, var(--canvas) 78%, black);
+  --neu-light: color-mix(in srgb, var(--canvas) 88%, white);
+}
+.approval,
+.card,
+.file-card,
+.onboarding-card,
+.src-card {
+  background: var(--canvas);
+  box-shadow: 6px 6px 12px var(--neu-dark), -6px -6px 12px var(--neu-light);
+}
+.src-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+}
