@@ -144,10 +144,11 @@ export function displayApprovalWhat(approval: Approval): string {
 /** Short line for the banner: the card's full `what` (with the
  * numbered chain steps) used to repeat in the banner (approval
  * #133) — only the first line, capped. The card still shows the
- * full what as it is. */
+ * full what as it is. Cap 72 (Teji 2026-12-18 18:20: banner
+ * chhota, ek line — pehle 110 par bhi lamba lagta tha). */
 export function bannerWhat(approval: Approval): string {
   const first = displayApprovalWhat(approval).split(/\r?\n/)[0].trim();
-  return first.length > 110 ? `${first.slice(0, 107)}...` : first;
+  return first.length > 72 ? `${first.slice(0, 69)}...` : first;
 }
 
 /** AR-5: one plain line from a recorded result — the error when it

@@ -1174,8 +1174,11 @@ body, header.top, .side, .main, .card, .approval {
 /* Success confirmation (Approve button fix, Nov 2026): after a
  * decision lands, the card vanishes from the waiting list and this
  * note says plainly that it worked ("✓ Successfully done — …").
- * Same size as .error, in the success colour. */
-.success { color: var(--ok); font-size: 14px; margin-bottom: 8px; font-weight: 600; }
+ * Same size as .error, in the success colour. Teji 2026-12-18
+ * 18:20: banner chhota — poori screen jitna wide nahi, chat
+ * column (.col 720px) jitna wide, center, ek line me truncate;
+ * poori detail card ke andar rehti hai. */
+.success { color: var(--ok); font-size: 14px; font-weight: 600; max-width: 720px; margin: 0 auto 8px; padding: 10px 20px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notice { color: var(--live-text, var(--ink)); background: var(--live-bg, transparent); font-size: 14px; margin-bottom: 8px; padding: 8px 10px; border-radius: 7px; }
 
 /* Cards, forms, rows (shared by the panes). */
@@ -1461,7 +1464,7 @@ body, header.top, .side, .main, .card, .approval {
   .composer-wrap p.hint { display: none; }
   .composer-tools { margin-top: 6px; }
   .composer-wrap .actions { margin-top: 8px; }
-  .col, .composer { padding-left: 14px; padding-right: 14px; }
+  .col, .composer, .success { padding-left: 14px; padding-right: 14px; }
   .section, .pane { padding: 16px 14px; }
   .msg-user { max-width: 100%; }
   /* Mobile header ONE line (Teji 2026-12-18 14:59 screenshot: the
@@ -1496,7 +1499,7 @@ body, header.top, .side, .main, .card, .approval {
  * ~50px dead margins on each side. Widen the cap here only — desktop
  * widths above 1100px keep the 720px column exactly as before. */
 @media (min-width: 768px) and (max-width: 1100px) {
-  .col, .projects-bar { max-width: 860px; }
+  .col, .projects-bar, .success { max-width: 860px; }
 }
 
 /* Short screens (phone landscape, e.g. Fold6 cover 800x344): the fixed
