@@ -104,6 +104,16 @@ class ModelProducer:
         adapter.timeout = _MODEL_TIMEOUT_SECONDS
         adapter.num_predict = _MODEL_NUM_PREDICT
         adapter.keep_alive = _MODEL_KEEP_ALIVE
+        # G2 live proof 2026-12-18 (job d1f5ece483e3e808):
+        # qwen3:8b thinking model hai — real prompt par pura
+        # num_predict 1024 budget thinking me gaya (4630 chars,
+        # content 0, done_reason "length"), JSON proposal shuru
+        # hi nahi hua, corrective retry bhi waisa hi. Producer
+        # ko sirf JSON chahiye, reasoning nahi: think=False
+        # sirf is adapter instance par; chat payload/model/temp
+        # lock untouched. Probe think=False: content 696 chars,
+        # thinking 0, done_reason "stop", 3.5s.
+        adapter.think = False
         # Producer-only context cap: OllamaAdapter.num_ctx_for
         # delegates to settings (32768 on the PC), which makes
         # every producer prompt eval pay the full chat window.
@@ -230,6 +240,15 @@ class ModelProducer:
              "holding one regression test, and use it as "
              "test_path; it is applied first and must fail on the "
              "unfixed code, then code edits must make it pass. "
+             "Shape (2) me edits me KAM SE KAM 2 edits lazmi hain: "
+             "pehla regression content edit, dusra suspected "
+             "code file ka old/new edit — sirf test ya sirf code "
+             "bhejna refuse hoga. Regression test me jo function "
+             "use karo uska import lazmi likho (ora_dot se real "
+             "import, suspected file se copy). Import me "
+             "backend. prefix KABHI nahi: sahi shape "
+             "'from ora_dot.<module> import <name>' hai, "
+             "'from backend.ora_dot...' refuse hoga. "
              "Edit paths must copy the suspected-file header "
              "exactly, backend/ prefix included, forward slashes "
              "only. Imports: stdlib, pytest and ora_dot only — never "
@@ -276,6 +295,23 @@ class ModelProducer:
                                       fingerprint=fp)
             except ProducerError as exc:
                 if attempt == 2:
+                    if not (isinstance(content, str)
+                            and content.strip()):
+                        # Khaali content ka asal sabab naam se:
+                        # done_reason "length" + thinking_len =
+                        # budget thinking me gaya (2026-12-18
+                        # G2 proof), warna model ne kuch bheja hi
+                        # nahi. Generic refusal se root cause
+                        # chhupa rehta tha.
+                        thinking = reply.get("thinking") \
+                            if isinstance(reply, dict) else None
+                        raise ProducerError(
+                            "model returned no proposal "
+                            f"(done_reason="
+                            f"{reply.get('done_reason')!r}, "
+                            f"thinking_len="
+                            f"{len(thinking) if isinstance(thinking, str) else 0})"
+                        ) from exc
                     raise
                 # G2 live proof 2026-12-17/18: patch old-text
                 # mismatch (file pehle hi badal chuki, job stale)
@@ -303,7 +339,11 @@ class ModelProducer:
                      "test_path hai to edits me usi path ka "
                      f'content add-edit {{"path": "{regression}", '
                      '"content": "..."}} lazmi hai, code edits '
-                     "ke sath. Edit paths suspected-file header "
+                     "ke sath — DONO ek hi proposal me, kam se kam "
+                     "2 edits: (1) regression content edit import "
+                     "samet, (2) code file ka old/new edit. Ek bhi "
+                     "missing hua to phir refuse. Edit paths "
+                     "suspected-file header "
                      "se exact copy karo, backend/ prefix samet, "
                      "forward slashes only. Har edit ka old "
                      "current file content se verbatim copy karo "
@@ -663,6 +703,19 @@ def parse_proposal(content, repo_root, fingerprint=None):
             for e in clean_edits):
         raise ProducerError(
             f"new regression {test_path!r} needs its add edit")
+    # G2 live proof 2026-12-18 (job d1f5ece483e3e808, think
+    # fix ke baad staged probe): model ne sirf regression test
+    # add-edit bheja, code edit ek bhi nahi — parse paar, phir
+    # sandbox GREEN lazmi fail aur poora attempt burn. Test-only
+    # proposal yahin refuse = corrective retry exact wajah ke
+    # sath. Existing-test shape me bhi code edit lazmi hai,
+    # warna fix hi nahi hai.
+    if not any(not e["path"].startswith("tests/")
+               for e in clean_edits):
+        raise ProducerError(
+            "proposal has no code edit: sirf test edit se bug "
+            "fix nahi hota; suspected file ka minimal code edit "
+            "(old/new, old verbatim) bhi bhejo")
     return {"patch": {"edits": clean_edits},
             "test_path": test_path,
             "diagnosis": _clean(data.get("diagnosis"), 500)}

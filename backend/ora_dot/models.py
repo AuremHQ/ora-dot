@@ -94,6 +94,10 @@ class OllamaAdapter:
         # its own adapter instance); chat default None = payload
         # bilkul purana, temp lock untouched.
         self.num_predict = None
+        # Producer-only think switch (sentinel fast lane sets
+        # False on its own adapter instance); chat default None
+        # = payload me "think" key hi nahi, purana behaviour.
+        self.think = None
 
     def verify_model(self, name: str | None = None) -> dict:
         """The integrity verdict for one model (see model_integrity)."""
@@ -215,6 +219,8 @@ class OllamaAdapter:
             "options": self._request_options(model or self.model),
             "keep_alive": self.keep_alive,
         }
+        if getattr(self, "think", None) is not None:
+            payload["think"] = bool(self.think)
         if tools:
             payload["tools"] = tools
         try:
@@ -265,6 +271,8 @@ class OllamaAdapter:
             "options": self._request_options(model or self.model),
             "keep_alive": self.keep_alive,
         }
+        if getattr(self, "think", None) is not None:
+            payload["think"] = bool(self.think)
         if tools:
             payload["tools"] = tools
         content = ""
@@ -334,6 +342,8 @@ class OllamaAdapter:
             "options": self._request_options(model or self.model),
             "keep_alive": self.keep_alive,
         }
+        if getattr(self, "think", None) is not None:
+            payload["think"] = bool(self.think)
         if tools:
             payload["tools"] = tools
         try:
