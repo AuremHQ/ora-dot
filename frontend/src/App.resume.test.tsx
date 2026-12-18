@@ -48,4 +48,23 @@ describe("approval result in the chat (AR-1)", () => {
     expect(note.textContent).not.toContain("Tool result — not typed");
     expect(await screen.findByText("The note is written.")).toBeTruthy();
   });
+
+  it("approval #133: purane saved note ki andar ki instruction screen par nahi", async () => {
+    install({
+      "/api/conversations": { conversations: [{ id: "c5", title: "x", updated_at: "2026-12-16T00:00:00Z", message_count: 3 }] },
+      "/api/conversations/c5": {
+        id: "c5", title: "x", read_only: false,
+        messages: [
+          { id: 1, role: "user", content: "why ?" },
+          { id: 2, role: "tool", content: "[Tool result — not typed by the user] Approval #133 (shell): executed — failed. Action: Run command: git clone x | head -5. Result: head error. Ab chat me seedha jawab do: asli task par ye result batao, dobara wahi card mat kholo, raw JSON ya template mat bhejo." },
+          { id: 3, role: "assistant", content: "Clone fail hua." },
+        ],
+      },
+    });
+    render(<App />);
+    await screen.findByText("ORA Dot");
+    const note = await screen.findByText(/Approval #133/);
+    expect(note.textContent).not.toContain("Ab chat me seedha jawab do");
+    expect(note.textContent).not.toContain("dobara wahi card");
+  });
 });

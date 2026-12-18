@@ -2873,7 +2873,8 @@ async def approve_approval_endpoint(approval_id: int, request: Request,
         if run is not None:
             result["resume_run_id"] = run.id
             result["resume_run"] = run.public()
-            result["resume_note"] = run.message
+            result["resume_note"] = getattr(
+                run, "resume_visible_note", run.message)
     return result
 
 
@@ -2902,6 +2903,12 @@ def _resume_after_approval(app, approval_id: int,
                               skill=None, actor="ora-dot", persist=True,
                               bot_id=bot_id)
         run.resume_actions = [approval_resume.action_entry(row)]
+        # Screen ko sirf visible note (saved tool message) — model
+        # note ki andar ki instruction chat me kabhi nahi (#133).
+        saved = db.query_one(
+            "SELECT content FROM messages WHERE conversation_id = ? "
+            "AND role = 'tool' ORDER BY id DESC LIMIT 1", (cid,))
+        run.resume_visible_note = saved["content"] if saved else note
         offline_resume.note_run_started(app, run)
         registry.start(run, _execute_run(app, run))
         return run
@@ -2943,7 +2950,8 @@ async def reject_approval_endpoint(approval_id: int, request: Request,
         if run is not None:
             result["resume_run_id"] = run.id
             result["resume_run"] = run.public()
-            result["resume_note"] = run.message
+            result["resume_note"] = getattr(
+                run, "resume_visible_note", run.message)
     return result
 
 

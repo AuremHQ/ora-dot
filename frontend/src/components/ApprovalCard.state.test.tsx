@@ -129,4 +129,28 @@ describe("approveOutcome (what the app tells the user after a click)", () => {
     });
     expect(o.kind).toBe("info");
   });
+  it("approval #133: banner me numbered steps dohre nahi, raw cmd error nahi", () => {
+    const o = approveOutcome({
+      ok: true,
+      approval: make({
+        result_ok: false,
+        what:
+          "Run command: cd C:\\Users\\tejis && git clone " +
+          "https://github.com/AuremHQ/Aurem.git aurem-fix 2>&1 | head -5\n" +
+          "1) cd C:\\Users\\tejis\n" +
+          "2) git clone https://github.com/AuremHQ/Aurem.git aurem-fix 2>&1\n" +
+          "3) head -5\n(up to 120s)",
+        result: {
+          ok: false,
+          stderr:
+            "'head' is not recognized as an internal or external command,",
+        },
+      }),
+    });
+    expect(o.kind).toBe("error");
+    expect(o.text).not.toContain("1) cd");
+    expect(o.text).not.toContain("is not recognized");
+    expect(o.text).toContain("PowerShell");
+    expect(o.text.length).toBeLessThan(260);
+  });
 });
