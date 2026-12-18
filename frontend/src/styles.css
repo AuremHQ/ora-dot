@@ -663,6 +663,7 @@ body, header.top, .side, .main, .card, .approval {
   flex: 1;
   min-width: 0;
   height: 64px;
+  margin-bottom: 0;
   overflow: visible;
 }
 .teddy-walk-bear {
@@ -723,7 +724,7 @@ body, header.top, .side, .main, .card, .approval {
  * bottom card, outside the scrolling thread — the chat above it
  * scrolls free while Dot works. Existing vars only, no new colour. */
 .running-dock { flex: none; background: var(--canvas); padding: 0 20px; }
-.running-dock-inner { max-width: 720px; margin: 0 auto; padding: 8px 0; }
+.running-dock-inner { max-width: 720px; margin: 0 auto; padding: 8px 0 0; }
 /* PWA install bar (2026-12-16): one quiet line above the composer,
  * first visit only. Existing vars only. */
 .install-prompt {

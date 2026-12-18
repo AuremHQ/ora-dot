@@ -10,7 +10,7 @@ import { installHealthyFetch } from "./test/mockFetch";
 //    from the sidebar, Ctrl+K and the command palette).
 // 2. Window tabs + New window + window model + New chat move into
 //    the header, compact.
-// 3. Stop sits at the bear's starting place (left of the bear).
+// 3. Stop status row me; bear neeche input line par (17:02).
 // 4. Connection status is only a light (no Online/Offline text),
 //    next to "Chat" in the top-left.
 
@@ -64,7 +64,7 @@ describe("header clean-up (Teji 2026-12-18 13:46)", () => {
     expect(screen.queryByText("Offline")).toBeNull();
   });
 
-  it("Stop sits at the bear's starting place (before the bear)", async () => {
+  it("Stop in status row, bear below on the input line (17:02)", async () => {
     const healthy = globalThis.fetch;
     globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
       const raw =
@@ -100,10 +100,11 @@ describe("header clean-up (Teji 2026-12-18 13:46)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     const dock = await screen.findByTestId("generating-dock");
     const top = dock.querySelector(".generating-top") as HTMLElement;
-    const stop = within(top).getByRole("button", { name: "Stop" });
+    const head = dock.querySelector(".generating-head") as HTMLElement;
+    const stop = within(head).getByRole("button", { name: "Stop" });
     const walk = top.querySelector(".teddy-walk") as HTMLElement;
     expect(walk).toBeTruthy();
-    // Stop comes before the bear track in the row (starting place).
+    // Bear status row ke neeche, input card ki line par.
     expect(
       stop.compareDocumentPosition(walk) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();

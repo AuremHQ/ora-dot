@@ -109,8 +109,10 @@ describe("message toggles small + left aligned (Teji 23:07)", () => {
 describe("reply toggle fully wired (Teji 23:07 + 23:08)", () => {
   it("no branch toggle at the output end, Reply toggle instead", async () => {
     await renderChat();
-    // User message ka branch rehta hai (sirf output wala hatna tha).
-    expect(screen.getAllByRole("button", { name: "Branch from here" })).toHaveLength(1);
+    // Branch/fork toggle kahin nahi (Teji 2026-12-18 17:02 —
+    // user message wala bhi gaya, uski jagah Retry hai).
+    expect(screen.queryByRole("button", { name: "Branch from here" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Reply" })).toHaveLength(2);
   });
 

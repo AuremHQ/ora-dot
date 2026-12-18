@@ -95,7 +95,7 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     await waitFor(() => expect(stopCalls).toEqual(["/api/chat/runs/r1/stop"]));
   });
 
-  it("teddy+stop: line above Generating, small stop at the bear start (Teji 2026-12-18 13:46)", async () => {
+  it("bear neeche input line par, stop status row me (Teji 2026-12-18 17:02)", async () => {
     const dock = await startRun();
     const teddy = dock.querySelector('[data-testid="teddy-walk-bear"]');
     expect(teddy).toBeTruthy();
@@ -103,21 +103,23 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
       (b) => b.textContent === "Generating",
     );
     expect(label).toBeTruthy();
-    // Teddy Generating ke UPAR wali line (.generating-top) par hai.
+    // Bear status ke NEECHE hai — dock ki aakhri row, chat input
+    // card ke upar wali line par (Teji 2026-12-18 17:02).
     const top = dock.querySelector(".generating-top")!;
     expect(top).toBeTruthy();
     expect(top.contains(teddy)).toBe(true);
     const head = dock.querySelector(".generating-head")!;
     expect(
-      top.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING,
+      head.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Stop emoji bear ke starting place par, bear ke left me, usi
-    // upar wali line par (Teji 2026-12-18 13:46).
+    // Stop emoji status row me, Generating label ke saath.
     const stop = screen.getByRole("button", { name: "Stop" });
-    expect(top.contains(stop)).toBe(true);
+    expect(head.contains(stop)).toBe(true);
     expect(
       stop.compareDocumentPosition(teddy!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // Dock seedha composer ke upar — bear composer ki top line par.
+    expect(dock.nextElementSibling?.classList.contains("composer-wrap")).toBe(true);
     const thread = screen.getByRole("log", { name: "Chat history" });
     expect(thread.querySelector('[data-testid="teddy-walk-bear"]')).toBeNull();
   });
@@ -136,8 +138,8 @@ describe("Generating dock UI (Teji 2026-12-17 22:44)", () => {
     expect(dock.querySelector(".teddy-dot")).toBeNull();
     const stop = screen.getByRole("button", { name: "Stop" });
     expect(dock.contains(stop)).toBe(true);
-    // Teji 01:28: teddy+stop wapas purani position — upar wali
-    // line (.generating-top), Generating text neeche apni line par.
+    // Teji 17:02: bear neeche wali line (.generating-top) par,
+    // Generating text upar apni line par.
     const top = dock.querySelector(".generating-top")!;
     const walk = top.querySelector(".teddy-walk")!;
     expect(walk).toBeTruthy();
