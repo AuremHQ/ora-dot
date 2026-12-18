@@ -1,0 +1,50 @@
+[
+  {
+    "id": "N01",
+    "source": "TV news Hindi 30 min",
+    "use": "false-wake soak",
+    "how": "record locally on PC or play fixture file, no download in P0 prep"
+  },
+  {
+    "id": "N02",
+    "source": "Punjabi music 30 min",
+    "use": "false-wake soak",
+    "how": "local file playback at normal room volume"
+  },
+  {
+    "id": "N03",
+    "source": "English podcast 30 min",
+    "use": "false-wake soak",
+    "how": "local file playback"
+  },
+  {
+    "id": "N04",
+    "source": "Kitchen sounds / bartan",
+    "use": "false-wake + VAD",
+    "how": "record 5 min on PC mic"
+  },
+  {
+    "id": "N05",
+    "source": "Fan / AC hum",
+    "use": "false-wake idle CPU",
+    "how": "record 5 min silence-with-hum"
+  },
+  {
+    "id": "N06",
+    "source": "Dot apni Rohan awaaz (TTS playback)",
+    "use": "echo self-trigger soak 10 min",
+    "how": "Piper Rohan sentences played through speaker, mic open"
+  },
+  {
+    "id": "N07",
+    "source": "TV me 'haan' shabd wale scene",
+    "use": "confirmation replay/TV-haan drill",
+    "how": "play during 8s confirmation window"
+  },
+  {
+    "id": "N08",
+    "source": "Doosre kamre se awaaz",
+    "use": "miss-rate distance test",
+    "how": "'hey dot' 20 baar alag duri se, target >=18/20"
+  }
+]

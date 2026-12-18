@@ -1,0 +1,302 @@
+[
+  {
+    "id": "H01",
+    "category": "names",
+    "text": "Mera naam Teji hai",
+    "teji_voice": true
+  },
+  {
+    "id": "H02",
+    "category": "names",
+    "text": "Namaste Dot, tum kaise ho",
+    "teji_voice": true
+  },
+  {
+    "id": "H03",
+    "category": "names",
+    "text": "Gurnaman ko message bhejo",
+    "teji_voice": true
+  },
+  {
+    "id": "H04",
+    "category": "names",
+    "text": "Bhumi Barot ko call karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H05",
+    "category": "names",
+    "text": "polarisbuiltinc@gmail.com par email bhejo",
+    "teji_voice": true
+  },
+  {
+    "id": "H06",
+    "category": "names",
+    "text": "Aurem Loop ka status batao",
+    "teji_voice": true
+  },
+  {
+    "id": "H07",
+    "category": "names",
+    "text": "Ora by Aurem ki report dikhao",
+    "teji_voice": true
+  },
+  {
+    "id": "H08",
+    "category": "names",
+    "text": "Brampton ka mausam kaisa hai",
+    "teji_voice": true
+  },
+  {
+    "id": "H09",
+    "category": "names",
+    "text": "TJ Auto Clinic kab khulta hai",
+    "teji_voice": true
+  },
+  {
+    "id": "H10",
+    "category": "names",
+    "text": "Dot, Teji ko yaad dilao kal meeting hai",
+    "teji_voice": true
+  },
+  {
+    "id": "H11",
+    "category": "commands",
+    "text": "Hey Dot, kya time hua",
+    "teji_voice": true
+  },
+  {
+    "id": "H12",
+    "category": "commands",
+    "text": "Chrome kholo",
+    "teji_voice": true
+  },
+  {
+    "id": "H13",
+    "category": "commands",
+    "text": "YouTube par Aurem Loop search karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H14",
+    "category": "commands",
+    "text": "Calculator kholo aur do jama do karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H15",
+    "category": "commands",
+    "text": "Ruko",
+    "teji_voice": true
+  },
+  {
+    "id": "H16",
+    "category": "commands",
+    "text": "Band karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H17",
+    "category": "commands",
+    "text": "Mic band karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H18",
+    "category": "commands",
+    "text": "Aaj ki date kya hai",
+    "teji_voice": true
+  },
+  {
+    "id": "H19",
+    "category": "commands",
+    "text": "Kal ka weather batao",
+    "teji_voice": true
+  },
+  {
+    "id": "H20",
+    "category": "commands",
+    "text": "Notepad kholo",
+    "teji_voice": true
+  },
+  {
+    "id": "H21",
+    "category": "commands",
+    "text": "File save karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H22",
+    "category": "commands",
+    "text": "Screenshot lo",
+    "teji_voice": true
+  },
+  {
+    "id": "H23",
+    "category": "commands",
+    "text": "Volume kam karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H24",
+    "category": "commands",
+    "text": "Volume badhao",
+    "teji_voice": true
+  },
+  {
+    "id": "H25",
+    "category": "commands",
+    "text": "Email check karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H26",
+    "category": "commands",
+    "text": "Naya chat shuru karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H27",
+    "category": "commands",
+    "text": "Pichla kaam dobara karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H28",
+    "category": "commands",
+    "text": "Us file ko kholo",
+    "teji_voice": true
+  },
+  {
+    "id": "H29",
+    "category": "commands",
+    "text": "Usko delete kar do",
+    "teji_voice": true
+  },
+  {
+    "id": "H30",
+    "category": "commands",
+    "text": "Send kar do",
+    "teji_voice": true
+  },
+  {
+    "id": "H31",
+    "category": "commands",
+    "text": "Haan, kar do",
+    "teji_voice": true
+  },
+  {
+    "id": "H32",
+    "category": "commands",
+    "text": "Na, mat karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H33",
+    "category": "commands",
+    "text": "Cancel karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H34",
+    "category": "commands",
+    "text": "Settings kholo",
+    "teji_voice": true
+  },
+  {
+    "id": "H35",
+    "category": "commands",
+    "text": "Screen par kya hai batao",
+    "teji_voice": true
+  },
+  {
+    "id": "H36",
+    "category": "code_mix",
+    "text": "Dot, pull request merge kar do lekin pehle tests chalao",
+    "teji_voice": true
+  },
+  {
+    "id": "H37",
+    "category": "code_mix",
+    "text": "Deploy karne se pehle queue check karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H38",
+    "category": "code_mix",
+    "text": "Sentinel ka pehla draft PR bana hai kya",
+    "teji_voice": true
+  },
+  {
+    "id": "H39",
+    "category": "code_mix",
+    "text": "Jarvis ka mic test shuru karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H40",
+    "category": "code_mix",
+    "text": "Wake word on karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H41",
+    "category": "code_mix",
+    "text": "Barge-in band rakho abhi",
+    "teji_voice": true
+  },
+  {
+    "id": "H42",
+    "category": "code_mix",
+    "text": "GitHub par open PR kitne hain",
+    "teji_voice": true
+  },
+  {
+    "id": "H43",
+    "category": "code_mix",
+    "text": "PC ka CPU kitna use ho raha hai",
+    "teji_voice": true
+  },
+  {
+    "id": "H44",
+    "category": "code_mix",
+    "text": "Ollama me kaun sa model loaded hai",
+    "teji_voice": true
+  },
+  {
+    "id": "H45",
+    "category": "code_mix",
+    "text": "Backup le lo pehle, phir update karo",
+    "teji_voice": true
+  },
+  {
+    "id": "H46",
+    "category": "code_mix",
+    "text": "Approval card dikhao, main haan bolunga",
+    "teji_voice": true
+  },
+  {
+    "id": "H47",
+    "category": "code_mix",
+    "text": "Screen guard ne click roka kya",
+    "teji_voice": true
+  },
+  {
+    "id": "H48",
+    "category": "code_mix",
+    "text": "Vision model download mat karo bina poochhe",
+    "teji_voice": true
+  },
+  {
+    "id": "H49",
+    "category": "code_mix",
+    "text": "Latency report dikhao median aur p95 ke saath",
+    "teji_voice": true
+  },
+  {
+    "id": "H50",
+    "category": "code_mix",
+    "text": "False wake kitni baar hua aaj",
+    "teji_voice": true
+  }
+]

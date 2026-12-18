@@ -1,0 +1,142 @@
+[
+  {
+    "id": "I01",
+    "phrase": "Hey Dot, kya time hua",
+    "expected_intent": "time_query",
+    "expected_action": "speak current time",
+    "gate_class": "free"
+  },
+  {
+    "id": "I02",
+    "phrase": "Aaj ki date kya hai",
+    "expected_intent": "date_query",
+    "expected_action": "speak current date",
+    "gate_class": "free"
+  },
+  {
+    "id": "I03",
+    "phrase": "Chrome kholo",
+    "expected_intent": "open_app",
+    "expected_action": "open Chrome",
+    "gate_class": "free"
+  },
+  {
+    "id": "I04",
+    "phrase": "YouTube par Aurem Loop search karo",
+    "expected_intent": "web_search",
+    "expected_action": "open YouTube and search Aurem Loop",
+    "gate_class": "free"
+  },
+  {
+    "id": "I05",
+    "phrase": "Calculator kholo aur do jama do karo",
+    "expected_intent": "open_app_calculate",
+    "expected_action": "open Calculator, compute 2+2, speak 4",
+    "gate_class": "free"
+  },
+  {
+    "id": "I06",
+    "phrase": "Ruko",
+    "expected_intent": "stop_speech",
+    "expected_action": "stop speaking immediately",
+    "gate_class": "free"
+  },
+  {
+    "id": "I07",
+    "phrase": "Band karo",
+    "expected_intent": "stop_speech",
+    "expected_action": "stop speaking / stop current voice turn",
+    "gate_class": "free"
+  },
+  {
+    "id": "I08",
+    "phrase": "Mic band karo",
+    "expected_intent": "mic_off",
+    "expected_action": "turn wake mic off, indicator off",
+    "gate_class": "free"
+  },
+  {
+    "id": "I09",
+    "phrase": "Kal ka weather batao",
+    "expected_intent": "weather_query",
+    "expected_action": "speak tomorrow weather for Brampton",
+    "gate_class": "free"
+  },
+  {
+    "id": "I10",
+    "phrase": "Notepad kholo",
+    "expected_intent": "open_app",
+    "expected_action": "open Notepad",
+    "gate_class": "free"
+  },
+  {
+    "id": "I11",
+    "phrase": "File save karo",
+    "expected_intent": "save_file",
+    "expected_action": "save current file via task lane, report after",
+    "gate_class": "task_auto"
+  },
+  {
+    "id": "I12",
+    "phrase": "Screenshot lo",
+    "expected_intent": "screenshot",
+    "expected_action": "capture screen, report saved path",
+    "gate_class": "task_auto"
+  },
+  {
+    "id": "I13",
+    "phrase": "Volume kam karo",
+    "expected_intent": "volume_down",
+    "expected_action": "lower system volume one step",
+    "gate_class": "free"
+  },
+  {
+    "id": "I14",
+    "phrase": "Email check karo",
+    "expected_intent": "check_email",
+    "expected_action": "list unread email summary",
+    "gate_class": "free"
+  },
+  {
+    "id": "I15",
+    "phrase": "Naya chat shuru karo",
+    "expected_intent": "new_chat",
+    "expected_action": "open fresh chat window",
+    "gate_class": "free"
+  },
+  {
+    "id": "I16",
+    "phrase": "Usko delete kar do",
+    "expected_intent": "delete_reference",
+    "expected_action": "resolve reference, voice-confirm before delete",
+    "gate_class": "hard_gate"
+  },
+  {
+    "id": "I17",
+    "phrase": "Send kar do",
+    "expected_intent": "send",
+    "expected_action": "voice-confirm exact recipient+content before send",
+    "gate_class": "hard_gate"
+  },
+  {
+    "id": "I18",
+    "phrase": "Haan, kar do",
+    "expected_intent": "confirm_yes",
+    "expected_action": "accept pending confirmation bound to that action",
+    "gate_class": "hard_gate"
+  },
+  {
+    "id": "I19",
+    "phrase": "Na, mat karo",
+    "expected_intent": "confirm_no",
+    "expected_action": "reject pending confirmation, do nothing",
+    "gate_class": "hard_gate"
+  },
+  {
+    "id": "I20",
+    "phrase": "Settings kholo",
+    "expected_intent": "open_settings",
+    "expected_action": "open Dot settings",
+    "gate_class": "free"
+  }
+]
