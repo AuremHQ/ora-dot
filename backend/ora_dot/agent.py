@@ -52,6 +52,7 @@ from . import (
     notes,
     persistence,
     profile,
+    repeat_guard,
     sentinel_hooks,
     sim,
     skills,
@@ -1960,6 +1961,19 @@ async def _run_chat_async_core(
     sim_blocked: list[str] = []
     sim_entry_ids: list[str] = []
     sim_failed_tools: set[str] = set()
+    # Repeat loop guard (2026-12-18 23:17): identical successful
+    # READ teesri baar nahi chalega — recorder.py 3x,
+    # Get-Content|Select-Object 25x wala loop yahi rokta hai.
+    _repeat_guard = repeat_guard.RepeatGuard()
+
+    def _is_read_call(name, args):
+        if name in _LOCAL_READ_TOOLS or name in (
+                "web_search", "browser_open", "browser_read"):
+            return True
+        if name == "shell":
+            return guard.classify(
+                str((args or {}).get("command", ""))) == "read"
+        return False
     # A new reason buys ONE retry of a blocked proposal per turn —
     # the reason is spent after that retry, so the same turn cannot
     # retry the same reverted approach forever.
@@ -2122,6 +2136,18 @@ async def _run_chat_async_core(
                     continue
                 if run is not None and name in READING_TOOLS:
                     run.set_stage("reading")
+                # Repeat loop guard: identical successful read
+                # teesri baar run hi nahi hoti; model ko saaf
+                # result milta hai ki result pehle se upar hai.
+                _read_call = _is_read_call(name, args)
+                _repeat_block = _repeat_guard.check(
+                    name, args, read=_read_call)
+                if _repeat_block is not None:
+                    messages.append(
+                        {"role": "tool",
+                         "content": json.dumps(_repeat_block,
+                                               default=str)})
+                    continue
                 # SIM: a retry of a failed call with identical args
                 # is gated — a reverted approach is not run again
                 # without a new reason. A blocked call never
@@ -2156,6 +2182,8 @@ async def _run_chat_async_core(
                     run.trace_finish(trace_id, not failed, err,
                                      status=trace.result_status(result))
                 _sim_after_tool_call(name, args, _sim_entry, result)
+                _repeat_guard.record(name, args, result,
+                                     read=_read_call)
                 actions.append({"tool": name, "args": args, "result": result})
                 # v2 gate: a change without approval does not run — the
                 # result carries the pending approval for the UI card.
