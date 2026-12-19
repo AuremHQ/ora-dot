@@ -201,7 +201,7 @@ def test_leak_member_every_owner_surface(world):
 
 def test_leak_cross_member_and_chat_tools(world):
     client, _, _ = world
-    user_a, _ = invite_and_claim(client, "User A")
+    _user_a, _ = invite_and_claim(client, "User A")
     r = post(client, "/api/me/notes", {"title": "A", "body": "alpha-a"})
     note_id = r.json()["id"]
     client.cookies.clear()

@@ -997,13 +997,12 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
         # Autonomy A1 call-site: artifact auto-save + ledger.
         # Flags OFF / kill-switch par kuch save nahi hota; personal
         # aur chat is raaste se kabhi nahi jate (kind=file fixed).
-        try:
+        # auto-save kabhi asal write ko fail nahi karega
+        with contextlib.suppress(Exception):
             from . import autonomy_wiring
             autonomy_wiring.save_tool_artifact(
                 db, settings.data_dir / "autonomy", "tool-write",
                 path.name, content, kind="file")
-        except Exception:
-            pass  # auto-save kabhi asal write ko fail nahi karega
         return {"ok": True, "path": str(path),
                 "bytes": len(on_disk), "verified": True}
     except (OSError, ValueError) as e:

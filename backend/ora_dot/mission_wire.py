@@ -50,7 +50,7 @@ from pathlib import Path
 
 from . import claim_guard, mission_budget, mission_hooks
 from .grounding import SessionGrounding
-from .mission_done_gate import evaluate_done, summarize_checklist
+from .mission_done_gate import evaluate_done
 from .mission_state import (
     STRICT_PLANNER_PROMPT,
     MissionStateError,
@@ -61,9 +61,9 @@ from .mission_state import (
     parse_planner_json,
     ready_tasks,
     render_status,
-    resume as state_resume,
     start_task,
 )
+from .mission_state import resume as state_resume
 from .mission_verify import REGISTRY, verify_acceptance
 from .project_memory import ProjectMemory
 from .repair_ladder import RepairLadder, sentinel_autofix_enabled
@@ -633,7 +633,7 @@ def verify_task(root, task_id, session_id, *, ladder=None,
             ft["evidence"] = citations
             ft["status"] = "done"
             store.save(fresh)
-        except Exception:  # noqa: BLE001 - memory fail, verify sach nahi badalta
+        except Exception:  # noqa: BLE001, S110 - memory fail, verify sach nahi badalta
             pass
         return {"status": "done", "task_id": task_id, "reason": "",
                 "question": None, "acceptance": acceptance,

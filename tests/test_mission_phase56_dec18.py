@@ -15,10 +15,12 @@ Phase 6 project memory:
 import json
 
 from ora_dot.project_memory import ProjectMemory, discover_commands
-from ora_dot.repair_ladder import (LADDER, RepairLadder,
-                                   failure_signature,
-                                   sentinel_autofix_enabled)
-
+from ora_dot.repair_ladder import (
+    LADDER,
+    RepairLadder,
+    failure_signature,
+    sentinel_autofix_enabled,
+)
 
 # ---------------- Phase 5 ----------------
 

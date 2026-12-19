@@ -58,7 +58,7 @@ def discover_commands(root: str | Path) -> dict:
         targets = set(re.findall(r"^([A-Za-z0-9_-]+):",
                                  makefile.read_text(encoding="utf-8",
                                                     errors="replace"),
-                                 flags=re.M))
+                                 flags=re.MULTILINE))
         for key in ("build", "test", "lint"):
             if key in targets and key not in cmds:
                 cmds[key] = f"make {key}"
@@ -176,8 +176,8 @@ class ProjectMemory:
                      ("build", "test", "lint") if k in cmds] \
             or ["- (koi command discover nahi hua)"]
         parts = [f"# Project — {self.root.name}", "",
-                 f"Auto-maintained by Dot (Phase 6). "
-                 f"Updated: {time.strftime('%Y-%m-%d %H:%M:%S')}", ""]
+                 (f"Auto-maintained by Dot (Phase 6). "
+                  f"Updated: {time.strftime('%Y-%m-%d %H:%M:%S')}"), ""]
         bodies = {
             "Structure": _structure_lines(self.root),
             "Conventions": _convention_lines(self.root),
@@ -197,7 +197,7 @@ class ProjectMemory:
         text = self.project_md.read_text(encoding="utf-8",
                                          errors="replace")
         match = re.search(rf"^## {section}\n(.*?)(?=^## |\Z)", text,
-                          flags=re.M | re.S)
+                          flags=re.MULTILINE | re.DOTALL)
         if not match:
             return []
         return [ln for ln in match.group(1).strip().splitlines()

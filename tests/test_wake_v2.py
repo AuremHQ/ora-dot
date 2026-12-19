@@ -29,7 +29,7 @@ def _gate(**kw):
 
 
 def _good(**over):
-    kw = dict(transcript="hey dot", confidence=0.92, burst_ms=520)
+    kw = {"transcript": "hey dot", "confidence": 0.92, "burst_ms": 520}
     kw.update(over)
     return kw
 

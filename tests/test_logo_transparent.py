@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from ora_dot.pwa_icons import ICON_PATHS, icon_bytes  # noqa: E402
+from ora_dot.pwa_icons import ICON_PATHS, icon_bytes
 
 
 def test_logo_transparent_served_with_alpha():

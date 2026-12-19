@@ -28,30 +28,30 @@ def _lm(x=0.5, y=0.5, conf=0.9):
 
 
 def _hand(**kw):
-    base = dict(
-        handedness="right",
-        wrist=_lm(0.5, 0.6),
-        index_tip=_lm(0.5, 0.3),
-        index_base=_lm(0.5, 0.45),
-        middle_tip=_lm(0.55, 0.32),
-        pinky_tip=_lm(0.62, 0.4),
-        thumb_tip=_lm(0.42, 0.45),
-        palm_center=_lm(0.5, 0.5),
-        finger_extension=(1.0, 1.0, 1.0, 1.0, 1.0),  # thumb..pinky 0..1
-        confidence=0.92,
-    )
+    base = {
+        "handedness": "right",
+        "wrist": _lm(0.5, 0.6),
+        "index_tip": _lm(0.5, 0.3),
+        "index_base": _lm(0.5, 0.45),
+        "middle_tip": _lm(0.55, 0.32),
+        "pinky_tip": _lm(0.62, 0.4),
+        "thumb_tip": _lm(0.42, 0.45),
+        "palm_center": _lm(0.5, 0.5),
+        "finger_extension": (1.0, 1.0, 1.0, 1.0, 1.0),  # thumb..pinky 0..1
+        "confidence": 0.92,
+    }
     base.update(kw)
     return bs.HandObservation(**base)
 
 
 def _body(**kw):
-    base = dict(
-        present=True,
-        shoulder_left=_lm(0.4, 0.35),
-        shoulder_right=_lm(0.6, 0.35),
-        nose=_lm(0.5, 0.25),
-        confidence=0.9,
-    )
+    base = {
+        "present": True,
+        "shoulder_left": _lm(0.4, 0.35),
+        "shoulder_right": _lm(0.6, 0.35),
+        "nose": _lm(0.5, 0.25),
+        "confidence": 0.9,
+    }
     base.update(kw)
     return bs.BodyObservation(**base)
 

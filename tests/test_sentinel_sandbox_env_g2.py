@@ -22,9 +22,9 @@ def test_run_test_sets_sandbox_temp_env(tmp_path):
     sandbox.mkdir()
     res = _fixer(tmp_path)._run_test(sandbox, [
         sys.executable, "-c",
-        "import os; print(os.environ.get('TEMP')); "
-        "print(os.environ.get('TMP')); "
-        "print(os.environ.get('USERPROFILE'))"])
+        ("import os; print(os.environ.get('TEMP')); "
+         "print(os.environ.get('TMP')); "
+         "print(os.environ.get('USERPROFILE'))")])
     assert res["exit_code"] == 0
     lines = res["output"].strip().splitlines()
     assert lines == [str(sandbox / ".sentinel-tmp")] * 3

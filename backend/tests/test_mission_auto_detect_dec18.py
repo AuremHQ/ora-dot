@@ -13,7 +13,6 @@ import asyncio
 import json
 
 import pytest
-
 from ora_dot import mission_wire as mw
 from ora_dot.mission_state import StateStore
 

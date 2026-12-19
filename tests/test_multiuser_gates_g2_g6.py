@@ -209,7 +209,7 @@ def test_g4_lockout_is_per_account_not_whole_tunnel(tmp_path):
 
 # ------------------------------------------------------------------- G5
 def test_g5_passphrase_flow_and_schedule(tmp_path):
-    db_path, owner = real_db(tmp_path)
+    db_path, _owner = real_db(tmp_path)
     data_dir, backup_dir = tmp_path, tmp_path / "backups-multiuser"
     status = multiuser_backup.backup_status(data_dir, backup_dir)
     assert status["configured"] is False and status["backups"] == 0
@@ -256,7 +256,7 @@ def test_g5_passphrase_flow_and_schedule(tmp_path):
 
 
 def test_g5_staging_restore_tombstone_and_live_refusal(tmp_path):
-    db_path, owner = real_db(tmp_path)
+    db_path, _owner = real_db(tmp_path)
     data_dir, backup_dir = tmp_path, tmp_path / "bk"
     multiuser_backup.set_passphrase(data_dir, "lambi-passphrase-123")
     out = multiuser_backup.run_backup_now(db_path, data_dir, backup_dir)

@@ -515,7 +515,7 @@ class RaisingStreamAdapter:
 
     async def achat_stream(self, messages, tools=None, model=None):
         raise OllamaError(self.error)
-        yield  # noqa: unreachable — makes this an async generator
+        yield  # unreachable — makes this an async generator
 
     async def achat(self, messages, tools=None, model=None):
         raise OllamaError(self.error)

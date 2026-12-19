@@ -16,7 +16,7 @@ pkg = types.ModuleType("ora_dot")
 pkg.__path__ = ["backend/ora_dot"]
 sys.modules.setdefault("ora_dot", pkg)
 
-from ora_dot import gates, persistence  # noqa: E402
+from ora_dot import gates, persistence
 
 PREFS = {}
 

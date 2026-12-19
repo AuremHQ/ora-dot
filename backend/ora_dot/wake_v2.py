@@ -24,6 +24,7 @@ live mic/camera loop is the G7 real-voice step on the PC.
 
 from __future__ import annotations
 
+import itertools
 import random
 import re
 import statistics
@@ -185,7 +186,7 @@ def lip_motion_score(frames: list[tuple[float, float]]) -> float:
     if len(frames) < 2:
         return 0.0
     openings = [abs(lower - upper) for upper, lower in frames]
-    deltas = [abs(b - a) for a, b in zip(openings, openings[1:])]
+    deltas = [abs(b - a) for a, b in itertools.pairwise(openings)]
     return statistics.fmean(deltas)
 
 
@@ -212,38 +213,38 @@ def run_soak_fixture(seed: int = 20261218) -> dict:
     events: list[tuple[str, dict]] = []
 
     for _ in range(30):  # true wakes, ~1 per minute
-        events.append(("true", dict(
-            transcript=rng.choice(WAKE_PHRASES),
-            confidence=rng.uniform(0.80, 0.99),
-            burst_ms=rng.randint(420, 800),
-        )))
+        events.append(("true", {
+            "transcript": rng.choice(WAKE_PHRASES),
+            "confidence": rng.uniform(0.80, 0.99),
+            "burst_ms": rng.randint(420, 800),
+        }))
     for _ in range(20):  # hey dog family, high confidence
-        events.append(("hey_dog", dict(
-            transcript=rng.choice(
+        events.append(("hey_dog", {
+            "transcript": rng.choice(
                 ["hey dog", "okay dog", "hello doggy", "hey dogs"]),
-            confidence=rng.uniform(0.85, 0.99),
-            burst_ms=rng.randint(420, 700),
-        )))
+            "confidence": rng.uniform(0.85, 0.99),
+            "burst_ms": rng.randint(420, 700),
+        }))
     for _ in range(20):  # bare dot in conversation
-        events.append(("bare_dot", dict(
-            transcript=rng.choice(["dot", "dot suno", "dot lagao"]),
-            confidence=rng.uniform(0.85, 0.99),
-            burst_ms=rng.randint(300, 600),
-        )))
+        events.append(("bare_dot", {
+            "transcript": rng.choice(["dot", "dot suno", "dot lagao"]),
+            "confidence": rng.uniform(0.85, 0.99),
+            "burst_ms": rng.randint(300, 600),
+        }))
     for _ in range(30):  # TV speech: phrase buried in a long burst,
         # or low STT confidence — two-factor must hold both ways
         if rng.random() < 0.5:
-            events.append(("tv", dict(
-                transcript="hey dot", confidence=rng.uniform(0.80, 0.95),
-                burst_ms=rng.randint(2000, 5000))))
+            events.append(("tv", {
+                "transcript": "hey dot", "confidence": rng.uniform(0.80, 0.95),
+                "burst_ms": rng.randint(2000, 5000)}))
         else:
-            events.append(("tv", dict(
-                transcript="hey dot", confidence=rng.uniform(0.30, 0.70),
-                burst_ms=rng.randint(420, 700))))
+            events.append(("tv", {
+                "transcript": "hey dot", "confidence": rng.uniform(0.30, 0.70),
+                "burst_ms": rng.randint(420, 700)}))
     for _ in range(20):  # clicks / coughs misheard at high confidence
-        events.append(("click", dict(
-            transcript="hey dot", confidence=rng.uniform(0.85, 0.99),
-            burst_ms=rng.randint(40, 200))))
+        events.append(("click", {
+            "transcript": "hey dot", "confidence": rng.uniform(0.85, 0.99),
+            "burst_ms": rng.randint(40, 200)}))
 
     rng.shuffle(events)
     metrics = {

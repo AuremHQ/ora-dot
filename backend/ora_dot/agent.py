@@ -3094,11 +3094,9 @@ async def run_chat_async(*args, **kwargs) -> dict:
                     original_message=message0, settings=settings0)
                 last = collected.get("last") or {}
                 reply = report["reply"]
-                if report["status"] == "done" and last.get("reply"):
-                    reply = last["reply"] + "\n\n" + report["reply"]
-                elif last.get("reply") and \
-                        report["status"] in ("budget_exhausted",
-                                             "escalated_no_progress"):
+                if last.get("reply") and report["status"] in (
+                        "done", "budget_exhausted",
+                        "escalated_no_progress"):
                     reply = last["reply"] + "\n\n" + report["reply"]
             if "auto_detect" not in report:
                 report = {**report, "auto_detect": {
@@ -3117,13 +3115,14 @@ async def run_chat_async(*args, **kwargs) -> dict:
                       "facts_mismatched": 0,
                       "repeated_previous": False, "failure": None,
                       **last, "reply": reply, "conversation_id": cid,
-                      "actions": collected["actions"],
-                      "pending_approvals":
-                          collected["pending_approvals"],
                       "status": ("cancelled" if report["status"]
                                  == "cancelled" else "ok"),
                       "mission": report,
                       "rounds_used": report["rounds_used"]}
+            # collected values win over the empty defaults and over
+            # whatever `last` carried (was a repeated dict key, F601)
+            result["actions"] = collected["actions"]
+            result["pending_approvals"] = collected["pending_approvals"]
             from . import card_store
             made = card_store.persist_from_result(db0, settings0, result)
             if made:

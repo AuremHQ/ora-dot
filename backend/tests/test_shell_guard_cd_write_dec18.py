@@ -1,7 +1,5 @@
 """Screenshot 2026-12-18 20:31 chain: Get-ChildItem listing refused,
 cd chain failure blamed on cd with no reason, write verify CRLF."""
-import os
-from pathlib import Path
 from types import SimpleNamespace
 
 from ora_dot import guard, trace

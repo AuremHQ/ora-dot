@@ -44,7 +44,7 @@ def test_gap_gate_starts_forge_and_reports_job():
 
 def test_forbidden_never_starts_forge():
     started = []
-    reply, result = gd.apply_gap_gate(
+    _reply, result = gd.apply_gap_gate(
         "I cannot do that.",
         message="bina approval payment kar do",
         registry={},
