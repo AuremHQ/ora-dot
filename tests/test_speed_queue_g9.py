@@ -81,3 +81,51 @@ def test_trivial_detection():
         assert is_trivial_message(msg), msg
     for msg in ("hi, repo scan karo", "scan karo?", "report do"):
         assert not is_trivial_message(msg), msg
+
+
+# --- G9 on top of the per-model slots (second chat window, 2b2d37b) ---
+
+def test_other_model_run_is_not_counted_as_ahead():
+    """A fast-model run in the second window runs in parallel with the main
+    model, so it must not show up as a job 'ahead' in the main queue."""
+    reg = RunRegistry()
+    big = reg.create("bada scan karo", "c1", None, "owner")
+    big.model = "qwen4-35b"
+    fast = reg.create("chhota sawal", "c2", None, "owner")
+    fast.model = "small-fast"
+    later = reg.create("agla kaam", "c1", None, "owner")
+    later.model = "qwen4-35b"
+    assert fast.public()["queue_ahead"] == 0
+    assert later.public()["queue_ahead"] == 1
+    assert "aage" not in fast.public()["stage_label"]
+
+
+def test_same_model_still_counts_ahead():
+    reg = RunRegistry()
+    a = reg.create("kaam ek", "c1", None, "owner")
+    a.model = "m"
+    b = reg.create("kaam do", "c2", None, "owner")
+    b.model = "m"
+    assert b.public()["queue_ahead"] == 1
+
+
+def test_stale_expiry_ignores_runs_on_other_models():
+    """hi queued behind nothing on its own model must not expire just because
+    a run on a different model is older."""
+    reg = RunRegistry()
+    other = reg.create("bada scan karo", "c1", None, "owner")
+    other.model = "big"
+    hi = reg.create("hi", "c2", None, "owner")
+    hi.model = "small"
+    hi.started_monotonic_ms -= 10 * 60 * 1000
+    assert reg.expire_stale() == []
+    assert hi.status == "queued"
+
+
+def test_per_model_slots_still_separate():
+    reg = RunRegistry()
+
+    async def main():
+        return reg.slot("a") is not reg.slot("b") and reg.slot("a") is reg.slot("a")
+
+    assert asyncio.run(main())
