@@ -32,7 +32,7 @@ def test_same_model_serialises():
         try:
             await asyncio.wait_for(b.acquire(), timeout=0.2)
             raise AssertionError("same-model slot must wait")
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         a.release()
 

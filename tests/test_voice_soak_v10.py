@@ -25,7 +25,6 @@ from ora_dot.voice_soak.metrics import (
     voice_id_rates,
 )
 
-
 # --- Gate: defaults ON sirf Teji GO par -----------------------------------
 
 def test_defaults_off_without_go():
@@ -105,7 +104,8 @@ def test_log_rejects_frame_or_audio_payload(tmp_path):
         raise AssertionError("payload event accept ho gaya — privacy tod di")
     except ValueError:
         pass
-    rows = [json.loads(l) for l in open(tmp_path / "soak.jsonl")]
+    rows = [json.loads(line) for line in (tmp_path / "soak.jsonl")
+            .read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1 and rows[0]["kind"] == "wake"
 
 

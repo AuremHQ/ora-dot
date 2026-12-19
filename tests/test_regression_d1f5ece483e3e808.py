@@ -1,4 +1,6 @@
 from ora_dot.diffs import unified_diff
+
+
 def test_newline_only_change():
     old = 'a\n'
     new = 'a'

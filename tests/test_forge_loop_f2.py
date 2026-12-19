@@ -136,7 +136,7 @@ def test_gap_lock_one_forge_second_queues(tmp_path):
             trigger={"keywords": [f"shout text {n}"],
                      "examples": [f"shout this {n}"]}))
 
-    reg, loop = make_loop(tmp_path, gen)
+    _reg, loop = make_loop(tmp_path, gen)
     j1 = loop.submit("gap-1", "pehla")
     j2 = loop.submit("gap-2", "doosra")
     dup = loop.submit("gap-1", "pehla phir se")
@@ -159,7 +159,7 @@ def test_deadline_task_continues_without_skill_then_notifies(tmp_path):
         gate.wait(10)
         return files()
 
-    reg, loop = make_loop(tmp_path, gen, notify=notified.append)
+    _reg, loop = make_loop(tmp_path, gen, notify=notified.append)
     job = loop.submit("gap-1", "slow", deadline_seconds=0.2)
     seen = loop.wait(job["id"], timeout=5)
     assert seen["status"] == "running"
@@ -180,7 +180,7 @@ def test_budget_model_call_cap_and_cooldown(tmp_path):
         calls["n"] += 1
         return files(skill="def run(payload, ctx):\n    return {}\n")
 
-    reg, loop = make_loop(tmp_path, gen,
+    _reg, loop = make_loop(tmp_path, gen,
                           budget=ForgeBudget(max_model_calls=2))
     for i in range(3):
         job = loop.submit(f"gap-{i}", "fail hoga")
@@ -275,7 +275,7 @@ def test_schema_test_failure_blocks_register(tmp_path):
 
 
 def test_missing_mandatory_schema_assertions_fail(tmp_path):
-    reg, loop = make_loop(
+    _reg, loop = make_loop(
         tmp_path,
         lambda prompt: files(test="def test_ok():\n    assert True\n"),
         budget=ForgeBudget(max_model_calls=1))
@@ -335,7 +335,7 @@ def test_model_yield_user_turn_pauses_forge(tmp_path):
         calls.append(time.time())
         return files()
 
-    reg, loop = make_loop(tmp_path, gen)
+    _reg, loop = make_loop(tmp_path, gen)
     loop.set_user_turn(True)             # user turn > forge (P11)
     job = loop.submit("gap-1", "yield")
     time.sleep(0.5)

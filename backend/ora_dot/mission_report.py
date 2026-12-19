@@ -37,7 +37,6 @@ import time
 from pathlib import Path
 
 from .grounding import Citation
-from .mission_done_gate import summarize_checklist
 from .mission_state import MissionStateError, StateStore, ready_tasks, resume
 
 MARKS = {"done": "✅", "running": "🟡", "pending": "⚪",

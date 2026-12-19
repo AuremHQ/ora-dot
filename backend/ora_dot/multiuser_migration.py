@@ -58,7 +58,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import gc
-import stat
 import hashlib
 import http.client
 import json
@@ -66,6 +65,7 @@ import os
 import shutil
 import socket
 import sqlite3
+import stat
 import sys
 import time
 from datetime import UTC, datetime

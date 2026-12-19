@@ -218,8 +218,8 @@ def fresh_prompt(state: dict | None, *, original_message: str,
         # phulata tha; asal kaam ka sirf shuru ka hissa kaafi hai,
         # checklist state me hai hi.
         f"Asal kaam: {str(original_message)[:500]}",
-        f"Budget: round {rounds_used + 1}/{budget.rounds_max}, "
-        f"time budget {int(budget.time_max_seconds)}s.",
+        (f"Budget: round {rounds_used + 1}/{budget.rounds_max}, "
+         f"time budget {int(budget.time_max_seconds)}s."),
         "Current state (.dot/state.json):",
         json.dumps(state_view, default=str)[:4000],
     ]

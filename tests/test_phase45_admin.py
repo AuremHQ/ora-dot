@@ -23,7 +23,7 @@ def env():
 
 
 def test_list_users_logs_usage_only_no_chat(env):
-    store, svc, owner, admin, member = env
+    _store, svc, _owner, admin, member = env
     rows = svc.list_users(admin.user_id)
     assert {r["email"] for r in rows} == {
         "owner@x.com", "admin@x.com", "member@x.com"}
@@ -35,7 +35,7 @@ def test_list_users_logs_usage_only_no_chat(env):
 
 
 def test_invite_accept_single_use_and_role_gate(env):
-    store, svc, owner, admin, member = env
+    _store, svc, owner, admin, _member = env
     inv = svc.invite(admin.user_id, "new@x.com", "member")
     user = svc.accept_invite(inv["invite_token"], "new-pass-12345")
     assert user["email"] == "new@x.com" and user["role"] == "member"
@@ -50,7 +50,7 @@ def test_invite_accept_single_use_and_role_gate(env):
 
 
 def test_suspend_kills_live_session_turant(env):
-    store, svc, owner, admin, member = env
+    store, svc, _owner, admin, member = env
     token = store.create_session(member.user_id)
     assert store.session_valid(token) == member.user_id
     out = svc.suspend(admin.user_id, member.user_id, "abuse")
@@ -82,7 +82,7 @@ def test_delete_needs_export_then_wipes(env):
 
 
 def test_reset_revokes_and_token_single_use(env):
-    store, svc, owner, admin, member = env
+    store, svc, _owner, admin, member = env
     token = store.create_session(member.user_id)
     out = svc.reset_password(admin.user_id, member.user_id)
     assert store.session_valid(token) is None
@@ -111,7 +111,7 @@ def test_role_quota_and_last_owner_guards(env):
 
 
 def test_chat_explicit_audited_disclosed(env):
-    store, svc, owner, admin, member = env
+    _store, svc, owner, admin, member = env
     with pytest.raises(AdminError):                    # no reason
         svc.read_user_chat(admin.user_id, member.user_id,
                            disclosure_ack=True)
@@ -129,7 +129,7 @@ def test_chat_explicit_audited_disclosed(env):
 
 
 def test_logs_filter_and_export(env):
-    store, svc, owner, admin, member = env
+    _store, svc, owner, admin, member = env
     svc.suspend(admin.user_id, member.user_id)
     svc.unsuspend(admin.user_id, member.user_id)
     rows = svc.list_logs(owner.user_id, action="user.suspend",
@@ -144,7 +144,7 @@ def test_logs_filter_and_export(env):
 
 
 def test_owner_recovery_drill_and_recover(env):
-    store, svc, owner, admin, member = env
+    store, svc, owner, _admin, member = env
     codes = svc.create_recovery_codes(owner.user_id)["codes"]
     assert len(codes) == 8
     assert svc.recovery_drill(owner.user_id, codes[0]) == {

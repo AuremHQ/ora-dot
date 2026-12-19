@@ -28,19 +28,35 @@ Colours/UI is lane me untouched — yeh backend-only hai.
 
 from __future__ import annotations
 
+import itertools
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, Protocol, Sequence
+from typing import Protocol
 
 __all__ = [
-    "BodySignalKind", "Landmark", "HandObservation", "BodyObservation",
-    "Observation", "BodySignal", "Nudge", "PointTarget", "PointHit",
-    "resolve_point", "resolve_pointing_ray", "BodySignalLayer",
-    "BodyDetector", "NullDetector", "CpuBudget", "FrameScheduler",
-    "GestureHardGateBanned", "gesture_approves_hard_gate",
-    "require_hard_gate_approval", "DownloadItem",
     "MEDIAPIPE_DOWNLOAD_LIST",
+    "BodyDetector",
+    "BodyObservation",
+    "BodySignal",
+    "BodySignalKind",
+    "BodySignalLayer",
+    "CpuBudget",
+    "DownloadItem",
+    "FrameScheduler",
+    "GestureHardGateBanned",
+    "HandObservation",
+    "Landmark",
+    "Nudge",
+    "NullDetector",
+    "Observation",
+    "PointHit",
+    "PointTarget",
+    "gesture_approves_hard_gate",
+    "require_hard_gate_approval",
+    "resolve_point",
+    "resolve_pointing_ray",
 ]
 
 MIN_CONFIDENCE = 0.5
@@ -90,9 +106,9 @@ class HandObservation:
 @dataclass(frozen=True)
 class BodyObservation:
     present: bool
-    shoulder_left: Optional[Landmark] = None
-    shoulder_right: Optional[Landmark] = None
-    nose: Optional[Landmark] = None
+    shoulder_left: Landmark | None = None
+    shoulder_right: Landmark | None = None
+    nose: Landmark | None = None
     confidence: float = 1.0
 
 
@@ -102,7 +118,7 @@ class Observation:
     frame pass karne ki koshish TypeError degi, chup-chaap store nahi."""
 
     hands: tuple = ()
-    body: Optional[BodyObservation] = None
+    body: BodyObservation | None = None
     ts_ms: int = 0
 
 
@@ -127,9 +143,9 @@ class BodySignal:
     kind: BodySignalKind
     confidence: float
     ts_ms: int
-    point: Optional[tuple] = None       # pointing ka nishana (x, y) 0..1
-    handedness: Optional[str] = None
-    target_id: Optional[str] = None     # resolver se mila target, agar koi
+    point: tuple | None = None       # pointing ka nishana (x, y) 0..1
+    handedness: str | None = None
+    target_id: str | None = None     # resolver se mila target, agar koi
 
     def to_payload(self) -> dict:
         """Persist/log ke liye sirf yahi shape ja sakta hai: numeric.
@@ -146,7 +162,7 @@ class BodySignal:
             payload["handedness"] = self.handedness
         return payload
 
-    def to_nudge(self) -> "Nudge":
+    def to_nudge(self) -> Nudge:
         return Nudge(signal=self.kind, target_id=self.target_id,
                      confidence=self.confidence, ts_ms=self.ts_ms)
 
@@ -158,7 +174,7 @@ class Nudge:
     X ki taraf ishara kar raha hai, poochh lo' samjhega."""
 
     signal: BodySignalKind
-    target_id: Optional[str] = None
+    target_id: str | None = None
     confidence: float = 0.0
     ts_ms: int = 0
     kind: str = field(default="nudge", init=False)
@@ -207,7 +223,7 @@ def _rect_distance(point, rect) -> float:
 
 
 def resolve_point(point, targets: Sequence[PointTarget],
-                  tolerance: float = 0.05) -> Optional[PointHit]:
+                  tolerance: float = 0.05) -> PointHit | None:
     """Nishana kis target par hai: andar wala sabse chhota rect jeet-ta
     hai (overlap me inner button), warna tolerance ke andar sabse
     paas wala, warna None — galat target guess nahi hoga."""
@@ -226,7 +242,7 @@ def resolve_point(point, targets: Sequence[PointTarget],
 
 
 def resolve_pointing_ray(origin, direction,
-                         targets: Sequence[PointTarget]) -> Optional[PointHit]:
+                         targets: Sequence[PointTarget]) -> PointHit | None:
     """Ungli ki disha wali ray (base -> tip aage) pehla rect jise
     kaat-ti hai wahi target. Peeche wala rect kabhi nahi milega."""
     norm = math.hypot(direction[0], direction[1])
@@ -280,8 +296,8 @@ class FrameScheduler:
 
     def __init__(self, budget: CpuBudget = CpuBudget()):
         self.budget = budget
-        self._last_accept_ms: Optional[int] = None
-        self._ema_infer_ms: Optional[float] = None
+        self._last_accept_ms: int | None = None
+        self._ema_infer_ms: float | None = None
 
     @property
     def degraded(self) -> bool:
@@ -404,7 +420,7 @@ class BodySignalLayer:
             return False
         reversals = 0
         prev_dir = 0
-        for a, b in zip(xs, xs[1:]):
+        for a, b in itertools.pairwise(xs):
             d = b - a
             if abs(d) < 0.02:
                 continue

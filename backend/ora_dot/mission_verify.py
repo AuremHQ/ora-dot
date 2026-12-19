@@ -41,7 +41,7 @@ def _argv(spec, key):
 
 def _run(cmd, cwd, timeout):
     proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True,
-                          text=True, timeout=timeout)
+                          text=True, timeout=timeout, check=False)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -57,7 +57,7 @@ def _parse_file(path):
             parser = configparser.ConfigParser()
             parser.read_string(path.read_text(encoding="utf-8"))
             return {s: dict(parser[s]) for s in parser.sections()}, ""
-    except Exception as exc:  # parse error is the verdict, not a crash
+    except Exception as exc:  # noqa: BLE001 — parse error is the verdict, not a crash
         return None, f"{type(exc).__name__}: {exc}"
     return None, f"no parser for suffix {suffix or '(none)'}"
 
@@ -224,7 +224,7 @@ def verify_one(spec, cwd, log_dir=None, timeout=600):
         except subprocess.TimeoutExpired as exc:
             code, out, err, cmd = 124, exc.stdout or "", \
                 f"timeout after {timeout}s", []
-        except Exception as exc:  # bad spec == failed, never done
+        except Exception as exc:  # noqa: BLE001 — bad spec == failed, never done
             code, out, err, cmd = 1, "", f"{type(exc).__name__}: {exc}", []
     log_dir = Path(log_dir) if log_dir else cwd / ".dot" / "verify_log"
     log_dir.mkdir(parents=True, exist_ok=True)

@@ -9,9 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ora_dot import claim_guard  # noqa: E402
-from ora_dot.mission_done_gate import evaluate_done, summarize_checklist  # noqa: E402
-from ora_dot.mission_verify import verify_acceptance, verify_one  # noqa: E402
+from ora_dot import claim_guard
+from ora_dot.mission_done_gate import evaluate_done, summarize_checklist
+from ora_dot.mission_verify import verify_acceptance, verify_one
 
 PY = sys.executable
 

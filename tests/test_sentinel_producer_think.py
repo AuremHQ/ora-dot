@@ -23,7 +23,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 import json
 
 import pytest
-
 from ora_dot.config import Settings
 from ora_dot.models import OllamaAdapter
 from ora_dot.sentinel_producer import (

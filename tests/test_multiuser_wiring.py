@@ -138,7 +138,7 @@ def test_invite_claim_login_own_data_only(world):
 
 
 def test_suspended_session_dead_immediately(world):
-    client, db_path, owner = world
+    client, _db_path, _owner = world
     user_a = invite_and_claim(client, name="User A")
     assert get(client, "/auth/me").status_code == 200
     a_cookie = client.cookies.get("od_user_session")

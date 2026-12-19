@@ -13,7 +13,8 @@
 import asyncio
 import json
 
-from ora_dot import claim_guard, mission_wire as mw
+from ora_dot import claim_guard
+from ora_dot import mission_wire as mw
 from ora_dot.mission_state import StateStore
 
 
@@ -97,7 +98,7 @@ def test_bada_task_bina_continue_poora_detailed_report(tmp_path):
 def test_verify_fail_beech_me_done_nahi_blocked(tmp_path):
     root = _root(tmp_path)
     mw.plan_checklist(root, "kaam", lambda p: _plan_json(4))
-    turn, calls = _executor(root, fail_at=2)
+    turn, _calls = _executor(root, fail_at=2)
     out = asyncio.run(mw.run_mission(turn, root=root,
                                      session_id="s2"))
     assert out["status"] == "blocked_on_user"
@@ -167,7 +168,7 @@ def test_planner_malformed_ek_retry_phir_stop(tmp_path):
     try:
         mw.plan_checklist(root2, "kaam", bad)
         raise AssertionError("plan reject hona chahiye tha")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — any planner error type is fine here
         assert "acceptance_specs" in str(exc)
     assert calls["n"] == 2  # 1 strict retry, phir stop
     assert not (root2 / ".dot" / "state.json").exists()

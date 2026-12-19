@@ -31,7 +31,7 @@ def env(tmp_path):
 
 
 def test_encrypted_roundtrip_and_restore_test(env):
-    tmp, db, store, owner, member = env
+    _tmp, db, _store, _owner, _member = env
     data = backup45.build_backup(db, {}, PASS)
     assert b"hello backup" not in data               # really encrypted
     assert b"member@x.com" not in data
@@ -45,7 +45,7 @@ def test_encrypted_roundtrip_and_restore_test(env):
 
 
 def test_tamper_and_traversal_refused(env, tmp_path):
-    tmp, db, store, owner, member = env
+    _tmp, db, _store, _owner, _member = env
     data = bytearray(backup45.build_backup(db, {}, PASS))
     data[-5] ^= 0xFF
     with pytest.raises(Backup45Error):
@@ -63,7 +63,7 @@ def test_tamper_and_traversal_refused(env, tmp_path):
 
 
 def test_daily_idempotent_retention_30d(env):
-    tmp, db, store, owner, member = env
+    tmp, db, _store, _owner, _member = env
     bdir = tmp / "backups"
     now = datetime(2026, 12, 16, tzinfo=UTC)
     first = backup45.run_daily_if_due(db, bdir, PASS, now=now)
@@ -83,7 +83,7 @@ def test_daily_idempotent_retention_30d(env):
 
 
 def test_restore_does_not_resurrect_deleted_user(env, tmp_path):
-    tmp, db, store, owner, member = env
+    _tmp, db, store, owner, member = env
     svc = AdminService(store)
     data = backup45.build_backup(db, {}, PASS)       # member alive here
     svc.export_user(owner.user_id, member.user_id)

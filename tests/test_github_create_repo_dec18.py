@@ -229,7 +229,7 @@ def test_approved_card_creates_exactly_once(tmp_path, stub_github):
 
 
 def test_create_repo_never_auto_runs(tmp_path, stub_github):
-    db, settings = _setup(tmp_path)
+    db, _settings = _setup(tmp_path)
     assert "github_create_repo" in gates.MUTATING_TOOLS
     assert "github_create_repo" in gates.NEVER_AUTO_RUN
     assert "github_create_repo" not in gates.GRANTABLE_TOOLS

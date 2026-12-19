@@ -188,7 +188,7 @@ class RepairLadder:
                                     "agli failure par agla rung.")})
         try:
             result = action()
-        except Exception as exc:  # action khud fail = rung kharch
+        except Exception as exc:  # noqa: BLE001 — action khud fail = rung kharch
             return done({**base, "status": "rung_failed",
                          "detail": f"{type(exc).__name__}: {exc}",
                          "report": (f"Rung {rung} chala, fail hua "
