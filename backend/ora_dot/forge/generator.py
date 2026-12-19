@@ -11,7 +11,15 @@ from __future__ import annotations
 
 import json
 
-_SYSTEM = """You write one small Python skill for ORA Dot (Darja1).
+from ..house_rules import CORE_RULES
+
+# Nayi skill banane wala bhi core rules ke andar hai (Teji 19:18):
+# jo naya bane use bhi khud pata ho — verify karke bolo, task poora
+# karo, gap ho to khud banao. Skill ka apna prompt chhota rehta hai,
+# par banane wale ka sach ek hi jagah se aata hai.
+_SYSTEM = CORE_RULES + """
+
+You write one small Python skill for ORA Dot (Darja1).
 Reply with ONLY a JSON object, no prose, with exactly these keys:
 "skill.json", "skill.py", "test_skill.py", "README.md" — each a string.
 

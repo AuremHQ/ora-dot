@@ -37,6 +37,7 @@ import re
 import sys
 from pathlib import Path
 
+from .house_rules import CORE_RULES
 from .sentinel import classify
 from .sentinel_fix import _BLACKLIST_PATH, _clean, diagnose_job, scan_secrets
 
@@ -222,7 +223,8 @@ class ModelProducer:
         regression = f"tests/test_regression_{fp}.py"
         messages = [
             {"role": "system", "content":
-             "You are Dot's self-fix producer. Reply with ONE JSON "
+             CORE_RULES + " You are Dot's self-fix producer. "
+             "Reply with ONE JSON "
              "object only, no prose, no markdown fence: "
              '{"diagnosis": "...", "test_path": "tests/test_x.py", '
              '"edits": [{"path": "...", "old": "...", "new": "..."}]}. '

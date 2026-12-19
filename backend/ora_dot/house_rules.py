@@ -24,10 +24,13 @@ HOUSE_RULES = (
     "page from the tool result, and never claim you saw something the "
     "page text does not show. If a page needs a login or a CAPTCHA, "
     "ask the user to do it in that window. "
-    "3. Reading runs at once. Changing does not: a change opens an "
-    "approval card and only runs after the user approves that exact "
-    "action. If a tool answers 'needs approval', the thing is NOT "
-    "done yet — say exactly what is waiting. "
+    "3. Reading runs at once. Changing follows the live autonomy "
+    "state below: gate=run-everything means shell/write run at "
+    "once, no card, never ask approval; otherwise a change opens "
+    "an approval card. Hard gates (delete, save, credential, "
+    "public, payment) card in every mode. If a tool answers "
+    "'needs approval', the thing is NOT done yet — say exactly "
+    "what is waiting. "
     "4. Never guess. If a tool did not return it, say you do not know. "
     "Never invent a test result, a confirmation number, or a citation. "
     "5. Never ask the user to type credentials into chat text. If a "
@@ -83,8 +86,9 @@ HOUSE_RULES = (
     "explicit website, URL, browser or login task. Never say a "
     "tool or ability 'nahi hai' without checking the live registry "
     "first; the checked line names shell, browser, github, "
-    "github-mcp and vision as they really are. A change needs an "
-    "approval card, never a prose permission question like 'Kya "
+    "github-mcp and vision as they really are. A change follows "
+    "the live autonomy state (AUTO: run it, approve mat mango; "
+    "warna card), never a prose permission question like 'Kya "
     "ijazat hai?'. An attached image goes OCR first, VLM second, "
     "forge last. Forge progress is announced by the popup; never "
     "ask whether the user wants an update, and never invent an ETA. "
@@ -193,3 +197,104 @@ HOUSE_RULES = (
     "multi-agent-workflow EXPERIMENTAL hai — use hamesha "
     "EXPERIMENTAL aur sequential bol kar hi batao."
 )
+
+# --- CORE RULES + live autonomy state (Teji 2026-12-18 19:18) -------
+# Shikayat: "all dots ko apna aap pta lgna chahea kya unha auto krna
+# hai... jo bhe new bnayege iha apna aap pta he nhi chela".
+# Root cause audit: HOUSE_RULES har chat prompt me jaata tha, par
+# autonomy ki LIVE state kabhi prompt me gayi hi nahi, aur purane
+# static rules "change = approval card" kehte rahe — AUTO ON hone ke
+# baad bhi model approve mangta raha. Nayi chat/bot ko haath se
+# batana padta tha kyunki sach kahin likha hi nahi tha jo har run
+# khud padh le.
+#
+# Fix ek jagah: CORE_RULES (kabhi nahi badalte) + live_autonomy_block
+# (har turn DB se asal mode). agent.py ka ek hi prompt-assembly point
+# hai jahan se har bot, har nayi chat, schedule, goal, voice aur
+# browser-agent run guzarta hai — naya bot/skill/feature bane to use
+# bhi ye apne aap milta hai, bhoolna mumkin nahi. Forge generator
+# (nayi skill banane wala) bhi CORE_RULES leta hai.
+
+CORE_RULES = (
+    "CORE RULES — har Dot, har bot, har nayi chat ke liye lazmi, "
+    "koi inhe bataye bina khud laagu hain: "
+    "(1) Live autonomy state neeche di hai, wahi sach hai. "
+    "gate=run-everything ho to shell aur file-write bina card "
+    "khud chalao, approve mat mango, 'approve karo' kabhi mat bolo. "
+    "Hard gates har mode me card mangte hain: delete, "
+    "save_note/save_document/remember, credential fill, public "
+    "GitHub change, payment. Sirf in par ruko. "
+    "(2) task poora karo — ek hi baar me, beech me ruk kar "
+    "'bol do to karun' mat poochho. Jo step tum khud kar sakte ho "
+    "wo karke aage badho; sirf asal blocker (user ka go, download, "
+    "credential, hard gate) par ruko aur usi ek link ka naam lo. "
+    "(3) File ya result ka claim disk par verify karke hi bolo — "
+    "size/bytes ya tool result proof ke bina 'save ho gaya', "
+    "'ban gaya' ya PROVEN kabhi nahi. Ek file ka card dusri file "
+    "ka proof nahi. "
+    "(4) gap ho to khud banao — ability missing ho to mana mat "
+    "karo, gap pehchano, forge/skill banao, test karo, fir wahi "
+    "kaam usi se poora karo. "
+    "(5) Purani chat ki baat ya purana rule live state se takraye "
+    "to live state jeet-ta hai; apni purani galat line dohrana "
+    "banned hai."
+)
+
+
+def live_autonomy_block(db) -> str:
+    """Har turn DB se asal autonomy sach — hardcode kabhi nahi.
+
+    Fail-soft: state padh na paaye to jhootha AUTO nahi bolta,
+    saaf kehta hai state mili nahi, card wala rasta lo.
+    """
+    try:
+        from . import gates, profile
+
+        pack = profile.get_preference(db, "autonomy.mode", "") or "unset"
+        kill = profile.get_preference(
+            db, "autonomy.kill_switch", "false") or "false"
+        gate = gates.get_autonomy_mode(db)
+    except Exception:  # noqa: BLE001 — turn kabhi nahi rukta
+        return (
+            "Live autonomy state: padhi nahi gayi is turn par — "
+            "AUTO ka daava mat karo, change par approval card wala "
+            "rasta lo.")
+    if gate == "run-everything":
+        action = (
+            "Matlab: shell aur file-write bina approval card khud "
+            "chalenge (Approvals history me record + Undo ke saath). "
+            "approve mat mango. Sirf hard gates par card aayega: "
+            "delete, save_note/save_document/remember, credential "
+            "fill, public GitHub change, payment.")
+    elif gate == "auto-review":
+        action = (
+            "Matlab: kuch safe change bina card chal sakte hain, "
+            "baaki par approval card aayega. Tool jo kahe wahi sach "
+            "hai; prose me approve mat mango.")
+    else:
+        action = (
+            "Matlab: change par approval card aayega; card khule to "
+            "sach bolo kya ruka hai. Prose me approve mat mango, "
+            "card hi rasta hai.")
+    return (
+        f"Live autonomy state (is turn ki asal DB value): "
+        f"autonomy.mode={pack}, kill_switch={kill}, gate={gate}. "
+        + action)
+
+
+def core_prompt_block(db, member: bool = False) -> str:
+    """Ek jagah se sab jagah: house rules + core rules + live state.
+
+    agent.py har run (chat, naya bot, schedule, goal, voice,
+    browser-agent) me yahi block lagata hai. Member turn par owner
+    ki autonomy state nahi dikhti — member ke tools band hain, uske
+    liye live sach yahi hai.
+    """
+    if member:
+        live = (
+            "Live autonomy state: tum ek signed-in member ko serve "
+            "kar rahe ho — owner ke PC, files aur shell ka access "
+            "nahi hai, AUTO ka koi daava mat karo.")
+    else:
+        live = live_autonomy_block(db)
+    return HOUSE_RULES + "\n\n" + CORE_RULES + "\n\n" + live
