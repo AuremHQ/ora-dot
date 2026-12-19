@@ -1388,8 +1388,13 @@ async def _run_chat_async_core(
     # its subset. A subset that filters to nothing (bad data) falls
     # back to the full registry — a turn must never crash on it.
     if bot is not None and bot.get("skills"):
+        # vision-assistant core ability hai (attachment OCR route har
+        # bot par chalta hai) — bot subset use bahar rakhe to model
+        # bhi mana karta hai aur gap gate bhi 'vision missing' bol
+        # kar duplicate skill forge karta hai (Teji 2026-12-18).
+        _CORE_SKILLS = {"vision-assistant"}
         subset = {k: v for k, v in registry.items()
-                  if k in set(bot["skills"])}
+                  if k in set(bot["skills"]) or k in _CORE_SKILLS}
         if subset:
             registry = subset
     skill = skills.match_skill(message, registry, explicit=skill_name)
@@ -2771,7 +2776,11 @@ async def _run_chat_async_core(
             detail=json.dumps({**_cap_info, "checked_line": _cap_checked}),
             status="ok", duration_ms=timer.ms())
     reply, _gap_result = gap_detection.apply_gap_gate(
-        reply, message=message, registry=registry, actions=actions,
+        # Gap = Dot ki ability, bot ka subset nahi: gate ko full
+        # registry do, warna subset me na hone wali asal ability
+        # missing dikhegi aur duplicate forge chalega.
+        reply, message=message,
+        registry=skill_registry or registry, actions=actions,
         matched_skill=skill.name, db=db, persist=persist, actor=actor,
         forge_starter=_forge_starter if persist else None)
     # F3 channel separation (final boundary): internal meta lines
