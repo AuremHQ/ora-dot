@@ -82,7 +82,20 @@ def count_ruff_isolated(root: Path | None = None) -> int:
     return count_ruff(r.stdout)
 
 
+_MYPY_FATAL = re.compile(
+    r"Duplicate module named|Source file found twice|INTERNAL ERROR"
+    r"|^mypy: |: error: Cannot find implementation")
+
+
 def count_mypy(out: str) -> int:
+    """Count mypy errors. Fail closed when mypy aborted instead of checking.
+
+    A run that dies on "Duplicate module named" prints one error line and
+    checks nothing; counting it as 1 would look like a huge improvement.
+    """
+    for ln in out.splitlines():
+        if _MYPY_FATAL.search(ln):
+            raise ValueError(f"mypy did not finish checking: {ln.strip()[:120]}")
     return sum(1 for ln in out.splitlines() if ": error:" in ln)
 
 
