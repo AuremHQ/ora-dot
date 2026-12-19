@@ -590,7 +590,8 @@ def _citations(results, specs, session_id) -> list[dict]:
 
 
 def verify_task(root, task_id, session_id, *, ladder=None,
-                settings=None, kill_switch=None) -> dict:
+                settings=None, kill_switch=None,
+                extra_reason=None) -> dict:
     """Ek task ka asal verify + done-gate. Executor ke daave par
     bharosa nahi — state me model ne done likha ho tab bhi verify
     fail = done nahi, task blocked + exact question.
@@ -641,6 +642,8 @@ def verify_task(root, task_id, session_id, *, ladder=None,
     # switch OFF (default) to attempt hi nahi, blocked + question.
     reason = verdict.get("reason") or acceptance.get("reason") or \
         "verify pass nahi hua"
+    if extra_reason:
+        reason = f"{extra_reason} | {reason}"
     ladder = ladder or RepairLadder(
         switch=lambda: sentinel_autofix_enabled(settings),
         kill_switch=kill_switch)
@@ -702,10 +705,20 @@ def final_report(root, report=None, actions=None,
     except MissionStateError:
         state = None
     if state:
-        lines.append(summarize_checklist(checklist(state)))
+        # Chhoti report: sirf counts + task ids. Poori desc har
+        # baar chipkana hi purani dump-wali galti thi.
+        _tasks = state.get("tasks") or []
+        _done = [t["id"] for t in _tasks if t.get("status") == "done"]
+        _pend = [t["id"] for t in _tasks if t.get("status") != "done"]
+        lines.append(
+            f"Itna hua: {len(_done)}/{len(_tasks)} done, "
+            f"{len(_pend)} pending"
+            + (f" ({', '.join(_pend)})." if _pend else "."))
         if actions is not None:
             lines.append(claim_guard.summarize_actions(
-                actions, checklist=checklist(state)))
+                actions, checklist=[
+                    {"id": t.get("id"), "title": t.get("id"),
+                     "status": t.get("status")} for t in _tasks]))
     if report:
         lines.append(f"Loop status: {report.get('status')} | "
                      f"verified: {report.get('verified')} | "
@@ -737,6 +750,24 @@ async def run_mission(turn_fn, *, root, settings=None,
                 "reply": "Mission state/checklist nahi hai — pehle "
                          "'mission: <goal>' se plan banao.",
                 "report": None, "boot": boot_info, "verify": []}
+    # Crash recovery: pichla turn beech me mara ho to task
+    # 'running' me atka rehta hai, ready_tasks use kabhi nahi
+    # deta, aur loop bina tool call ke escalated_no_progress par
+    # mar jata hai (21:16 wala asal fail). Resume ka matlab hai
+    # atka task wapas pending, taaki pehla step asal me chale.
+    _store0 = StateStore(root)
+    _st0 = _store0.load()
+    _stuck = [t["id"] for t in _st0["tasks"]
+              if t.get("status") == "running"]
+    if _stuck:
+        for _t in _st0["tasks"]:
+            if _t.get("status") == "running":
+                _t["status"] = "pending"
+        if _st0.get("status") in ("paused", "stopped", "failed"):
+            _st0["status"] = "active"
+        _store0.checkpoint(
+            _st0, "crash_recovery_reset",
+            "running atke task pending: " + ", ".join(_stuck))
     ladder = RepairLadder(
         switch=lambda: sentinel_autofix_enabled(settings),
         kill_switch=kill_switch)
@@ -749,6 +780,24 @@ async def run_mission(turn_fn, *, root, settings=None,
         current = store.load()
         ready = ready_tasks(current)
         if not ready:
+            # Khali round ghoomna band: ek hi baar saaf wajah ke
+            # saath blocked, taaki loop turant ruke aur user ko
+            # exact sawal mile — 3 baar wahi dump nahi.
+            _open = [t for t in current["tasks"]
+                     if t.get("status") != "done"]
+            if _open:
+                _wait = ", ".join(
+                    f"{t['id']} [{t.get('status')}]"
+                    for t in _open)
+                current["blocked_on_user"] = {
+                    "question": (
+                        "Koi task chal nahi sakta — sab deps ya "
+                        f"blocked par atke hain: {_wait}. "
+                        "Kaunsa pehle kholu?"),
+                    "task_id": _open[0]["id"],
+                    "reason": "no_ready_task"}
+                store.checkpoint(current, "no_ready_blocked",
+                                 _wait)
             return {"reply": "Koi ready task nahi (deps/blocked).",
                     "status": "ok", "rounds_used": 1}
         task = ready[0]
@@ -757,7 +806,8 @@ async def run_mission(turn_fn, *, root, settings=None,
             f"[Mission task {task['id']}/{len(current['tasks'])} — "
             f"goal: {current['goal']}]\n"
             f"Checklist:\n" + "\n".join(
-                f"- {t['id']}: {t['desc']} [{t['status']}]"
+                f"- {t['id']}: {str(t['desc'])[:100]} "
+                f"[{t['status']}]"
                 for t in current["tasks"]) + "\n"
             f"Sirf ye task karo: {task['desc']}\n"
             f"Acceptance (system khud verify karega, tum daava mat "
@@ -772,6 +822,28 @@ async def run_mission(turn_fn, *, root, settings=None,
             result = await result
         if not isinstance(result, dict):
             result = {"reply": str(result or ""), "status": "ok"}
+        # Tool call lazmi: model sirf prose/report chipkaye to ek
+        # baar chhota sakht prompt — pehla tool call abhi. Phir bhi
+        # na chale to verify fail ke saath saaf wajah blocked me
+        # jayegi, khali rounds nahi ghoomenge.
+        _no_tool = not (result.get("actions") or [])
+        if _no_tool and result.get("status") != "cancelled" \
+                and not result.get("pending_approvals"):
+            _retry_prompt = (
+                f"[Mission task {task['id']} — dobara, chhota "
+                f"order]\nSirf ye karo: {task['desc']}\n"
+                "Pehla tool call ABHI karo. Report, checklist ya "
+                "plan dobara mat likho — sirf asal kaam ka tool "
+                "chalao. Hard-gate kaam par approval card hi "
+                "raasta hai.")
+            _retry = turn_fn(_retry_prompt, info)
+            if hasattr(_retry, "__await__"):
+                _retry = await _retry
+            if isinstance(_retry, dict):
+                collected_actions.extend(
+                    result.get("actions") or [])
+                result = _retry
+                _no_tool = not (result.get("actions") or [])
         collected_actions.extend(result.get("actions") or [])
         gated, _blocked = mission_hooks.reply_gate_hook(
             str(result.get("reply") or ""), boot_info["grounding"])
@@ -787,9 +859,12 @@ async def run_mission(turn_fn, *, root, settings=None,
                 ft["status"] = "pending"
                 store.save(fresh)
             return result
-        verdict = verify_task(root, task["id"], session_id,
-                              ladder=ladder, settings=settings,
-                              kill_switch=kill_switch)
+        verdict = verify_task(
+            root, task["id"], session_id, ladder=ladder,
+            settings=settings, kill_switch=kill_switch,
+            extra_reason=("model ne do baar bhi koi tool call "
+                          "nahi kiya, sirf prose diya"
+                          if _no_tool else None))
         verify_results.append(verdict)
         fresh = store.load()
         if all(t["status"] == "done" for t in fresh["tasks"]):

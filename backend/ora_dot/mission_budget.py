@@ -214,7 +214,10 @@ def fresh_prompt(state: dict | None, *, original_message: str,
     }
     lines = [
         "[Mission self-continue — naya turn, user ka intezaar mat karo]",
-        f"Asal kaam: {original_message}",
+        # Offline-resume note poora chipkana har round prompt
+        # phulata tha; asal kaam ka sirf shuru ka hissa kaafi hai,
+        # checklist state me hai hi.
+        f"Asal kaam: {str(original_message)[:500]}",
         f"Budget: round {rounds_used + 1}/{budget.rounds_max}, "
         f"time budget {int(budget.time_max_seconds)}s.",
         "Current state (.dot/state.json):",

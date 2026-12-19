@@ -3011,7 +3011,19 @@ async def run_chat_async(*args, **kwargs) -> dict:
             and mission_budget.is_active(_wire_state))
         _loose_active = mission_budget.is_active(
             mission_budget.read_state(state_path))
+        _wire_resumable = bool(
+            _wire_state and mission_wire.is_wireable(_wire_state)
+            and any(t.get("status") != "done"
+                    for t in _wire_state.get("tasks") or []))
         if (_detect["source"] == "auto"
+                or _detect.get("via") == "phrase") and \
+                _wire_resumable and not _wire_active:
+            # Atka/blocked mission + offline-resume/auto message:
+            # naya plan banane ki koshish purane par takrati thi.
+            # Wahi mission resume karo — running reset hoga aur
+            # pehla bacha step asal me chalega.
+            _cmd = ("resume", "")
+        elif (_detect["source"] == "auto"
                 or _detect.get("via") == "phrase") and (
                 _wire_active or _loose_active):
             # Bada message / "mission chalao", par mission pehle se
