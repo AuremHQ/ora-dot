@@ -76,13 +76,33 @@ def discover_commands(root: str | Path) -> dict:
     return cmds
 
 
+_KEY_FILES = {"README.md", "package.json", "pyproject.toml",
+              "requirements.txt", "Makefile", "pytest.ini",
+              "Cargo.toml", "go.mod"}
+_MAX_STRUCTURE_LINES = 40
+_MAX_PROJECT_MD_BYTES = 8000
+
+
 def _structure_lines(root: Path) -> list[str]:
-    lines = []
+    """Sirf khaas folder + key files, cap ke saath.
+
+    Purana scan ghar folder ki 3,344 cheezein likh deta tha
+    (75 KB, har chat me bojh, galat Node daava). Ab zyada se
+    zyada 40 line: pehle folder, phir key config files. Toote
+    command ke tukde ($null, 'No, 0)) naam nahi bante.
+    """
+    dirs, files = [], []
     for child in sorted(root.iterdir(), key=lambda p: p.name):
-        if child.name in _SKIP_DIRS or child.name.startswith("."):
+        name = child.name
+        if name in _SKIP_DIRS or name.startswith("."):
             continue
-        lines.append(f"- {child.name}/" if child.is_dir()
-                     else f"- {child.name}")
+        if not name[0].isalnum() and name[0] != "_":
+            continue
+        if child.is_dir():
+            dirs.append(f"- {name}/")
+        elif name in _KEY_FILES:
+            files.append(f"- {name}")
+    lines = (dirs + files)[:_MAX_STRUCTURE_LINES]
     return lines or ["- (khali)"]
 
 
@@ -189,6 +209,14 @@ class ProjectMemory:
         if not self.project_md.is_file():
             self.project_md.write_text(self._render([], []),
                                        encoding="utf-8")
+        elif self.project_md.stat().st_size > _MAX_PROJECT_MD_BYTES:
+            # Purani garbage file (ghar ki list, 75 KB) compact se
+            # badlo. Decisions/gotchas bacha lo, baaki dobara banao.
+            self.project_md.write_text(
+                self._render(self._existing_lines("Decisions"),
+                             self._existing_lines("Gotchas")),
+                encoding="utf-8")
+            self.append_log({"kind": "project_md_compacted"})
         return self.project_md
 
     def refresh_if_stale(self) -> dict:
