@@ -48,7 +48,7 @@ import re
 import time
 from pathlib import Path
 
-from . import claim_guard, mission_budget, mission_hooks
+from . import claim_guard, mission_allow, mission_budget, mission_hooks
 from .grounding import SessionGrounding
 from .mission_done_gate import evaluate_done, summarize_checklist
 from .mission_state import (
@@ -457,6 +457,20 @@ def resume_state(root: str | Path, goal_id: str = "") -> dict:
 # Planner checklist
 # ---------------------------------------------------------------------------
 
+def _verify_allowed(specs, root) -> dict:
+    """verify_acceptance, but a spec outside the allow-list is never
+    run (state.json can be edited after planning): it fails plainly."""
+    bad = mission_allow.specs_errors(specs, root)
+    if not bad:
+        return verify_acceptance(specs, root)
+    results = [{"id": ident, "kind": "", "status": "failed",
+                "exit_code": 1, "stderr": f"not allowed: {why}",
+                "evidence": {"command": [], "exit_code": 1, "path": ""}}
+               for ident, why in bad]
+    return {"status": "failed", "results": results,
+            "reason": "; ".join(f"{i}: {w}"[:200] for i, w in bad)}
+
+
 def _validate_specs(specs, where: str) -> list[dict]:
     if not isinstance(specs, list) or not specs:
         raise PlannerParseError(
@@ -480,6 +494,10 @@ def _validate_specs(specs, where: str) -> list[dict]:
                 raise PlannerParseError(
                     f"{where}.{key} argv list hona chahiye, "
                     f"shell string nahi.")
+        err = mission_allow.spec_error(spec)
+        if err:  # scan F-15/F-16: planner output is untrusted
+            raise PlannerParseError(
+                f"{where} ka spec allowed nahi: {err}")
         out.append(dict(spec))
     return out
 
@@ -603,9 +621,9 @@ def verify_task(root, task_id, session_id, *, ladder=None,
     state = store.load()
     task = next(t for t in state["tasks"] if t["id"] == task_id)
     specs = task.get("acceptance_specs") or []
-    acceptance = verify_acceptance(specs, root)
+    acceptance = _verify_allowed(specs, root)
     goal_specs = state.get("goal_acceptance_specs") or []
-    goal_verify = verify_acceptance(goal_specs, root) \
+    goal_verify = _verify_allowed(goal_specs, root) \
         if goal_specs else None
     verdict = evaluate_done(acceptance, goal_verify)
     state["verify_log"].append({
