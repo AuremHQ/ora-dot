@@ -863,6 +863,19 @@ def _pump(stream, name: str, cap: _Capture, item: _Live, on_output) -> None:
         stream.close()
 
 
+def scope_wall(settings, command: str, shell: str = "auto", cwd=None):
+    """The scope wall (path wall + hidden-text ban) for one shell command,
+    judged exactly as tools.dispatch judges it: refusal dict, or None.
+
+    tools.dispatch runs this first, but the spawners (run() here and
+    shell_envelope) are also reachable from other callers, and a command
+    that goes through a system shell must never depend on the caller having
+    remembered the wall (F-22). Idempotent: same check, same answer."""
+    return cwd_refusal(settings, cwd) or guard.check_shell(
+        settings, guard_text({"command": command, "shell": shell}),
+        cwd=cwd)
+
+
 def run(settings, command: str, *, cwd=None, timeout_s=None,
         shell: str = "auto", on_output=None, run_id: str | None = None,
         ) -> dict:
@@ -871,6 +884,10 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
     command = str(command or "").strip()
     if not command:
         return {"ok": False, "error": "command is empty"}
+    # F-22: the wall runs inside the spawner too, not only in dispatch.
+    wall = scope_wall(settings, command, shell, cwd)
+    if wall is not None:
+        return wall
     # Last defence (approval #133): koi bhi rasta yahan aaye, Windows
     # par Unix command cmd me jaakar raw error nahi degi — translate
     # hogi ya saaf refusal milega.

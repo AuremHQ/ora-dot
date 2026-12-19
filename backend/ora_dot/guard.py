@@ -53,10 +53,15 @@ def is_protected(settings, resolved: Path) -> bool:
         for name in _PROTECTED_NAMES:
             if resolved == data / name:
                 return True
-        db = Path(settings.db_path).resolve()
-        for suf in _DB_SUFFIXES:
-            if resolved == db.with_name(db.name + suf):
-                return True
+        # A minimal settings object may carry no db_path: the data-dir
+        # names and the profile are still protected, only the db files
+        # check is skipped (never an AttributeError out of the wall).
+        db_path = getattr(settings, "db_path", None)
+        if db_path is not None:
+            db = Path(db_path).resolve()
+            for suf in _DB_SUFFIXES:
+                if resolved == db.with_name(db.name + suf):
+                    return True
         profile = data / _PROFILE_DIRNAME
         return resolved == profile or profile in resolved.parents
     except (OSError, RuntimeError, ValueError):
