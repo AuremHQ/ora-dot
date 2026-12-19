@@ -178,12 +178,14 @@ export interface RunFailure {
 }
 
 // Part E spec 18: one tool call in the trace — verb + target label,
-// done/failed, and the plain error when it failed. Raw args never
-// leave the server.
+// done/failed, and the plain error when it failed. "missing" is the
+// quiet status for a file that does not exist yet (backend trace.py
+// result_status) — a fact with a next step, not a failure. Raw args
+// never leave the server.
 export interface TraceEntry {
   tool: string;
   label: string;
-  status: "running" | "done" | "failed";
+  status: "running" | "done" | "failed" | "missing";
   error: string | null;
 }
 
