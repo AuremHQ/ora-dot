@@ -22,6 +22,13 @@ import { useEffect, useRef, useState } from "react";
  * ka measured done/total; time-based fake % kabhi nahi.
  * Elapsed time ts se tick hota hai, woh bhi sach hai.
  *
+ * Draggable (Teji 2026-12-18 19:05): header/title pakad ke
+ * mouse ya touch se popup kahin bhi le jao. X/minimize drag
+ * se alag hain (unpar pointerdown drag shuru nahi karta).
+ * Popup screen ke andar hi rehta hai (kinare par clamp).
+ * Default jagah wahi purani (top:140, centered) jab tak
+ * drag na ho.
+ *
  * Data: GET /api/fix-bot/status -> {events:[{id,ts,updated_ts,
  * tool,title,step,status,detail,stage_index,stage_total,
  * stage_label,progress_done,progress_total,progress_percent}]}
@@ -117,6 +124,68 @@ export default function FixBotCard({
   const [vanished, setVanished] = useState<Set<string>>(new Set());
   const timers = useRef<Map<string, number>>(new Map());
   const lastJson = useRef("");
+  // Drag: null = default jagah (top:140 centered). Drag ke
+  // baad asal left/top px, screen ke andar clamp karke.
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<{
+    pointerId: number; dx: number; dy: number;
+    width: number; height: number;
+  } | null>(null);
+
+  const clampPos = (x: number, y: number, w: number, h: number) => ({
+    x: Math.max(0, Math.min(x, Math.max(0, window.innerWidth - w))),
+    y: Math.max(0, Math.min(y, Math.max(0, window.innerHeight - h))),
+  });
+
+  const onDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    // X/minimize button par drag shuru nahi — click unka hai.
+    if ((e.target as HTMLElement).closest("button")) return;
+    const rect = cardRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      dx: e.clientX - rect.left,
+      dy: e.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    setDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch { /* purana browser: capture na mile to bhi drag chalega */ }
+  };
+
+  const onDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    setPos(clampPos(
+      e.clientX - d.dx, e.clientY - d.dy, d.width, d.height));
+  };
+
+  const onDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+  };
+
+  // Window chhota ho jaye ya card bada (minimize khule) to
+  // popup screen ke andar wapas kheench lo.
+  useEffect(() => {
+    if (!pos) return;
+    const reclamp = () => {
+      const rect = cardRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setPos((prev) => (prev
+        ? clampPos(prev.x, prev.y, rect.width, rect.height)
+        : prev));
+    };
+    reclamp();
+    window.addEventListener("resize", reclamp);
+    return () => window.removeEventListener("resize", reclamp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minimized, pos === null]);
 
   useEffect(() => {
     let alive = true;
@@ -193,6 +262,7 @@ export default function FixBotCard({
 
   return (
     <div
+      ref={cardRef}
       className="approval"
       role="status"
       aria-live="polite"
@@ -201,20 +271,20 @@ export default function FixBotCard({
         position: "fixed",
         // Below the forge popup (top:12) — at the same spot the two
         // texts overlapped (Teji video 2026-12-17).
-        top: 140,
+        top: pos ? pos.y : 140,
         // left/right 0 + auto margin: har screen width par
         // centered aur viewport ke andar (translateX
         // centering animation se toot sakta tha).
-        left: 0,
-        right: 0,
+        left: pos ? pos.x : 0,
+        right: pos ? "auto" : 0,
         zIndex: 9998,
         width: minimized ? "auto" : "min(92vw, 380px)",
         maxWidth: "92vw",
         padding: minimized ? "6px 10px" : "10px 12px",
         marginTop: 0,
         marginBottom: 0,
-        marginLeft: "auto",
-        marginRight: "auto",
+        marginLeft: pos ? 0 : "auto",
+        marginRight: pos ? 0 : "auto",
         maxHeight: "calc(100dvh - 24px)",
         overflowY: "auto",
         // 390px phone par padding width ke andar rahe, bahar nahi.
@@ -222,9 +292,19 @@ export default function FixBotCard({
       }}
     >
       <div
+        data-testid="fixbot-drag-handle"
+        title="Drag to move"
+        onPointerDown={onDragStart}
+        onPointerMove={onDragMove}
+        onPointerUp={onDragEnd}
+        onPointerCancel={onDragEnd}
         style={{
           display: "flex", alignItems: "center",
           justifyContent: "space-between", gap: 8,
+          cursor: dragging ? "grabbing" : "grab",
+          // Touch drag par page scroll na ho (mobile).
+          touchAction: "none",
+          userSelect: "none",
         }}
       >
         <strong style={{ fontSize: 13, whiteSpace: "nowrap",
