@@ -252,12 +252,45 @@ def _flags(args: list[str], allowed: str):
     return letters, rest
 
 
+def _findstr_refusal() -> dict:
+    return {"ok": False, "refused_by": "findstr-no-pattern",
+            "error": ("findstr ko search string chahiye — bina "
+                      "pattern ke wo raw 'FINDSTR: No search "
+                      "strings' error deta hai, isliye kuch run "
+                      "nahi hua. PowerShell me ye likho: "
+                      "Select-String -Pattern '<search text>' "
+                      "-Path '<full file path>'")}
+
+
+def _findstr_has_pattern(args: list[str]) -> bool:
+    for a in args:
+        low = a.lower()
+        if low in ("/?", "-?", "--help"):
+            return True
+        if low.startswith(("/c:", "/g:", "/f:")):
+            return True
+        if not a.startswith(("/", "-")):
+            return True             # pehla non-flag = search text
+    return False
+
+
 def _translate_segment(segment: str):
     """(new_segment, changed) or a refusal dict. Only shapes whose
     PowerShell meaning is certain are translated."""
     word, args = _first_word(segment)
     if not word:
         return segment, False
+    # findstr bina search string (2026-12-18 23:17 red): raw
+    # FINDSTR error user tak gaya. Card/run se pehle roko, sahi
+    # Select-String shakal batao. cmd /c ke andar wala bhi.
+    if word == "findstr" and not _findstr_has_pattern(args):
+        return _findstr_refusal()
+    if word == "cmd":
+        inner = [a for a in args if a.lower() not in ("/c", "/k")]
+        if inner and inner[0].strip("\"'").lower() \
+                .removesuffix(".exe") == "findstr" \
+                and not _findstr_has_pattern(inner[1:]):
+            return _findstr_refusal()
     if word in _UNIX_REFUSE:
         return _unix_refusal(word)
     if word == "find" and any(
@@ -519,11 +552,18 @@ def normalize_windows_command(command: str, shell: str = "auto",
     # `;` bhi separator hi hai, argument nahi.
     semicolon_chain = any(sep == ";" for sep, _ in translated) \
         or command.rstrip().endswith(";")
-    if not changed and not ps_syntax and not semicolon_chain:
+    # '&' chain (2026-12-18 23:17 red): cmd/Unix me '&' separator
+    # hai (dono chalao), PowerShell 5.1 me nahi. Pehle poora
+    # command refuse hota tha. Matlab pakka hai — PowerShell me
+    # wahi kaam ';' karta hai — isliye translate karo, refuse
+    # nahi. Sirf shuru wala '&' call operator hai (& 'x.exe'),
+    # wo waisa hi rahega. Guard normalized text ko hi check
+    # karta hai, isliye koi step wall se nahi bachta.
+    amp_chain = any(sep == "&" for sep, _ in translated[1:])
+    if not changed and not ps_syntax and not semicolon_chain \
+            and not (amp_chain and shell == "powershell"):
         return {"ok": True, "command": command, "shell": shell,
                 "changed": command != original}
-    if any(sep == "&" for sep, _ in translated):
-        return _unix_refusal("&")
     # PowerShell 5.1 me && / || nahi hote — $? wali shakal banti hai,
     # matlab wahi: pehla fail to dusra nahi (ya ulta).
     out_parts: list[str] = []
@@ -548,7 +588,10 @@ def normalize_windows_command(command: str, shell: str = "auto",
             continue
         if sep == "|" and out_parts:
             out_parts[-1] = out_parts[-1] + " | " + segment
+        elif sep == "&" and i == 0:
+            out_parts.append("& " + segment)   # call operator
         else:
+            # sep '&' yahan ';' ban jata hai (join neeche hai).
             out_parts.append(segment)
         pending_capture = True
         i += 1

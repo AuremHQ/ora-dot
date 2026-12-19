@@ -8,3 +8,12 @@ inside their skill folder, where this file does not apply.
 """
 
 collect_ignore = ["backend/ora_dot/forge/template"]
+
+# CI runs `pytest -q` from the repo root with no PYTHONPATH; backend/tests
+# import `ora_dot` at module level, so backend/ must be importable.
+import sys
+from pathlib import Path
+
+_BACKEND = str(Path(__file__).resolve().parent / "backend")
+if _BACKEND not in sys.path:
+    sys.path.insert(0, _BACKEND)
