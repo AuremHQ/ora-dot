@@ -29,8 +29,16 @@ import { useEffect, useRef, useState } from "react";
  * Default jagah wahi purani (top:140, centered) jab tak
  * drag na ho.
  *
+ * Waiting sach (Teji 2026-12-18 19:22): generic error pakda
+ * gaya par auto-fix chal hi nahi raha (Sentinel fix job same
+ * error repeat hone par banta hai, auto-fix switch bhi ON
+ * hona chahiye) — popup 0% par latka "fixing it" jhooth tha.
+ * Waiting event par %/bar nahi, wajah dikhti hai, aur woh
+ * khud band ho jata hai. Purana backend latka "caught" bheje
+ * to 60s baad yahi waiting sach dikhta hai.
+ *
  * Data: GET /api/fix-bot/status -> {events:[{id,ts,updated_ts,
- * tool,title,step,status,detail,stage_index,stage_total,
+ * tool,title,step,status,detail,reason,stage_index,stage_total,
  * stage_label,progress_done,progress_total,progress_percent}]}
  * (owner-only backend). */
 
@@ -43,6 +51,7 @@ interface FixBotEvent {
   step: string;
   status: string;
   detail: string;
+  reason?: string;
   stage_index?: number;
   stage_total?: number;
   stage_label?: string;
@@ -62,6 +71,7 @@ const ACTIVE_FRESH_SECONDS = 900;
 
 const STAGE_FALLBACK: Record<string, [number, string]> = {
   caught: [1, "caught"],
+  waiting: [1, "caught — waiting"],
   fixing: [2, "fixing"],
   retrying: [2, "retrying"],
   needs_approval: [2, "waiting for approval"],
@@ -90,13 +100,27 @@ function progressOf(ev: FixBotEvent) {
   return { index, total, label, done, pieces, percent };
 }
 
+/** Asal state: waiting waisa hi; purana backend latka
+ * "caught" bheje aur 60s se koi update na aaya ho to woh
+ * fixing nahi hai — waiting sach dikhao, 0% latka nahi. */
+function effectiveStatus(ev: FixBotEvent, nowSeconds: number): string {
+  if (ev.status === "caught"
+      && nowSeconds - (ev.updated_ts || ev.ts || nowSeconds) > 60) {
+    return "waiting";
+  }
+  return ev.status;
+}
+
 function elapsedLabel(ts: number, nowSeconds: number): string {
   const s = Math.max(0, Math.floor(nowSeconds - (ts || nowSeconds)));
   if (s < 60) return `${s}s`;
   return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 }
 
-function statusLine(ev: FixBotEvent): string {
+function statusLine(ev: FixBotEvent, status: string): string {
+  if (status === "waiting") {
+    return "👀 caught an error — waiting, no auto-fix running yet";
+  }
   if (ev.status === "fixed") return "✅ fixed";
   if (ev.status === "could_not_fix") {
     return `❌ could not fix${ev.detail ? ` — ${ev.detail}` : ""}`;
@@ -224,19 +248,22 @@ export default function FixBotCard({
   const visible = events.filter((ev) => {
     if (vanished.has(ev.id)) return false;
     const age = nowSeconds - (ev.updated_ts || ev.ts || 0);
-    const active = ACTIVE.includes(ev.status)
-      || ev.status === "needs_approval";
+    const status = effectiveStatus(ev, nowSeconds);
+    const active = (ACTIVE.includes(status) && status !== "caught")
+      || status === "needs_approval";
     return age <= (active ? ACTIVE_FRESH_SECONDS : FRESH_SECONDS);
   });
 
   // Vanish timer as soon as a terminal state shows: success 6s, fail 12s.
   useEffect(() => {
     for (const ev of visible) {
-      if (ev.status !== "fixed" && ev.status !== "could_not_fix") {
+      const status = effectiveStatus(ev, nowSeconds);
+      if (status !== "fixed" && status !== "could_not_fix"
+          && status !== "waiting") {
         continue;
       }
       if (timers.current.has(ev.id)) continue;
-      const wait = ev.status === "fixed"
+      const wait = status === "fixed"
         ? SUCCESS_VANISH_MS : FAIL_VANISH_MS;
       const t = window.setTimeout(() => {
         setVanished((prev) => new Set(prev).add(ev.id));
@@ -249,16 +276,21 @@ export default function FixBotCard({
 
   if (visible.length === 0) return null;
 
-  const hasActive = visible.some((e) => ACTIVE.includes(e.status));
-  const hasApproval = visible.some(
-    (e) => e.status === "needs_approval");
+  const statuses = visible.map((e) => effectiveStatus(e, nowSeconds));
+  const hasActive = statuses.some(
+    (st) => st === "fixing" || st === "retrying");
+  const hasApproval = statuses.some((st) => st === "needs_approval");
+  const hasWaiting = statuses.some(
+    (st) => st === "waiting" || st === "caught");
   const headline = hasActive
     ? "Fix bot: caught an error, fixing it"
     : hasApproval
       ? "Fix bot: approval needed"
-      : visible[0].status === "fixed"
-        ? "Fix bot: fixed ✅"
-        : "Fix bot: could not fix ❌";
+      : hasWaiting
+        ? "Fix bot: caught an error"
+        : visible[0].status === "fixed"
+          ? "Fix bot: fixed ✅"
+          : "Fix bot: could not fix ❌";
 
   return (
     <div
@@ -311,6 +343,7 @@ export default function FixBotCard({
           overflow: "hidden", textOverflow: "ellipsis" }}>
           {headline}
           {minimized && visible[0]
+            && effectiveStatus(visible[0], nowSeconds) !== "waiting"
             ? ` · ${progressOf(visible[0]).percent}%` : ""}
         </strong>
         <span style={{ display: "flex", gap: 4, flexShrink: 0 }}>
@@ -348,15 +381,43 @@ export default function FixBotCard({
           background.
         </p>
       ) : null}
+      {!minimized && hasWaiting && !hasActive ? (
+        <p className="note" style={{ margin: "4px 0 0" }}>
+          Nothing is being fixed right now — this will close
+          on its own.
+        </p>
+      ) : null}
 
-      {!minimized && visible.map((ev) => (
+      {!minimized && visible.map((ev) => {
+        const status = effectiveStatus(ev, nowSeconds);
+        const waiting = status === "waiting";
+        const staleActive = (status === "fixing"
+          || status === "retrying")
+          && nowSeconds - (ev.updated_ts || ev.ts || nowSeconds) > 180;
+        return (
         <div key={ev.id} style={{ marginTop: 8 }}>
           <p className="note" style={{ margin: 0 }}>
             {ev.title ? <><strong>{ev.title}</strong><br /></> : null}
-            {statusLine(ev)}
-            {ev.step ? <><br />{ev.step}</> : null}
+            {statusLine(ev, status)}
+            {!waiting && ev.step ? <><br />{ev.step}</> : null}
+            {waiting && ev.reason ? <><br />{ev.reason}</> : null}
+            {waiting && !ev.reason ? (
+              <><br />No auto-fix is running for this error yet.
+              Sentinel starts a fix job after the same error
+              repeats, and its auto-fix switch must be on.</>
+            ) : null}
+            {staleActive ? (
+              <><br />No update for{" "}
+              {elapsedLabel(ev.updated_ts || ev.ts, nowSeconds)}
+              {" "}— it may be stuck.</>
+            ) : null}
           </p>
-          {(() => {
+          {waiting ? (
+            <p className="note" style={{ margin: "4px 0 0" }}>
+              Stage 1 of 3 · caught — waiting ·{" "}
+              {elapsedLabel(ev.ts, nowSeconds)}
+            </p>
+          ) : (() => {
             const pr = progressOf(ev);
             return (
               <>
@@ -412,7 +473,8 @@ export default function FixBotCard({
             </button>
           ) : null}
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

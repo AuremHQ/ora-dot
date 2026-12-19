@@ -71,7 +71,10 @@ def test_run_tool_failure_caught_instantly(tmp_path):
     rows = fix_bot.recent()
     assert len(rows) == 1
     assert rows[0]["tool"] == "read_file"
-    assert rows[0]["status"] == "caught"
+    # Generic failure par auto-fix chal hi nahi raha — sach
+    # "waiting" hai, latka "caught" 0% nahi (Teji 19:22).
+    assert rows[0]["status"] == "waiting"
+    assert rows[0]["reason"]
     assert rows[0]["detail"]
 
 
