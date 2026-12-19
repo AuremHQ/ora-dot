@@ -456,11 +456,89 @@ _DYNAMIC = re.compile(r"\$\(|`|\$\{|\$[A-Za-z_]|%[A-Za-z_]\w*%")
 _PATHISH = re.compile(r"[\\/]|\.\.")
 
 
-def run_time_path_refusal() -> dict:
+def run_time_path_refusal(token: str = "") -> dict:
+    var = re.search(r"\$[A-Za-z_]\w*", token or "")
+    name = f" ({var.group(0)})" if var else ""
     return {"ok": False,
-            "error": "that command builds a path at run time (a "
-                     "variable or a command inside the path), which "
-                     "cannot be checked. Write the path out in full."}
+            "error": "that command builds a path at run time"
+                     f"{name}, which cannot be checked. Do not "
+                     "build paths from variables and do not loop "
+                     "over a variable list of folders. Write each "
+                     "path out in full as a literal, one command "
+                     "per folder, joined with ; — for example: "
+                     "Get-ChildItem 'C:\\Users\\<user>\\project\\"
+                     "engine'; Get-ChildItem 'C:\\Users\\<user>\\"
+                     "project\\docs'"}
+
+
+_ASSIGN_RE = re.compile(r"\$([A-Za-z_]\w*)\s*(\+?=)\s*")
+_LITERAL_RE = re.compile(r"'([^'$]*)'|\"([^\"$]*)\"")
+
+
+def _literal_assignments(command: str) -> dict[str, list[str]]:
+    """Variables whose EVERY assignment in this command is a plain
+    literal string (or @(...) array of them): `$dirs = 'C:\\a'`,
+    `$dirs = @('C:\\a', 'C:\\b')`. Their value is known before the
+    command runs, so a path built from them CAN be checked —
+    refusing it (2026-12-18 23:17, $dirs) only taught the model
+    nothing. Any non-literal assignment (`$d = Get-Content ...`,
+    `$d = $other[0]`, `$d += $x`) poisons the variable: it drops
+    out and paths built from it stay refused."""
+    out: dict[str, list[str]] = {}
+    poisoned: set[str] = set()
+    text = str(command or "")
+    for m in _ASSIGN_RE.finditer(text):
+        name, op = m.group(1).lower(), m.group(2)
+        rest = text[m.end():]
+        # RHS runs to the next top-level ; | or newline.
+        rhs = re.split(r"[;|\n]", rest, maxsplit=1)[0].strip()
+        literals: list[str] | None = None
+        if rhs.startswith("@(") and rhs.endswith(")"):
+            inner = rhs[2:-1]
+            found = [a or b for a, b in _LITERAL_RE.findall(inner)]
+            leftover = _LITERAL_RE.sub("", inner).replace(",", "")
+            if found and not leftover.strip():
+                literals = found
+        else:
+            one = _LITERAL_RE.fullmatch(rhs)
+            if one:
+                literals = [one.group(1) or one.group(2) or ""]
+        if literals is None or name in poisoned:
+            poisoned.add(name)
+            out.pop(name, None)
+        elif op == "+=" and name in out:
+            out[name] = out[name] + literals
+        elif op == "+=":
+            poisoned.add(name)      # append to an unknown start
+            out.pop(name, None)
+        else:
+            out[name] = literals
+    return out
+
+
+def _dynamic_expansions(token: str,
+                        literals: dict[str, list[str]]
+                        ) -> list[str] | None:
+    """Every literal string a dynamic path token can mean, when
+    all its variables are literal-assigned; None when any part is
+    truly run-time (command substitution, unknown variable)."""
+    t = token.strip().strip("\"'")
+    if "$(" in t or "`" in t:
+        return None
+    names = [n.lower() for n in re.findall(r"\$([A-Za-z_]\w*)", t)]
+    if not names or any(n not in literals for n in names):
+        return None
+    out = [t]
+    for name in dict.fromkeys(names):
+        nxt = []
+        for base in out:
+            for value in literals[name]:
+                nxt.append(re.sub(rf"\${name}\b", value.replace(
+                    "\\", "\\\\"), base, flags=re.IGNORECASE))
+        out = nxt
+        if len(out) > 32:           # array explosion: refuse
+            return None
+    return out
 
 
 def _is_dynamic_path(token: str) -> bool:
@@ -482,7 +560,8 @@ def _variants(token: str) -> list[str]:
     return out
 
 
-def _scope_step(settings, step: str, cwd: Path, depth: int
+def _scope_step(settings, step: str, cwd: Path, depth: int,
+                literals: dict[str, list[str]] | None = None
                 ) -> tuple[dict | None, Path]:
     inner = _unwrap(step) if depth < 4 else None
     if inner is not None:
@@ -500,7 +579,21 @@ def _scope_step(settings, step: str, cwd: Path, depth: int
         if _is_dynamic_path(tok):
             if read_step and ("$_" in tok or "$PSItem" in tok):
                 continue
-            return run_time_path_refusal(), cwd
+            expansions = _dynamic_expansions(tok, literals or {})
+            if expansions is None:
+                return run_time_path_refusal(tok), cwd
+            # Literal-assigned variable: har mumkin path wahi
+            # wall se guzrega jo literal path guzarta hai.
+            for cand in expansions:
+                for variant in _variants(cand):
+                    refusal = check_path(
+                        settings, resolve(cwd, variant),
+                        listing=word in ("dir", "ls",
+                                         "get-childitem", "gci",
+                                         "tree"))
+                    if refusal is not None:
+                        return refusal, cwd
+            continue
         for cand in _variants(tok):
             if cand in seen:
                 continue
@@ -525,8 +618,10 @@ def _scope_step(settings, step: str, cwd: Path, depth: int
 
 def _scope_text(settings, command: str, cwd: Path, depth: int
                 ) -> tuple[dict | None, Path]:
+    literals = _literal_assignments(command)
     for step in split_chain(command):
-        refusal, cwd = _scope_step(settings, step, cwd, depth)
+        refusal, cwd = _scope_step(settings, step, cwd, depth,
+                                   literals)
         if refusal is not None:
             return refusal, cwd
     return None, cwd
