@@ -308,3 +308,50 @@ describe("FixBotCard draggable — Teji 2026-12-18 19:05", () => {
     expect(screen.getByText(/33%/)).toBeTruthy();
   });
 });
+
+describe("FixBotCard waiting sach — Teji 2026-12-18 19:22", () => {
+  it("waiting: no stuck 0%, no bar, wajah dikhti hai", async () => {
+    mockFetch([ev({
+      status: "waiting", step: "caught — waiting",
+      stage_index: 1, stage_total: 3,
+      stage_label: "caught — waiting", progress_percent: 0,
+      reason: "No auto-fix is running for this error yet. "
+        + "Sentinel starts a fix job after the same error repeats, "
+        + "and its auto-fix switch must be on.",
+    })]);
+    render(<FixBotCard />);
+    expect(
+      await screen.findByText("Fix bot: caught an error"),
+    ).toBeTruthy();
+    expect(screen.getByText(/no auto-fix running yet/i)).toBeTruthy();
+    expect(screen.getByText(/Sentinel starts a fix job/i)).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.queryByText(/0%/)).toBeNull();
+    expect(screen.queryByText(/fixing it/i)).toBeNull();
+  });
+
+  it("purana latka caught (60s+ no update) waiting sach dikhata hai", async () => {
+    mockFetch([ev({
+      status: "caught", step: "caught",
+      ts: Date.now() / 1000 - 300,
+      updated_ts: Date.now() / 1000 - 300,
+    })]);
+    render(<FixBotCard />);
+    // 60s fresh window se bahar: popup latka nahi rehta
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    expect(screen.queryByLabelText("Fix bot status")).toBeNull();
+  });
+
+  it("fixing par 3 min se update na aaye to stuck note", async () => {
+    mockFetch([ev({
+      status: "fixing", stage_index: 2, stage_total: 3,
+      stage_label: "fixing", progress_percent: 33,
+      ts: Date.now() / 1000 - 400,
+      updated_ts: Date.now() / 1000 - 400,
+    })]);
+    render(<FixBotCard />);
+    expect(await screen.findByText(/may be stuck/i)).toBeTruthy();
+    expect(screen.getByRole("progressbar")
+      .getAttribute("aria-valuenow")).toBe("33");
+  });
+});

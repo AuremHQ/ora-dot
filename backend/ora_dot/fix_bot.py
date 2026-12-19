@@ -11,8 +11,9 @@ Contract (other lanes depend on this):
     clear_for_tests() -> None
 
 Event fields: id, ts (epoch float), updated_ts, tool, title,
-step, status (caught|fixing|retrying|fixed|could_not_fix|
-needs_approval), detail (scrubbed via audit.redact +
+step, status (caught|waiting|fixing|retrying|fixed|
+could_not_fix|needs_approval), reason (waiting ki wajah),
+detail (scrubbed via audit.redact +
 provider-token shapes, capped 500, no secrets), plus live
 progress derived from the REAL status (Teji 2026-12-18 18:15,
 popup me % dikhna chahiye, fake % kabhi nahi): stage_index/
@@ -42,8 +43,20 @@ from collections import deque
 
 from . import audit, guard, shell_run
 
-STATUSES = ("caught", "fixing", "retrying", "fixed",
+STATUSES = ("caught", "waiting", "fixing", "retrying", "fixed",
             "could_not_fix", "needs_approval")
+# Teji 2026-12-18 19:22: popup 0% par bahut der atka raha.
+# Generic tool failure sirf "caught" record hota tha aur use
+# aage badhane wala koi nahi tha (sirf shell-mangling retry
+# update karta hai) — popup 15 min "fixing it, 0%" jhooth
+# dikhata tha. Sach: pakda gaya, auto-fix chal hi nahi raha.
+# Aisi event ab "waiting" hai wajah ke saath; purana latka
+# "caught" bhi itni der baad waiting ban jata hai.
+WAITING_REASON = (
+    "No auto-fix is running for this error yet. Sentinel "
+    "starts a fix job after the same error repeats, and its "
+    "auto-fix switch must be on.")
+STALE_CAUGHT_SECONDS = 60
 MAX_EVENTS = 50
 MAX_PIECES = 5
 _DETAIL_CAP = 500
@@ -92,6 +105,7 @@ def _scrub(value, cap=_DETAIL_CAP) -> str:
 
 
 _STAGE = {"caught": (1, "caught"),
+          "waiting": (1, "caught — waiting"),
           "fixing": (2, "fixing"), "retrying": (2, "retrying"),
           "needs_approval": (2, "waiting for approval"),
           "fixed": (3, "fixed"), "could_not_fix": (3, "could not fix")}
@@ -148,12 +162,13 @@ def _clean(event: dict) -> dict:
         "step": _scrub(event.get("step"), 80),
         "status": status,
         "detail": _scrub(event.get("detail")),
+        "reason": _scrub(event.get("reason"), 300),
         "scope": normalize_scope(event.get("scope") or _SCOPE.get()),
     }
 
 
 def record(event=None, tool="", title="", step="",
-           status="caught", detail="", scope=None,
+           status="caught", detail="", reason="", scope=None,
            progress_done=0, progress_total=0, ts=None,
            **_extra) -> dict:
     """Record one fix-bot event instantly. Never raises.
@@ -166,6 +181,7 @@ def record(event=None, tool="", title="", step="",
             event = {"tool": event if isinstance(event, str) else tool,
                      "title": title, "step": step,
                      "status": status, "detail": detail,
+                     "reason": reason,
                      "scope": scope, "ts": ts,
                      "progress_done": progress_done,
                      "progress_total": progress_total}
@@ -180,7 +196,7 @@ def record(event=None, tool="", title="", step="",
                 "stage_index": 1, "stage_total": STAGE_TOTAL,
                 "stage_label": "caught", "progress_done": 0,
                 "progress_total": 0, "progress_percent": 0,
-                "scope": "owner"}
+                "reason": "", "scope": "owner"}
 
 
 def recent(limit: int = 20, scope=None) -> list[dict]:
@@ -193,6 +209,17 @@ def recent(limit: int = 20, scope=None) -> list[dict]:
     if not n:
         return []
     with _lock:
+        now = time.time()
+        for e in _events:
+            if e.get("status") == "caught" and \
+                    now - float(e.get("updated_ts") or now) \
+                    > STALE_CAUGHT_SECONDS:
+                # Latka caught: koi fixer aaya hi nahi. Sach
+                # dikhao — waiting, wajah ke saath.
+                e.update(_clean({**e, "status": "waiting",
+                                 "step": "caught — waiting",
+                                 "reason": e.get("reason")
+                                 or WAITING_REASON}))
         events = [dict(e) for e in _events]
     if scope is not None:
         want = normalize_scope(scope)
@@ -252,7 +279,8 @@ def observe_tool_result(name, result, audit_events=True,
             return None
         return record({
             "tool": str(name), "title": f"Tool failed: {name}",
-            "step": "caught", "status": "caught", "scope": scope,
+            "step": "caught — waiting", "status": "waiting",
+            "reason": WAITING_REASON, "scope": scope,
             "detail": error or f"tool {name} returned ok=False "
                                "without an error message"})
     except Exception:  # noqa: BLE001 — chat must never break
