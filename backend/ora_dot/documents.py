@@ -293,6 +293,9 @@ def _like_escape(word: str) -> str:
     return word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+MAX_QUERY_WORDS = 32  # distinct words used by search_documents
+
+
 def search_documents(db: Database, query: str) -> list[dict]:
     """Search titles, paths, and file contents.
 
@@ -311,7 +314,9 @@ def search_documents(db: Database, query: str) -> list[dict]:
     title, not document text, so there is nothing to cite. The matching
     itself is unchanged; this only labels where a content match is.
     """
-    words = list(dict.fromkeys((query or "").split()))
+    # F-24: one OR clause per word; SQLite refuses a ~1000-deep expression,
+    # so a very long query crashed the search. Distinct words, first N only.
+    words = list(dict.fromkeys((query or "").split()))[:MAX_QUERY_WORDS]
     if not words:
         return []
     lowered_words = [w.lower() for w in words]
