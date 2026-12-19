@@ -15,9 +15,8 @@ def test_master_prompt_ek_jagah_sab_rules():
     assert "Qwen4-35B-A3B-abliterated" in m
     assert "qwen3:8b" not in m
     for needle in ("CODE EXISTS", "WIRED", "PROVEN", "COLOURS",
-                   "DOWNLOAD", "Mission checklist", "Atka task resume",
-                   "Cancel par rukna", "Galat folder",
-                   "Har message hijack", "Save karun?"):
+                   "DOWNLOAD", "checklist", "Secrets", "Local-first",
+                   "MODEL CHOICE", "Save it?"):
         assert needle in m, needle
     assert house_rules.HOUSE_RULES == m
     assert house_rules.CORE_RULES == ""
