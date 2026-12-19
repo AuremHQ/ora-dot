@@ -958,6 +958,17 @@ def run(settings, command: str, *, cwd=None, timeout_s=None,
                       error="command cancelled by the user")
     else:
         result["ok"] = proc.returncode == 0
+        if not result["ok"]:
+            # A failed chain must say WHY in one line — without an
+            # error field the trace could only print "the tool
+            # reported a failure" under the first step's name (cd),
+            # hiding the step that actually failed (2026-12-18).
+            lines = [ln.strip() for ln in
+                     (stderr + "\n" + stdout).splitlines()
+                     if ln.strip() and not ln.startswith("#< CLIXML")]
+            result["error"] = (
+                lines[-1][:200] if lines
+                else f"command failed (exit {proc.returncode})")
         if not result["ok"] and re.search(
                 r"requires elevation|run as administrator|"
                 r"elevated privileges|access is denied.*admin",

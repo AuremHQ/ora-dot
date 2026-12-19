@@ -229,7 +229,8 @@ _READ = {
     "where", "which", "pwd", "cd", "chdir", "pushd", "popd", "gc",
     "get-content", "get-childitem", "gci", "findstr", "grep", "rg", "wc",
     "sort", "whoami", "hostname", "date", "ver", "tree", "cls", "clear",
-    "write-output", "select-string", "sls", "get-location", "test-path",
+    "write-output", "write-host", "select-string", "sls",
+    "get-location", "test-path", "format-table", "format-list",
     # D (2026-12-17, log #104/105): read-only haal-check bina card.
     # Sirf dekhne wale: process/port list aur pipeline chhantni.
     "get-process", "gps", "select-object", "where-object",
@@ -243,8 +244,9 @@ _OLLAMA_READ = {"list", "ps", "show", "--version", "version",
                 "--help", "-h", "help"}
 # Where-Object { ... } ke andar chhupa badlaav read nahi banta.
 _BRACE_MUTATE = re.compile(
-    r"(?i)\b(?:set|new|remove|start|stop|invoke|out|add|clear)-"
-    r"[a-z]+\b")
+    r"(?i)\b(?:(?:set|new|remove|start|stop|invoke|out|add|clear)-"
+    r"[a-z]+|write-(?!host\b|output\b|debug\b|verbose\b|"
+    r"information\b)[a-z]+)\b")
 _GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files",
              "blame", "describe", "shortlog", "reflog"}
 _GIT_DANGEROUS = {"push", "clean", "gc", "prune", "filter-branch"}
@@ -329,7 +331,11 @@ def classify(command: str, _depth: int = 0) -> str:
     anything not on the read list is at least `mutate`."""
     # A second command hidden inside the first ($(..), `..`, <(..),
     # ${..}) is never "read": it needs a card, which shows it whole.
-    worst = "mutate" if _SUBSTITUTION.search(str(command or "")) else "read"
+    # $($_.FullName) is not a hidden command — it prints a property
+    # of the pipeline item a listing already produced.
+    text = re.sub(r"\$\(\s*\$(?:_|PSItem)\b[^)]*\)", "",
+                  str(command or ""))
+    worst = "mutate" if _SUBSTITUTION.search(text) else "read"
     for step in split_chain(command):
         risk = _classify_step(step, _depth)
         if _RANK[risk] > _RANK[worst]:
@@ -434,7 +440,15 @@ def hides_text_refusal() -> dict:
 def _expand(token: str) -> str:
     def sub(m: re.Match) -> str:
         name = next(g for g in m.groups() if g)
-        return os.environ.get(name, m.group(0))
+        # Windows env names are case-insensitive and $HOME is a
+        # PowerShell automatic variable, not an env var: without
+        # this, `Get-ChildItem $HOME\project` looked like an
+        # uncheckable run-time path (screenshot 2026-12-18 20:31).
+        env = {k.lower(): v for k, v in os.environ.items()}
+        if name.lower() == "home":
+            return (env.get("home") or env.get("userprofile")
+                    or os.path.expanduser("~"))
+        return env.get(name.lower(), m.group(0))
     return _ENV_RE.sub(sub, os.path.expanduser(token))
 
 
@@ -474,9 +488,18 @@ def _scope_step(settings, step: str, cwd: Path, depth: int
     if inner is not None:
         return _scope_text(settings, inner, cwd, depth + 1)
     word, args = _first_word(step)
+    # A read-only pipeline printing each item it was handed
+    # (`Get-ChildItem ... | ForEach-Object { Write-Host
+    # $($_.FullName) }`) builds no path of its own: $_ is the
+    # listing's own output, already scope-checked at the source.
+    # Refusing it blocked plain listings (2026-12-18 20:31). A
+    # mutate step with the same shape stays refused below.
+    read_step = classify(step) == "read"
     seen: set[str] = set()
     for tok in _tokens(step):
         if _is_dynamic_path(tok):
+            if read_step and ("$_" in tok or "$PSItem" in tok):
+                continue
             return run_time_path_refusal(), cwd
         for cand in _variants(tok):
             if cand in seen:
