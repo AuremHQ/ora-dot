@@ -2,7 +2,9 @@
 
 One turn:
   user message -> model -> (tool calls? run them, feed results back) -> answer
-The model may call tools up to max_tool_rounds times. Every tool call is
+Mission Phase 4: tool rounds goal-scoped budget se bandhe hain
+(mission_budget: rounds_max default 60 + time budget; purana
+max_tool_rounds=5 hard cap gaya). Every tool call is
 audited by tools.run_tool. The final answer is saved as the assistant message.
 
 If the model cannot be reached, the turn fails plainly — no invented reply.
@@ -45,6 +47,7 @@ from . import (
     guard_pipeline,
     intent_rules,
     memory,
+    mission_budget,
     notes,
     persistence,
     profile,
@@ -1299,6 +1302,9 @@ async def _run_chat_async_core(
     member_ctx: dict | None = None,
     member_items: list[dict] | None = None,
     image_attachments: list[dict] | None = None,
+    mission_rounds_cap: int | None = None,
+    mission_deadline: float | None = None,
+    audit_persist: bool = False,
 ) -> dict:
     """Async chat turn. Returns
     {reply, conversation_id, actions, skill, structured, status,
@@ -1351,8 +1357,12 @@ async def _run_chat_async_core(
                         if _member else None)
     if _member:
         persist = False
+        audit_persist = False
         bot = None
         resume_actions = None
+    # Mission turns chat me save nahi hote (ek final report bachta
+    # hai) par tool audit sach hamesha likha jata hai.
+    _audit_events = persist or audit_persist
     turn_timing.begin_turn(enabled=persist)
     timer = audit.Timer()
     # Phase 1 (bot roster): the bot this turn runs as. None means the
@@ -1832,7 +1842,7 @@ async def _run_chat_async_core(
             _clone_result = await asyncio.to_thread(
                 tools.run_tool, db, settings, _clone["tool"],
                 _clone["args"], actor=actor, gate=gate,
-                skill=skill.name, audit_events=persist)
+                skill=skill.name, audit_events=_audit_events)
             actions.append({"tool": _clone["tool"],
                             "args": _clone["args"],
                             "result": _clone_result})
@@ -2083,13 +2093,36 @@ async def _run_chat_async_core(
         forced_reply = intent_rules.ambiguous_question(
             message, prev_assistant or "")
 
+    # Mission Phase 4: budget goal-scoped hai. Self-continue wrapper
+    # remaining rounds/deadline deta hai; warna state.json ka budget,
+    # warna config default (60 rounds + time budget). Member turn par
+    # owner ki state file nahi padhi jaati.
+    _mission_state = (None if _member else mission_budget.read_state(
+        mission_budget.state_path_for(settings)))
+    _mission_budget = mission_budget.budget_from(_mission_state, settings)
+    _mission_cap = (mission_rounds_cap if mission_rounds_cap is not None
+                    else _mission_budget.rounds_max)
+    _mission_deadline = (
+        mission_deadline if mission_deadline is not None
+        else time.monotonic() + _mission_budget.time_max_seconds)
+    _mission_rounds_used = 0
+    _mission_exhausted = None  # "rounds" | "time" | None
     try:
         # A confirmed handoff skips the model loop entirely: the
         # reply is deterministic and names the run that was created.
         _rounds = (0 if (handoff_run_id is not None or forced_reply)
-                   else settings.max_tool_rounds + 1)
+                   else max(1, _mission_cap) + 1)
         for _ in range(_rounds):
             _check_cancel(run)
+            if _mission_rounds_used and \
+                    time.monotonic() >= _mission_deadline:
+                _mission_exhausted = "time"
+                reply = ""
+                break
+            if _mission_rounds_used >= max(1, _mission_cap):
+                _mission_exhausted = "rounds"
+                reply = ""
+                break
             if run is not None:
                 run.set_stage("generating")
             # Earlier rounds' tool results go to the model short; the
@@ -2101,6 +2134,7 @@ async def _run_chat_async_core(
             if not tool_calls:
                 reply = msg.get("content", "") or ""
                 break
+            _mission_rounds_used += 1
             messages.append(msg)
             for call in tool_calls:
                 _check_cancel(run)
@@ -2148,7 +2182,7 @@ async def _run_chat_async_core(
                     if run is not None else None)
                 result = await asyncio.to_thread(
                     tools.run_tool, db, settings, name, args, actor=actor,
-                    gate=gate, skill=skill.name, audit_events=persist)
+                    gate=gate, skill=skill.name, audit_events=_audit_events)
                 if run is not None and trace_id is not None:
                     failed, err = trace.is_failure_result(result)
                     run.trace_finish(trace_id, not failed, err,
@@ -2198,36 +2232,49 @@ async def _run_chat_async_core(
                     "you to approve each step before it runs."
                 )
             else:
-                # Dec 16 screenshot: rounds exhausted used to
-                # dead-end with "tool rounds ran out" and the work
-                # done so far was thrown away. Now: Sentinel gets a
-                # waiting job (draft-fix lane input) and the model
-                # gets ONE final no-tools synthesis call — findings
-                # so far, what remains, how to continue.
-                if persist:
-                    sentinel_hooks.observe_tool_rounds_exhausted(
-                        settings, db, tools_ran=len(actions))
+                _mission_exhausted = "rounds"
+                reply = ""
+        if _mission_exhausted and not reply:
+            # Mission Phase 4: budget khatam = clean report + resume
+            # point, user ke "continue" ka intezaar nahi. Mission state
+            # active ho to self-continue wrapper agla fresh turn khud
+            # chalata hai; ye reply sirf is turn ka sach hai. Sentinel
+            # hook as-is (switch yahan ON nahi hota).
+            if persist:
+                sentinel_hooks.observe_tool_rounds_exhausted(
+                    settings, db, tools_ran=len(actions))
+            _nxt = mission_budget.next_pending_task(
+                mission_budget.read_state(
+                    mission_budget.state_path_for(settings))
+                if not _member else None)
+            _resume = (" Resume point: "
+                       + str((_nxt or {}).get("title")
+                             or (_nxt or {}).get("id") or "state.json")
+                       + ".") if _nxt else ""
+            if _mission_exhausted == "rounds":
                 messages.append({
                     "role": "user",
                     "content": (
-                        "Tool rounds are finished; no more tools "
-                        "will run. Answer now from the tool results above: "
-                        "(1) what was scanned/checked so far and "
-                        "what was found (the bug list, if any), (2) what remains, "
-                        "(3) in the last line, write that saying continue "
-                        "will resume the remaining work from there. "
-                        "Do not claim a bug in anything that was not checked.")})
+                        "Mission budget rounds are finished; no more "
+                        "tools will run this turn. Answer now from the "
+                        "tool results above: (1) what was done and "
+                        "found, (2) what remains. Do not ask the user "
+                        "to say continue and do not claim a bug in "
+                        "anything that was not checked.")})
                 try:
                     final = await _call_adapter(
                         adapter, messages, [], run,
                         model=chat_model, settings=settings)
                     reply = (final.get("content", "") or "").strip()
-                except Exception:  # noqa: BLE001 — synthesis is best-effort
+                except Exception:  # noqa: BLE001 — synthesis best-effort
                     reply = ""
-                if not reply:
-                    reply = (claim_guard.summarize_actions(actions)
-                             + " — that much is done; say continue and the remaining work "
-                               "will resume from there.")
+            if not reply:
+                reply = (claim_guard.summarize_actions(actions)
+                         + f" — mission budget ({_mission_exhausted}) "
+                           f"khatam, {_mission_rounds_used} rounds "
+                           f"chale." + _resume)
+            elif _resume and "Resume point" not in reply:
+                reply = reply.rstrip() + _resume
     except RunCancelled:
         # Lane A (1.15): the partial reply is kept, with the
         # cancellation marker — readable, but never a finished answer.
@@ -2317,7 +2364,7 @@ async def _run_chat_async_core(
         _rt, _rargs = _req
         _rres = await asyncio.to_thread(
             tools.run_tool, db, settings, _rt, _rargs, actor=actor,
-            gate=gate, skill=skill.name, audit_events=persist)
+            gate=gate, skill=skill.name, audit_events=_audit_events)
         actions.append({"tool": _rt, "args": _rargs, "result": _rres})
         if isinstance(_rres, dict) and _rres.get("approval"):
             pending_approvals.append(_rres["approval"])
@@ -2411,7 +2458,7 @@ async def _run_chat_async_core(
                 search_result = await asyncio.to_thread(
                     tools.run_tool, db, settings, "web_search",
                     {"query": message, "max_results": 5},
-                    actor=actor, gate=gate, audit_events=persist)
+                    actor=actor, gate=gate, audit_events=_audit_events)
                 actions.append({"tool": "web_search",
                                 "args": {"query": message, "max_results": 5},
                                 "result": search_result})
@@ -2576,7 +2623,7 @@ async def _run_chat_async_core(
                         if run is not None else None)
                     rresult = await asyncio.to_thread(
                         tools.run_tool, db, settings, rname, rargs,
-                        actor=actor, gate=gate, audit_events=persist)
+                        actor=actor, gate=gate, audit_events=_audit_events)
                     if run is not None and rtrace_id is not None:
                         failed, err = trace.is_failure_result(rresult)
                         run.trace_finish(
@@ -2889,6 +2936,12 @@ async def _run_chat_async_core(
                 sources=checked_web["web_sources"]),
             "vision": (vision_result.get("results")
                        if vision_result else None),
+            # Mission Phase 4: asal rounds + budget sach, wrapper
+            # self-continue isi se remaining budget gin-ta hai.
+            "mission": {"rounds_used": _mission_rounds_used,
+                        "rounds_max": _mission_budget.rounds_max,
+                        "budget_exhausted": _mission_exhausted},
+            "rounds_used": _mission_rounds_used,
             # Part E spec 8: no failure on a good turn.
             "failure": None}
 
@@ -2896,7 +2949,81 @@ async def _run_chat_async_core(
 async def run_chat_async(*args, **kwargs) -> dict:
     """One chat turn. The turn itself is ``_run_chat_async_core``; this
     wrapper then stores the cards the turn produced (browser card,
-    failure card, setup buttons) so they come back on reload."""
+    failure card, setup buttons) so they come back on reload.
+
+    Mission Phase 4 hook: ``.dot/state.json`` me active mission ho to
+    ye wrapper goal_runner wali soch ko chat path se jodta hai —
+    budget (rounds+time) ke andar khud fresh turn chalata hai jab tak
+    state done / blocked_on_user / budget khatam / progress 0 x3 na
+    ho. User ko "continue" nahi kehna padta. Mission na ho to bilkul
+    purana single turn. Member/schedule/browser-agent/goal_runner
+    (persist=False) turns par self-continue nahi — unke apne gates
+    aur budget as-is rehte hain."""
+    persist0 = kwargs.get("persist", True)
+    actor0 = kwargs.get("actor", "ora-dot")
+    if (persist0 and len(args) >= 4 and not kwargs.get("member_ctx")
+            and actor0 not in ("schedule", "browser-agent")):
+        db0, settings0, adapter0, message0 = args[:4]
+        state_path = mission_budget.state_path_for(settings0)
+        if mission_budget.is_active(
+                mission_budget.read_state(state_path)):
+            cid0 = args[4] if len(args) > 4 else kwargs.get(
+                "conversation_id")
+            bot0 = kwargs.get("bot")
+            cid = ensure_conversation(
+                db0, cid0, message0,
+                bot_id=(bot0 or {}).get("id") or bots.MAIN_BOT_ID)
+            save_message(db0, cid, "user", message0)
+            if kwargs.get("run") is not None:
+                kwargs["run"].conversation_id = cid
+                kwargs["run"].user_message_saved = True
+            collected: dict = {"actions": [], "pending_approvals": []}
+            first = {"done": False}
+
+            async def _turn(prompt, info):
+                turn_kwargs = dict(kwargs)
+                turn_kwargs.update(
+                    persist=False, audit_persist=True,
+                    mission_rounds_cap=info["rounds_left"],
+                    mission_deadline=info["deadline"])
+                if first["done"]:
+                    turn_kwargs["image_attachments"] = None
+                first["done"] = True
+                out = await _run_chat_async_core(
+                    db0, settings0, adapter0, prompt, cid,
+                    **{k: v for k, v in turn_kwargs.items()
+                       if k != "conversation_id"})
+                collected["actions"].extend(out.get("actions") or [])
+                collected["pending_approvals"].extend(
+                    out.get("pending_approvals") or [])
+                collected["last"] = out
+                return out
+
+            report = await mission_budget.run_self_continue(
+                _turn, state_path=state_path,
+                original_message=message0, settings=settings0)
+            last = collected.get("last") or {}
+            reply = report["reply"]
+            if report["status"] == "done" and last.get("reply"):
+                reply = last["reply"] + "\n\n" + report["reply"]
+            elif last.get("reply") and \
+                    report["status"] in ("budget_exhausted",
+                                         "escalated_no_progress"):
+                reply = last["reply"] + "\n\n" + report["reply"]
+            save_message(db0, cid, "assistant", reply)
+            result = {**last, "reply": reply, "conversation_id": cid,
+                      "actions": collected["actions"],
+                      "pending_approvals":
+                          collected["pending_approvals"],
+                      "status": ("cancelled" if report["status"]
+                                 == "cancelled" else "ok"),
+                      "mission": report,
+                      "rounds_used": report["rounds_used"]}
+            from . import card_store
+            made = card_store.persist_from_result(db0, settings0, result)
+            if made:
+                result["cards"] = made
+            return result
     result = await _run_chat_async_core(*args, **kwargs)
     persist = kwargs.get("persist", True)
     if persist and len(args) >= 2:

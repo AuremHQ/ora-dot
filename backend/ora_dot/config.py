@@ -41,7 +41,15 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8898
     workdir: Path = field(default_factory=Path.home)
-    max_tool_rounds: int = 5
+    # Mission Phase 4: purana max_tool_rounds=5 hard cap gaya. Ab
+    # goal-scoped budget hai — rounds_max default 60, time budget bhi
+    # (Qwen slow hai, isliye 1 ghanta). .dot/state.json ka budget
+    # (tasks/budget/evidence schema) in defaults ko override karta hai.
+    # Env: ORA_DOT_MISSION_ROUNDS_MAX /
+    # ORA_DOT_MISSION_TIME_BUDGET_SECONDS / ORA_DOT_MISSION_STATE_PATH.
+    mission_rounds_max: int = 60
+    mission_time_budget_seconds: float = 3600.0
+    mission_state_path: str = ""
     chat_timeout_seconds: float = 300.0
     tool_timeout_seconds: int = 60
     # Phase 4: the isolated browser worker. Downloads land in
@@ -72,7 +80,7 @@ class Settings:
     # Chromium on a test machine).
     browser_executable: str = ""
     # Browser agent: max model turns per run (each turn may call
-    # several tools, up to max_tool_rounds each).
+    # several tools, mission budget ke rounds ke andar).
     browser_agent_max_turns: int = 12
     # Browser engine behind the Playwright worker: which browser
     # binary the worker drives. "chromium" (default) launches the
@@ -290,6 +298,18 @@ class Settings:
             s.obscura_path = v.strip()
         if v := _pick("ORA_DOT_BROWSER_AGENT_MAX_TURNS"):
             s.browser_agent_max_turns = int(v)
+        if v := _pick("ORA_DOT_MISSION_ROUNDS_MAX"):
+            try:
+                s.mission_rounds_max = max(1, int(v))
+            except ValueError:
+                pass
+        if v := _pick("ORA_DOT_MISSION_TIME_BUDGET_SECONDS"):
+            try:
+                s.mission_time_budget_seconds = max(1.0, float(v))
+            except ValueError:
+                pass
+        if v := _pick("ORA_DOT_MISSION_STATE_PATH"):
+            s.mission_state_path = v.strip()
         if _pick("ORA_DOT_SCHEDULER") == "1":
             s.scheduler_enabled = True
         elif _pick("ORA_DOT_SCHEDULER") == "0":
