@@ -145,6 +145,11 @@ def _fmt_seconds(seconds: float) -> str:
     return f"{seconds / 3600:.2f}h ({seconds:.0f}s)"
 
 
+def _short(text, limit=80) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
 def build_report(state: dict, verify_results=None,
                  root: str | Path | None = None,
                  now: float | None = None) -> dict:
@@ -257,7 +262,7 @@ def build_report(state: dict, verify_results=None,
     elif blocked_exact:
         next_step = f"user jawab chahiye: {blocked_exact[0]['reason']}"
     elif ready:
-        next_step = f"{ready[0]['id']}: {ready[0].get('desc', '')}"
+        next_step = f"{ready[0]['id']}: {_short(ready[0].get('desc', ''))}"
     elif pending_exact:
         next_step = (f"{pending_exact[0]['id']} (deps ka wait: "
                      f"{', '.join(pending_exact[0]['waiting_on'])})")
@@ -283,9 +288,11 @@ def build_report(state: dict, verify_results=None,
             "evidence": list(t.get("evidence") or []),
             "artifacts": list(t.get("artifacts") or []),
         } for t in tasks],
-        "checklist_summary": summarize_checklist(
-            [{"title": t.get("desc") or t.get("id"),
-              "status": t.get("status")} for t in tasks]),
+        "checklist_summary": (
+            f"{len(done_ids)}/{len(tasks)} done, "
+            f"{len(tasks) - len(done_ids)} pending"
+            + (f" ({', '.join(t['id'] for t in tasks if t.get('status') != 'done')})"
+               if len(done_ids) < len(tasks) else "")),
         "verify": entries,
         "verify_log": list(state.get("verify_log") or []),
         "rounds_used": int(budget.get("rounds_used") or 0),
@@ -304,6 +311,13 @@ def build_report(state: dict, verify_results=None,
         "baseline": state.get("baseline") or baseline_tag_plan(
             state, root=root),
     }
+
+
+def _short(text, limit=80) -> str:
+    """Report chhoti: lambi desc ek line me kat kar. Poori desc
+    har task ke saath teen baar chipkana dump tha, report nahi."""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 def _cmd_text(command) -> str:
@@ -326,7 +340,7 @@ def render_report(report: dict) -> str:
                 if task["depends_on"] else "")
         lines.append(
             f"{MARKS.get(task['status'], '?')} {task['id']}: "
-            f"{task['desc']} [{task['status']}, "
+            f"{_short(task['desc'])} [{task['status']}, "
             f"attempts {task['attempts']}]{deps}")
         for ev in task["evidence"]:
             if isinstance(ev, dict):
@@ -373,15 +387,15 @@ def render_report(report: dict) -> str:
         for item in report["pending"]:
             wait = (f" — deps wait: {', '.join(item['waiting_on'])}"
                     if item["waiting_on"] else "")
-            lines.append(f"- {item['id']}: {item['desc']} "
+            lines.append(f"- {item['id']}: {_short(item['desc'])} "
                          f"[{item['status']}]{wait}")
     else:
         lines.append("PENDING: koi nahi")
     if report["blocked"]:
         lines.append("BLOCKED (exact):")
         for item in report["blocked"]:
-            lines.append(f"- {item['id']}: {item['desc']} — "
-                         f"{item['reason']}")
+            lines.append(f"- {item['id']}: {_short(item['desc'])} — "
+                         f"{_short(item['reason'], 200)}")
     baseline = report["baseline"]
     lines.append(
         f"BASELINE: tag {baseline['tag']} "
