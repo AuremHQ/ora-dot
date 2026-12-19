@@ -353,6 +353,15 @@ def root_for(settings) -> Path:
     return mission_budget.state_path_for(settings).parent.parent
 
 
+def _need_state(store: StateStore) -> dict:
+    """State load karo; nahi hai to saaf MissionStateError (None pe crash nahi)."""
+    state = store.load()
+    if state is None:
+        raise MissionStateError(
+            "Mission state nahi mila (.dot/state.json missing).")
+    return state
+
+
 def checklist(state: dict | None) -> list[dict]:
     """claim_guard.summarize_actions ko dene wali checklist."""
     return [{"id": t.get("id"), "title": t.get("desc") or t.get("title")
@@ -440,6 +449,8 @@ def resume_state(root: str | Path, goal_id: str = "") -> dict:
             f"{state.get('goal_id')!r} se match nahi karta — "
             f"resume nahi kiya.")
     state = state_resume(store)  # running -> pending + checkpoint
+    if state is None:  # load() above was non-None; defensive for mypy
+        raise MissionStateError("Mission state resume ke baad gum ho gaya.")
     reset = [t["id"] for t in state["tasks"]
              if t["status"] == "blocked"]
     for task in state["tasks"]:
@@ -618,7 +629,7 @@ def verify_task(root, task_id, session_id, *, ladder=None,
     acceptance, goal_verify, repair}."""
     root = Path(root)
     store = StateStore(root)
-    state = store.load()
+    state = _need_state(store)
     task = next(t for t in state["tasks"] if t["id"] == task_id)
     specs = task.get("acceptance_specs") or []
     acceptance = _verify_allowed(specs, root)
@@ -645,7 +656,7 @@ def verify_task(root, task_id, session_id, *, ladder=None,
                          f"{citations[0]['path']}")
             # record_verified_step evidence me string jod deta hai;
             # citation dicts hi asal evidence rahen.
-            fresh = store.load()
+            fresh = _need_state(store)
             ft = next(t for t in fresh["tasks"]
                       if t["id"] == task_id)
             ft["evidence"] = citations
@@ -666,7 +677,7 @@ def verify_task(root, task_id, session_id, *, ladder=None,
         switch=lambda: sentinel_autofix_enabled(settings),
         kill_switch=kill_switch)
     repair = ladder.attempt(task_id, "verify_failed", reason)
-    state = store.load()
+    state = _need_state(store)
     # Executor ne jhootha done likha ho to sach wapas: goal status
     # active, bina citation-evidence wala har "done" task pending.
     state["status"] = "active"
@@ -704,7 +715,7 @@ def final_report(root, report=None, actions=None,
     checklist line. mission_report na mile (purana main) to
     render_status fallback — invented report kabhi nahi."""
     root = Path(root)
-    flat = []
+    flat: list = []
     for verdict in verify_results or []:
         for key in ("acceptance", "goal_verify"):
             flat.extend((verdict.get(key) or {}).get("results")
@@ -774,7 +785,7 @@ async def run_mission(turn_fn, *, root, settings=None,
     # mar jata hai (21:16 wala asal fail). Resume ka matlab hai
     # atka task wapas pending, taaki pehla step asal me chale.
     _store0 = StateStore(root)
-    _st0 = _store0.load()
+    _st0 = _need_state(_store0)
     _stuck = [t["id"] for t in _st0["tasks"]
               if t.get("status") == "running"]
     if _stuck:
@@ -870,7 +881,7 @@ async def run_mission(turn_fn, *, root, settings=None,
                 result.get("pending_approvals"):
             # Approval card / cancel: verify nahi, task wapas pending,
             # mission_budget blocked/cancelled sach sambhalega.
-            fresh = store.load()
+            fresh = _need_state(store)
             ft = next(t for t in fresh["tasks"]
                       if t["id"] == task["id"])
             if ft["status"] == "running":

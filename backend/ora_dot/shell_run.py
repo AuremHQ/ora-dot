@@ -239,7 +239,8 @@ def _first_word(segment: str) -> tuple[str, list[str]]:
 
 def _flags(args: list[str], allowed: str):
     """(flag_letters, rest) or None on an unknown flag."""
-    letters, rest = "", []
+    letters = ""
+    rest: list[str] = []
     for a in args:
         if a.startswith("-") and len(a) > 1 and not rest \
                 and not a[1].isdigit():
@@ -378,14 +379,14 @@ def _translate_segment(segment: str):
         if parsed is None:
             return _unix_refusal(word)
         letters, rest = parsed
-        opts = []
+        measure_opts: list[str] = []
         if not letters or "l" in letters:
-            opts.append("-Line")
+            measure_opts.append("-Line")
         if not letters or "w" in letters:
-            opts.append("-Word")
+            measure_opts.append("-Word")
         if not letters or "c" in letters:
-            opts.append("-Character")
-        measure = "Measure-Object " + " ".join(opts)
+            measure_opts.append("-Character")
+        measure = "Measure-Object " + " ".join(measure_opts)
         if rest:
             return f"Get-Content {rest[0]} | {measure}", True
         return measure, True

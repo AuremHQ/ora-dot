@@ -321,6 +321,8 @@ class ForgeLoop:
         already_past = bool(first.get("task_continues_without_skill"))
         while True:
             job = self.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
             if job["status"] in _DONE:
                 return job
             if job.get("task_continues_without_skill") \

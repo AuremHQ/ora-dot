@@ -717,7 +717,8 @@ def save_draft(db: Database, *, task_id: int, title: str, content: str,
 def list_drafts(db: Database, status: str | None = None,
                 task_id: int | None = None) -> list[dict]:
     sql = "SELECT * FROM scheduled_drafts"
-    clauses, params = [], []
+    clauses: list[str] = []
+    params: list = []
     if status:
         clauses.append("status = ?")
         params.append(status)

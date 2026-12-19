@@ -158,7 +158,7 @@ class StdioMCPClient(_BaseClient):
         try:
             # stdout closed on exit.
             with contextlib.suppress(OSError, ValueError, AttributeError):
-                for line in self._proc.stdout:
+                for line in self._proc.stdout or ():
                     line = line.strip()
                     if not line:
                         continue
@@ -188,8 +188,11 @@ class StdioMCPClient(_BaseClient):
         if params is not None:
             payload["params"] = params
         try:
-            self._proc.stdin.write(json.dumps(payload) + "\n")
-            self._proc.stdin.flush()
+            stdin = self._proc.stdin
+            if stdin is None:
+                raise BrokenPipeError("MCP server stdin is closed")
+            stdin.write(json.dumps(payload) + "\n")
+            stdin.flush()
         except Exception as e:
             self._pending.pop(msg_id, None)
             raise MCPError(f"could not write to MCP server: {e}") from e
@@ -211,9 +214,12 @@ class StdioMCPClient(_BaseClient):
     def _notify(self, method: str) -> None:
         # Best effort only: a dead server's stdin is gone.
         with contextlib.suppress(OSError, ValueError):
-            self._proc.stdin.write(
+            stdin = self._proc.stdin
+            if stdin is None:
+                return
+            stdin.write(
                 json.dumps({"jsonrpc": "2.0", "method": method}) + "\n")
-            self._proc.stdin.flush()
+            stdin.flush()
 
     def close(self) -> None:
         if self._closed:

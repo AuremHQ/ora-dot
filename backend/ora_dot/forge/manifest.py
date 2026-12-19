@@ -125,7 +125,7 @@ def scan_for_injection(value, field: str = "manifest") -> None:
             scan_for_injection(v, f"{field}[{i}]")
 
 
-def _require(cond: bool, message: str) -> None:
+def _require(cond: object, message: str) -> None:
     if not cond:
         raise ManifestError(message)
 

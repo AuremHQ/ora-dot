@@ -82,7 +82,7 @@ def actor_of(request: Request) -> dict | None:
 
 def is_member(request: Request) -> bool:
     actor = actor_of(request)
-    return bool(actor) and actor.get("role") != "owner"
+    return actor is not None and actor.get("role") != "owner"
 
 
 def ctx_from_request(request: Request) -> UserContext | None:
@@ -106,9 +106,10 @@ def member_ctx_for_request(request: Request) -> dict | None:
     """G1: agent ko jaane wala member scope. Owner/desktop/device =
     None (owner-scope turn pehle jaisa). Member = {user_id, role}
     jisse agent.py owner context sources band karta hai."""
-    if not is_member(request):
+    actor = actor_of(request)
+    if actor is None or not is_member(request):
         return None
-    return {"user_id": str(actor_of(request)["id"]), "role": "user"}
+    return {"user_id": str(actor["id"]), "role": "user"}
 
 
 def member_prompt_items(request: Request, limit: int = 10) -> list[dict]:
@@ -181,9 +182,10 @@ def gate_tool_request(request: Request, tool: str,
 
 def run_visible(request: Request, run) -> bool:
     """Chat run polling: member sirf apna run dekh sakta hai."""
-    if not is_member(request):
+    actor = actor_of(request)
+    if actor is None or not is_member(request):
         return True
-    return getattr(run, "mu_user_id", None) == str(actor_of(request)["id"])
+    return getattr(run, "mu_user_id", None) == str(actor["id"])
 
 
 # ------------------------------------------------- admin45 over auth_v2
@@ -379,7 +381,8 @@ class AuthV2AdminStore:
     def list_audit(self, *, actor_id: str = "", action: str = "",
                    target_id: str = "", since: str = "", until: str = "",
                    limit: int = 200, offset: int = 0) -> list[dict]:
-        where, params = [], []
+        where: list[str] = []
+        params: list = []
         for col, val in (("actor_id", actor_id), ("action", action),
                          ("target_id", target_id)):
             if val:

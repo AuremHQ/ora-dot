@@ -265,6 +265,14 @@ def get_run(db: Database, run_id: int) -> dict | None:
     return _public(row) if row else None
 
 
+def _must_run(db: Database, run_id: int) -> dict:
+    """get_run for a run that was just read or written: it must exist."""
+    run = get_run(db, run_id)
+    if run is None:
+        raise LookupError(f"browser agent run {run_id} vanished")
+    return run
+
+
 ACTIVE_LIMIT = 50
 
 
@@ -491,7 +499,7 @@ async def drive_run(db: Database, settings: Settings, adapter,
         if approval is not None and approval["status"] == "rejected":
             _finish(db, run_id, "stopped",
                     "Stopped — the user rejected a step.")
-            return get_run(db, run_id)
+            return _must_run(db, run_id)
     gate_run_id = f"browser-agent-{run_id}"
     cid = row["conversation_id"]
     started_at = row["created_at"]
@@ -532,7 +540,7 @@ async def drive_run(db: Database, settings: Settings, adapter,
                                         started_at)
                 summary["outstanding"] = [detail]
                 _finish(db, run_id, "failed", detail, summary)
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             wall = result.get("wall")
             if wall:
                 detail = wall_message(wall, landed)
@@ -540,7 +548,7 @@ async def drive_run(db: Database, settings: Settings, adapter,
                                         started_at)
                 summary["outstanding"] = [detail]
                 _finish(db, run_id, "needs_user", detail, summary)
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             message = (
                 first_message
                 + f"\n\n[The browser is already open at {landed}"
@@ -588,7 +596,7 @@ async def drive_run(db: Database, settings: Settings, adapter,
                                         started_at)
                 summary["outstanding"] = [detail]
                 _finish(db, run_id, "failed", detail, summary)
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             cid = result["conversation_id"]
             if row["conversation_id"] is None:
                 _set_run(db, run_id, conversation_id=cid)
@@ -613,16 +621,16 @@ async def drive_run(db: Database, settings: Settings, adapter,
                 summary["outstanding"] = [detail] + list(
                     summary.get("outstanding") or [])
                 _finish(db, run_id, "needs_user", detail, summary)
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             pending = result.get("pending_approvals") or []
             if result.get("status") == "cancelled":
                 _finish(db, run_id, "stopped",
                         "Stopped by the user.")
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             if result.get("status") == "failed":
                 _finish(db, run_id, "failed",
                         str(result.get("reply", "The model could not be reached."))[:500])
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             if pending:
                 _set_run(db, run_id, status="awaiting_approval",
                          pending_approval_id=pending[0]["id"])
@@ -631,7 +639,7 @@ async def drive_run(db: Database, settings: Settings, adapter,
                     action="awaiting_approval", target=f"run {run_id}",
                     detail=f"approval {pending[0]['id']}: "
                            f"{pending[0]['what'][:200]}", status="pending")
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             # No tool calls this turn and nothing pending: the model
             # has nothing more to do — the task is done.
             if not result.get("actions"):
@@ -639,7 +647,7 @@ async def drive_run(db: Database, settings: Settings, adapter,
                                         result.get("structured"),
                                         result.get("reply", ""), started_at)
                 _finish(db, run_id, "done", "", summary)
-                return get_run(db, run_id)
+                return _must_run(db, run_id)
             message = ("Continue the task. If it is finished, say so "
                        "with the summary — do not repeat steps that "
                        "already worked.")
@@ -647,11 +655,11 @@ async def drive_run(db: Database, settings: Settings, adapter,
             _finish(db, run_id, "failed",
                     "Ran out of turns before the task finished — "
                     "nothing more was tried.")
-            return get_run(db, run_id)
+            return _must_run(db, run_id)
     except Exception as e:  # noqa: BLE001 — a run must never die silently
         _finish(db, run_id, "failed", f"Run failed: {e}"[:500])
-        return get_run(db, run_id)
-    return get_run(db, run_id)
+        return _must_run(db, run_id)
+    return _must_run(db, run_id)
 
 
 def stop_run(db: Database, run_id: int) -> dict | None:

@@ -249,6 +249,13 @@ def public_login(row: dict) -> dict:
     }
 
 
+def _must(row: dict | None) -> dict:
+    """A row that was just written must be there; never hand None on."""
+    if row is None:
+        raise LookupError("vault row vanished right after write")
+    return row
+
+
 def _get_row(db: Database, login_id: int) -> dict | None:
     row = db.query_one("SELECT * FROM vault_logins WHERE id = ?", (login_id,))
     return row_to_dict(row) if row is not None else None
@@ -277,7 +284,7 @@ def create_login(db: Database, data_dir: Path, site: str,
         " created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
         (site, username, _encrypt(data_dir, password), now, now),
     )
-    return {"ok": True, "login": public_login(_get_row(db, cur.lastrowid))}
+    return {"ok": True, "login": public_login(_must(_get_row(db, cur.lastrowid)))}
 
 
 def login_secret(db: Database, data_dir: Path,
@@ -357,7 +364,7 @@ def edit_login(db: Database, data_dir: Path, login_id: int,
         "password_enc = ?, updated_at = ? WHERE id = ?",
         (new_site, new_user, new_enc, now_iso(), login_id),
     )
-    return {"ok": True, "login": public_login(_get_row(db, login_id))}
+    return {"ok": True, "login": public_login(_must(_get_row(db, login_id)))}
 
 
 # --- Secrets accounts view (T11) ------------------------------------------
@@ -407,7 +414,7 @@ def _card_site(platform: str) -> str:
     return f"{platform}.com"
 
 
-def _match_username(stored: str, wanted: str) -> bool:
+def _match_username(stored: str | None, wanted: str) -> bool:
     """One account id in any form: whitespace/case-insensitive, and
     a leading "@" optional on either side (DO-FIRST, T9-wire fix
     re-review: "@testhandle" ≡ "testhandle" — a re-add in the other
@@ -469,7 +476,7 @@ def save_card_credential(db: Database, data_dir: Path, platform: str,
             # best-effort hai — iski nakami par "nahi hua" jhooth hoga.
             pass
     return {"ok": True,
-            "account": account_view(_get_row(db, new_id))}
+            "account": account_view(_must(_get_row(db, new_id)))}
 
 
 def _delete_matching_logins(db: Database, site: str, account_id: str,
@@ -665,7 +672,7 @@ def create_totp(db: Database, data_dir: Path, site: str,
         "created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
         (site, username, _encrypt(data_dir, cleaned), now, now),
     )
-    return {"ok": True, "totp": public_totp(_get_totp_row(db, cur.lastrowid))}
+    return {"ok": True, "totp": public_totp(_must(_get_totp_row(db, cur.lastrowid)))}
 
 
 def list_totp(db: Database) -> list[dict]:
@@ -746,7 +753,7 @@ def create_note(db: Database, data_dir: Path, title: str,
         "updated_at) VALUES (?, ?, ?, ?)",
         (title, _encrypt(data_dir, body), now, now),
     )
-    return {"ok": True, "note": public_note(_get_note_row(db, cur.lastrowid))}
+    return {"ok": True, "note": public_note(_must(_get_note_row(db, cur.lastrowid)))}
 
 
 def list_notes(db: Database) -> list[dict]:
