@@ -812,15 +812,46 @@ def verify_reply_structured(reply, actions):
             claims)
 
 
-def summarize_actions(actions) -> str:
+def summarize_actions(actions, checklist=None) -> str:
     """An honest fallback reply built from the real actions list —
     never a bare 'Done'. Only says 'Done' when at least one action
-    actually succeeded, and names it."""
+    actually succeeded, nothing failed or is waiting, AND the
+    checklist (when given) is fully done. A tool that ran while the
+    checklist is incomplete is progress, not done: the reply says
+    itna hua, itna bacha, with the pending count named."""
     rep = tool_report(actions)
     ok, failed, waiting = rep["ok"], rep["failed"], rep["waiting"]
-    if ok:
+    pending_titles = []
+    done_count = 0
+    if checklist:
+        for item in checklist:
+            if isinstance(item, dict):
+                title = str(item.get("title") or item.get("id") or "?")
+                is_done = item.get("status") == "done" \
+                    or item.get("done") is True
+            else:
+                title, is_done = str(item), False
+            if is_done:
+                done_count += 1
+            else:
+                pending_titles.append(title)
+    if pending_titles:
+        total = done_count + len(pending_titles)
+        ran = ""
+        if ok:
+            names = ", ".join(sorted({a.get("tool", "?") for a in ok}))
+            ran = f" These ran: {names}."
+        return (f"Not done yet — itna hua: {done_count}/{total} done. "
+                f"Itna bacha: {len(pending_titles)} pending — "
+                f"{', '.join(pending_titles)}.{ran}")
+    if ok and not failed and not waiting:
         names = ", ".join(sorted({a.get("tool", "?") for a in ok}))
         base = f"Done — these ran: {names}."
+    elif ok and (failed or waiting):
+        names = ", ".join(sorted({a.get("tool", "?") for a in ok}))
+        left = len(failed) + len(waiting)
+        base = (f"Not done yet — these ran: {names}, but "
+                f"{left} step(s) failed or are waiting.")
     elif waiting:
         base = ("I did not finish — a step is waiting for your approval "
                 "on its card.")
