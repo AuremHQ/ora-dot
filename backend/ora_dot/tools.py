@@ -956,6 +956,21 @@ def _read_file(db: Database, settings: Settings, args: dict) -> dict:
     return result
 
 
+def _write_verify_ok(on_disk: bytes, content: str) -> bool:
+    """Disk bytes match what was asked, newline style aside.
+
+    Windows text mode turned every \\n into \\r\\n, so a 49-line file
+    landed 49 bytes bigger and verify called a correct save a
+    failure (sim/new/billing.py, 2026-12-18 20:31: 1604 on disk,
+    1555 expected, content right). CRLF-vs-LF is the same file;
+    any other difference is still a failed write."""
+    expected = content.encode("utf-8")
+    if on_disk == expected:
+        return True
+    norm = lambda b: b.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return norm(on_disk) == norm(expected)
+
+
 def _write_file(db: Database, settings: Settings, args: dict) -> dict:
     path = _resolve_path(settings.workdir, str(args.get("path", "")))
     if path is None:
@@ -965,12 +980,15 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
     content = str(args.get("content", ""))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        # Bytes, not text: text mode on Windows rewrites \n to
+        # \r\n, which then failed the verify below on a correct
+        # save. What the model sent is what lands on disk.
+        path.write_bytes(content.encode("utf-8"))
         # Verify on disk before anyone may say "save ho gaya"
-        # (2026-12-18 comparator incident): size + exact bytes
-        # read back. A mismatch is a failed write, never ok.
+        # (2026-12-18 comparator incident): bytes read back,
+        # newline style aside. A mismatch is a failed write.
         on_disk = path.read_bytes()
-        if on_disk != content.encode("utf-8"):
+        if not _write_verify_ok(on_disk, content):
             return {"ok": False, "path": str(path),
                     "error": f"write verify failed for {path}: "
                              f"{len(on_disk)} bytes on disk, "

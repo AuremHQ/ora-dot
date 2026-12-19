@@ -38,9 +38,16 @@ def _clean(target) -> str:
 
 def _first_word(command: str) -> str:
     """The program of a shell command, secrets masked — the whole
-    command line is never a label (it can carry a credential)."""
+    command line is never a label (it can carry a credential).
+    A chain names every step's program (`cd → python → python`):
+    showing only `cd` blamed the folder change when a later step
+    failed (screenshot 2026-12-18 20:31)."""
     text = _clean(command)
-    return text.split()[0] if text.split() else "a command"
+    if not text.split():
+        return "a command"
+    steps = re.split(r"\s*(?:&&|\|\||[;|&])\s*", text)
+    programs = [s.split()[0] for s in steps if s.split()]
+    return " → ".join(programs[:4]) if programs else "a command"
 
 
 def label_for(name: str, args: dict | None) -> str:
