@@ -48,6 +48,7 @@ from . import (
     intent_rules,
     memory,
     mission_budget,
+    mission_wire,
     notes,
     persistence,
     profile,
@@ -2272,7 +2273,12 @@ async def _run_chat_async_core(
                 except Exception:  # noqa: BLE001 — synthesis best-effort
                     reply = ""
             if not reply:
-                reply = (claim_guard.summarize_actions(actions)
+                reply = (claim_guard.summarize_actions(
+                             actions,
+                             checklist=(None if _member else
+                                        mission_wire
+                                        .checklist_for_settings(
+                                            settings)))
                          + f" — mission budget ({_mission_exhausted}) "
                            f"khatam, {_mission_rounds_used} rounds "
                            f"chale." + _resume)
@@ -2380,7 +2386,10 @@ async def _run_chat_async_core(
         elif isinstance(_rres, dict) and _rres.get("error"):
             reply = f"I could not list that: {_rres['error']}"
     if not reply:
-        reply = claim_guard.summarize_actions(actions)
+        reply = claim_guard.summarize_actions(
+            actions,
+            checklist=(None if _member else
+                       mission_wire.checklist_for_settings(settings)))
     # Claim guardrail (house rule 1): every first-person action claim
     # in the reply must match a tool result from THIS turn, and an
     # "opened a page" claim is reframed to the visible-window truth.
@@ -2961,14 +2970,33 @@ async def run_chat_async(*args, **kwargs) -> dict:
     ho. User ko "continue" nahi kehna padta. Mission na ho to bilkul
     purana single turn. Member/schedule/browser-agent/goal_runner
     (persist=False) turns par self-continue nahi — unke apne gates
-    aur budget as-is rehte hain."""
+    aur budget as-is rehte hain.
+
+    Mission integration wiring (mission_wire): "mission: <goal>" par
+    boot repo survey + planner checklist state me banti hai, har task
+    ke baad system verify_acceptance + evaluate_done chalata hai
+    (verify fail = done nahi, blocked + exact question, Sentinel
+    switch OFF sach), end par detailed report system banata hai.
+    "dot status" state se jawab deta hai, "dot resume [id]" bacha
+    kaam wahi se chalata hai. Purana loose state (bina acceptance
+    specs) purane Phase 4 raaste par hi rehta hai."""
     persist0 = kwargs.get("persist", True)
     actor0 = kwargs.get("actor", "ora-dot")
     if (persist0 and len(args) >= 4 and not kwargs.get("member_ctx")
             and actor0 not in ("schedule", "browser-agent")):
         db0, settings0, adapter0, message0 = args[:4]
         state_path = mission_budget.state_path_for(settings0)
-        if mission_budget.is_active(
+        _cmd = mission_wire.command_kind(message0)
+        _root0 = mission_wire.root_for(settings0)
+        _wire_state, _wire_error = None, None
+        try:
+            _wire_state = mission_wire.load_valid_state(_root0)
+        except mission_wire.MissionStateError as _exc:
+            _wire_error = str(_exc)
+        _wire_active = bool(
+            _wire_state and mission_wire.is_wireable(_wire_state)
+            and mission_budget.is_active(_wire_state))
+        if _cmd or _wire_active or mission_budget.is_active(
                 mission_budget.read_state(state_path)):
             cid0 = args[4] if len(args) > 4 else kwargs.get(
                 "conversation_id")
@@ -3002,19 +3030,88 @@ async def run_chat_async(*args, **kwargs) -> dict:
                 collected["last"] = out
                 return out
 
-            report = await mission_budget.run_self_continue(
-                _turn, state_path=state_path,
-                original_message=message0, settings=settings0)
-            last = collected.get("last") or {}
-            reply = report["reply"]
-            if report["status"] == "done" and last.get("reply"):
-                reply = last["reply"] + "\n\n" + report["reply"]
-            elif last.get("reply") and \
-                    report["status"] in ("budget_exhausted",
-                                         "escalated_no_progress"):
-                reply = last["reply"] + "\n\n" + report["reply"]
+            # Mission wiring: status/resume/start ya wireable active
+            # state mission_wire se; warna purana Phase 4 raasta.
+            _wire_out = None
+            if _cmd and _cmd[0] == "status":
+                _wire_out = {"status": "status",
+                             "reply": mission_wire.status_reply(_root0),
+                             "report": {"status": "status",
+                                        "rounds_used": 0}}
+            elif _cmd or _wire_active:
+                try:
+                    if _wire_error:
+                        raise mission_wire.MissionStateError(
+                            _wire_error)
+                    if _cmd and _cmd[0] == "resume":
+                        mission_wire.resume_state(_root0, _cmd[1])
+                    elif _cmd and _cmd[0] == "start":
+                        mission_wire.boot(_root0, cid)
+
+                        async def _planner(prompt):
+                            _msg = await _call_adapter(
+                                adapter0,
+                                [{"role": "user", "content": prompt}],
+                                [], kwargs.get("run"),
+                                model=(bot0 or {}).get("model"),
+                                settings=settings0)
+                            return _msg.get("content", "") or ""
+
+                        await mission_wire.plan_checklist_async(
+                            _root0, _cmd[1], _planner,
+                            settings=settings0)
+
+                    def _kill_switch():
+                        try:
+                            from . import autonomy
+                            return bool(autonomy.get_settings(
+                                db0)["kill_switch"])
+                        except Exception:  # noqa: BLE001
+                            return False
+
+                    _wire_out = await mission_wire.run_mission(
+                        _turn, root=_root0, settings=settings0,
+                        session_id=cid, original_message=message0,
+                        kill_switch=_kill_switch)
+                except mission_wire.MissionStateError as _exc:
+                    _wire_out = {
+                        "status": "failed", "reply": str(_exc),
+                        "report": {"status": "failed",
+                                   "rounds_used": 0}}
+            if _wire_out is not None:
+                report = _wire_out.get("report") or {
+                    "status": _wire_out["status"], "rounds_used": 0}
+                report = {**report,
+                          "detailed_report":
+                              _wire_out.get("detailed_report"),
+                          "verify": [v.get("status") for v in
+                                     _wire_out.get("verify") or []],
+                          "boot": _wire_out.get("boot")}
+                reply = _wire_out["reply"]
+                last = collected.get("last") or {}
+            else:
+                report = await mission_budget.run_self_continue(
+                    _turn, state_path=state_path,
+                    original_message=message0, settings=settings0)
+                last = collected.get("last") or {}
+                reply = report["reply"]
+                if report["status"] == "done" and last.get("reply"):
+                    reply = last["reply"] + "\n\n" + report["reply"]
+                elif last.get("reply") and \
+                        report["status"] in ("budget_exhausted",
+                                             "escalated_no_progress"):
+                    reply = last["reply"] + "\n\n" + report["reply"]
             save_message(db0, cid, "assistant", reply)
-            result = {**last, "reply": reply, "conversation_id": cid,
+            result = {"actions": [], "skill": "mission",
+                      "citations": [], "citations_invalid": [],
+                      "missing_evidence": False,
+                      "pending_approvals": [],
+                      "browser_agent_offer": None,
+                      "browser_agent_run_id": None,
+                      "claims_rewritten": 0, "claims_reframed": 0,
+                      "facts_mismatched": 0,
+                      "repeated_previous": False, "failure": None,
+                      **last, "reply": reply, "conversation_id": cid,
                       "actions": collected["actions"],
                       "pending_approvals":
                           collected["pending_approvals"],
