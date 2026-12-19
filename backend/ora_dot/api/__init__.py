@@ -107,7 +107,7 @@ from ..live_voice import (
 )
 from ..models import OllamaAdapter
 from ..notifications import notifications_router as notifications_router
-from ..runs import RunRegistry
+from ..runs import RunRegistry, spawn_background
 from ..voice import BargeInController, NullDetector, measure_barge_in_latency
 
 
@@ -555,7 +555,7 @@ async def _execute_run(app, run, system_addendum: str | None = None) -> None:
             if getattr(run, "dropped_history", None) and run.conversation_id:
                 # Background refresh; never fatal to the run.
                 with contextlib.suppress(RuntimeError):
-                    asyncio.create_task(context.refresh_summary_if_needed(
+                    spawn_background(context.refresh_summary_if_needed(
                         db, settings, adapter, run.conversation_id,
                         list(run.dropped_history)))
     except asyncio.CancelledError:

@@ -386,6 +386,19 @@ class Run:
             }
 
 
+# F-25: asyncio keeps only a weak reference to a running task, so a bare
+# fire-and-forget ``create_task`` can be garbage-collected before it runs.
+_BACKGROUND_TASKS: set = set()
+
+
+def spawn_background(coro) -> "asyncio.Task":
+    """create_task that keeps a strong reference until the task is done."""
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
 class RunRegistry:
     """All live runs, plus the per-model generation slots.
 
@@ -519,7 +532,7 @@ class RunRegistry:
                 await asyncio.sleep(STALE_TRIVIAL_TTL_MS / 1000.0)
                 self.expire_stale()
 
-            asyncio.create_task(_expire_later())
+            spawn_background(_expire_later())
         return task
 
     def active_runs(self) -> list[Run]:
