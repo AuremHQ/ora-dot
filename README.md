@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🐻 ORA Dot
+<img src="frontend/public/icon.svg" alt="ORA Dot teddy logo" width="140" />
+
+# ORA Dot
 
 ### Your own AI workspace. On your own computer.
 
