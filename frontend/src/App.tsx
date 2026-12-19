@@ -3973,9 +3973,13 @@ function AppMain() {
                                 ? "✓ "
                                 : t.status === "failed"
                                   ? "✗ "
-                                  : "… "}
+                                  : t.status === "missing"
+                                    ? "○ "
+                                    : "… "}
                               {t.label}
-                              {t.status === "failed" && t.error
+                              {(t.status === "failed" ||
+                                t.status === "missing") &&
+                              t.error
                                 ? ` — ${t.error}`
                                 : ""}
                             </p>

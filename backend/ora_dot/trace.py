@@ -108,6 +108,16 @@ def label_for(name: str, args: dict | None) -> str:
     return f"Running `{_clean(name)}`"
 
 
+def result_status(result) -> str:
+    """done / failed / missing for a tool result. A file that does
+    not exist yet is "missing" — a quiet fact with a next step, not
+    a red failure (2026-12-18 comparator incident)."""
+    if isinstance(result, dict) and result.get("missing"):
+        return "missing"
+    failed, _ = is_failure_result(result)
+    return "failed" if failed else "done"
+
+
 def is_failure_result(result) -> tuple[bool, str]:
     """(failed, plain error) for a tool result. run_tool returns
     {"ok": False, "error": ...} on failure; anything else counts
@@ -115,6 +125,8 @@ def is_failure_result(result) -> tuple[bool, str]:
     never dumps a result."""
     if not isinstance(result, dict):
         return False, ""
+    if result.get("missing"):
+        return False, str(result.get("error") or "")[:200]
     if result.get("ok") is False or result.get("error"):
         err = str(result.get("error") or "the tool reported a failure")
         return True, err[:200]
