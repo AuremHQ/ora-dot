@@ -152,6 +152,11 @@ def _run_once(settings, command, *, cwd, timeout_s, shell_name,
     command = str(command or "").strip()
     if not command:
         return _fail("logic", "command is empty")
+    # F-22: the wall runs inside the spawner too, not only in dispatch.
+    wall = shell_run.scope_wall(settings, command, shell, cwd)
+    if wall is not None:
+        return _fail("injection-block",
+                     str(wall.get("error") or "refused by the scope wall"))
     normalized = shell_run.normalize_windows_command(command, shell)
     if not normalized["ok"]:
         return _fail("injection-block", normalized["error"])
