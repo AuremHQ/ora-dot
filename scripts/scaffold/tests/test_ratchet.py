@@ -148,3 +148,37 @@ def test_ruff_recount_finds_venv_ruff_when_not_on_path(tmp_path, monkeypatch):
     (tmp_path / "a.py").write_text("import os\n")
     monkeypatch.setattr(ratchet.shutil, "which", lambda _: None)
     assert ratchet.count_ruff_isolated(tmp_path) == 1
+
+
+# F-02: mypy aborting on "Duplicate module named" printed ONE error line, so the
+# ratchet reported "OK 1 < baseline 135" while mypy had checked nothing.
+_ABORT = (
+    'a/skill.py: error: Duplicate module named "skill" (also at "b/skill.py")\n'
+    "a/skill.py: note: Common resolutions include:\n"
+)
+
+
+def test_regression_f02_mypy_abort_fails_closed():
+    with pytest.raises(ValueError):
+        ratchet.count_mypy(_ABORT)
+
+
+@pytest.mark.parametrize("line", [
+    'x.py: error: Source file found twice under different module names: "a" and "b"',
+    "mypy: can't read file 'x.py': No such file or directory",
+    "mypy: error: Cannot find implementation or library stub",
+    "x.py: error: INTERNAL ERROR",
+])
+def test_f02_other_mypy_fatal_markers_fail_closed(line):
+    with pytest.raises(ValueError):
+        ratchet.count_mypy(line + "\n")
+
+
+def test_f02_abort_cannot_hide_behind_real_errors():
+    with pytest.raises(ValueError):
+        ratchet.count_mypy("a.py:1: error: bad  [x]\n" + _ABORT)
+
+
+def test_f02_normal_output_and_empty_still_count():
+    assert ratchet.count_mypy("") == 0
+    assert ratchet.count_mypy("a.py:1: error: bad  [x]\nb.py:2: error: bad  [y]\n") == 2
