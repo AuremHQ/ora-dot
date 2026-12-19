@@ -21,6 +21,8 @@ import time
 import tomllib
 from pathlib import Path
 
+from . import mission_allow
+
 # Fields an executor might use to claim success. Stripped on entry:
 # the verifier's verdict comes only from running the check.
 _SELF_REPORT_FIELDS = ("claimed", "passed", "done", "ok", "status",
@@ -84,10 +86,21 @@ def _schema_error(obj, schema):
 # --- Registered checkers. Each returns (exit_code, stdout, stderr, cmd).
 # exit_code 0 == pass. File checks use 0/1 with the reason in stderr.
 
+def _confined(cwd, rel, cmd):
+    """(path, None) when rel stays inside cwd, else (None, failure
+    tuple). Scan F-16: a model-chosen path must not leave the root."""
+    err = mission_allow.path_error(rel, cwd)
+    if err:
+        return None, (1, "", err, cmd)
+    return Path(cwd) / rel, None
+
+
 def _check_file(spec, cwd, timeout):
     rel = str(spec.get("path") or "")
-    path = cwd / rel
     cmd = ["verify:file", rel]
+    path, fail = _confined(cwd, rel, cmd)
+    if fail:
+        return fail
     if not rel or not path.is_file():
         return 1, "", f"file does not exist: {rel}", cmd
     if path.stat().st_size == 0:
@@ -103,8 +116,10 @@ def _check_file(spec, cwd, timeout):
 
 def _check_config(spec, cwd, timeout):
     rel = str(spec.get("path") or "")
-    path = cwd / rel
     cmd = ["verify:config", rel]
+    path, fail = _confined(cwd, rel, cmd)
+    if fail:
+        return fail
     if not rel or not path.is_file():
         return 1, "", f"config does not exist: {rel}", cmd
     obj, err = _parse_file(path)
@@ -116,7 +131,10 @@ def _check_config(spec, cwd, timeout):
 
 def _check_test_file(spec, cwd, timeout):
     rel = str(spec.get("path") or "")
-    if not rel or not (cwd / rel).is_file():
+    path, fail = _confined(cwd, rel, ["verify:test_file", rel])
+    if fail:
+        return fail
+    if not rel or not path.is_file():
         return 1, "", f"test file does not exist: {rel}", \
             ["verify:test_file", rel]
     cmd = [sys.executable, "-m", "pytest", "-q", rel]

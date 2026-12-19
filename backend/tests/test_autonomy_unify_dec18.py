@@ -1,22 +1,13 @@
 """Autonomy unify (Teji 2026-12-18): pack AUTO switch card gate ko
 bhi khole, save footer AUTO me na aaye. Hard gates bane rahen."""
-import sys
-import types
+import pytest
+from ora_dot import gates, persistence, profile
 
-# Partial-tree stubs: sirf preference padhne wala hissa test hota hai.
-for name in ("audit", "diffs", "guard", "shell_run", "task_grants",
-             "chat_history", "documents", "notes", "database",
-             "profile"):
-    mod = types.ModuleType(f"ora_dot.{name}")
-    sys.modules.setdefault(f"ora_dot.{name}", mod)
-sys.modules["ora_dot.database"].Database = object
-sys.modules["ora_dot.audit"].log_event = lambda *a, **k: None
-sys.modules["ora_dot.audit"].now_iso = lambda: ""
-pkg = types.ModuleType("ora_dot")
-pkg.__path__ = ["backend/ora_dot"]
-sys.modules.setdefault("ora_dot", pkg)
-
-from ora_dot import gates, persistence
+# F-19: pehle yahan sys.modules me stub modules daale jaate the aur
+# real modules ke attributes (Database, log_event, get_preference)
+# badal diye jaate the, bina restore ke — poori suite zehar. Ab real
+# modules hain aur preference sirf is test ke liye monkeypatch hota hai
+# (test khatam = apne aap restore).
 
 PREFS = {}
 
@@ -25,7 +16,12 @@ def _get(db, key, default=None):
     return PREFS.get(key, default)
 
 
-sys.modules["ora_dot.profile"].get_preference = _get
+@pytest.fixture(autouse=True)
+def _prefs(monkeypatch):
+    PREFS.clear()
+    monkeypatch.setattr(profile, "get_preference", _get)
+    yield
+    PREFS.clear()
 
 
 def test_pack_auto_opens_card_gate():
