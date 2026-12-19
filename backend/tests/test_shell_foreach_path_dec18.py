@@ -83,3 +83,23 @@ def test_pipeline_item_traversal_still_refused(tmp_path):
            r"{ Get-Content $_\..\..\data\desktop-token }")
     refusal = guard.check_shell(s, cmd)
     assert refusal is not None and not refusal["ok"]
+
+
+def test_regression_415_mutate_commands_with_pipeline_item_refused(tmp_path):
+    s = _settings(tmp_path)
+    for cmd in (r"Remove-Item $($_.FullName)",
+                r"Set-Content $($_.FullName) x",
+                r"Move-Item $($_.FullName) y",
+                r"Remove-Item $_.FullName",
+                r"Remove-Item $($PSItem.FullName)"):
+        refusal = guard.check_shell(s, cmd)
+        assert refusal is not None and not refusal["ok"], cmd
+
+
+def test_regression_415_foreach_read_with_pipeline_item_still_allowed(
+        tmp_path):
+    s = _settings(tmp_path)
+    base = str(tmp_path / "tejis" / "legacy-convert")
+    cmd = (f"(Get-ChildItem '{base}' -Directory) | ForEach-Object "
+           r"{ Write-Host $($_.FullName) }")
+    assert guard.check_shell(s, cmd) is None

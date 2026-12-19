@@ -464,6 +464,7 @@ def _expand(token: str) -> str:
 
 _DYNAMIC = re.compile(r"\$\(|`|\$\{|\$[A-Za-z_]|%[A-Za-z_]\w*%")
 _PATHISH = re.compile(r"[\\/]|\.\.")
+_PIPELINE_ITEM = re.compile(r"\$\(?\s*\$?(?:_|psitem)\b", re.IGNORECASE)
 
 
 def run_time_path_refusal(token: str = "") -> dict:
@@ -656,9 +657,17 @@ def _scope_step(settings, step: str, cwd: Path, depth: int,
     # listing's own output, already scope-checked at the source.
     # Refusing it blocked plain listings (2026-12-18 20:31). A
     # mutate step with the same shape stays refused below.
-    read_step = classify(step) == "read"
+    kind = classify(step)
+    read_step = kind == "read"
+    mutating = kind in ("mutate", "dangerous")
     seen: set[str] = set()
     for tok in _tokens(step):
+        # #415 regression: `$_` stopped expanding to an env value, so a
+        # separator-free `$($_.FullName)` no longer looked path-like and
+        # `Remove-Item $($_.FullName)` slipped past. A mutating step's
+        # pipeline-item path is a run-time path: refuse it.
+        if mutating and _PIPELINE_ITEM.search(tok):
+            return run_time_path_refusal(tok), cwd
         if _is_dynamic_path(tok):
             if read_step and _is_pipeline_path(
                     tok, literals or {}, derived or set()):
