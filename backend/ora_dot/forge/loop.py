@@ -257,7 +257,17 @@ class ForgeLoop:
                                 if deadline_seconds else 0),
                 "created_at": now, "updated_at": now,
             }
-            if authorize is not None:
+            if now < self._state["cooldown_until"]:
+                # Cooldown me job queued dikha kar turant fail hota
+                # tha aur reply 'queued 5%' jhooth bolta tha. Submit
+                # par hi sach: failed/cooldown, caller wahi bolega.
+                job["status"] = "failed"
+                job["stage"] = "failed"
+                job["failure_kind"] = "cooldown"
+                job["message"] = (
+                    "3 forge failures in a row — a 24h cooldown is "
+                    "running; no model call will be made")
+            elif authorize is not None:
                 verdict = authorize(source, description, external_text)
                 if not verdict.get("allowed"):
                     job["status"] = "failed"

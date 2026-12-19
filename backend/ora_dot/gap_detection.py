@@ -428,12 +428,33 @@ def classify_gap(message: str, *, reply: str = "", registry=None,
                        reason="the ability to see images (vision) is not with Dot yet; "
                               "the gap has been recognised")
     if image_gap and is_mana_reply(reply):
-        # Vision skill registered hai par mana aa raha hai: missing
-        # nahi, broken hai — repair path, forge nahi.
-        return _result(ABILITY_BROKEN, "rule:vision_skill_failing",
-                       matched_skill=matched_skill,
-                       reason="a vision skill is registered but is failing; "
-                              "repair is needed")
+        # Vision registered hai (OCR route + vision-assistant) par
+        # mana aa raha hai. Route asal me fail hua ho tabhi broken;
+        # warna ability hai, input/model chahiye — duplicate skill
+        # ka forge kabhi nahi (Teji 2026-12-18 19:07: bot subset me
+        # vision na hone se gate ne missing bol kar forge chalaya).
+        vision_failed = any(
+            isinstance(a, dict)
+            and a.get("tool") in {"vision_route", "read_image_text",
+                                  "describe_image", "vision_read_image"}
+            and isinstance(a.get("result"), dict)
+            and a["result"].get("ok") is False
+            for a in actions or [])
+        # User ne image attach karne ko bola aur phir bhi mana:
+        # route chalna chahiye tha, nahi chala = broken wiring.
+        attach_claimed = any(p in msg for p in
+                             ("attach", "bheji hai", "bheja hai"))
+        if vision_failed or attach_claimed:
+            return _result(ABILITY_BROKEN, "rule:vision_skill_failing",
+                           matched_skill=matched_skill,
+                           reason="a vision skill is registered but is failing; "
+                                  "repair is needed")
+        return _result(
+            DATA_CREDENTIAL_MISSING, "rule:vision_exists_needs_input",
+            matched_skill=matched_skill,
+            reason="vision is with Dot: attach the image and the OCR "
+                   "route will read it; scene description needs the "
+                   "local vision model download, which needs Teji's GO")
 
     # No refusal in play and no rule fired: nothing to gate. (A
     # non-empty non-mana reply still falls through only when a
@@ -552,7 +573,16 @@ def apply_gap_gate(reply: str, *, message: str, registry=None,
             job = forge_starter(result, message)
         except Exception:  # noqa: BLE001 — forge fail != chat fail
             job = None
-        if job and job.get("id"):
+        if job and job.get("id") and job.get("status") == "failed":
+            # Turant fail (cooldown/injection) par 'queued' jhooth
+            # hai — asal wajah bolo (Teji 2026-12-18: reply queued
+            # 5% bola, job cooldown me pehle hi fail tha).
+            detail = str(job.get("message") or job.get("failure_kind")
+                         or "forge failed to start")[:200]
+            sentence += (
+                f" The forge could not start (job {job['id']}): "
+                f"{detail}. I am not making a false promise.")
+        elif job and job.get("id"):
             percent = job.get("progress_percent")
             try:
                 percent = max(0, min(100, int(round(float(percent)))))
