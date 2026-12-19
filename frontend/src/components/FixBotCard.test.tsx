@@ -210,3 +210,101 @@ describe("FixBotCard live progress — Teji 2026-12-18 18:15", () => {
     expect(el.style.boxSizing).toBe("border-box");
   });
 });
+
+describe("FixBotCard draggable — Teji 2026-12-18 19:05", () => {
+  it("header se drag karne par popup move hota hai", async () => {
+    mockFetch([ev()]);
+    render(<FixBotCard />);
+    const card = await screen.findByLabelText("Fix bot status");
+    const handle = screen.getByTestId("fixbot-drag-handle");
+    fireEvent.pointerDown(handle, {
+      clientX: 100, clientY: 150, pointerId: 1, pointerType: "mouse",
+    });
+    fireEvent.pointerMove(handle, {
+      clientX: 300, clientY: 350, pointerId: 1, pointerType: "mouse",
+    });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    const el = card as HTMLElement;
+    expect(el.style.left).toBe("200px");
+    expect(el.style.top).toBe("200px");
+  });
+
+  it("touch drag bhi kaam karta hai (mobile)", async () => {
+    mockFetch([ev()]);
+    render(<FixBotCard />);
+    const card = await screen.findByLabelText("Fix bot status");
+    const handle = screen.getByTestId("fixbot-drag-handle");
+    fireEvent.pointerDown(handle, {
+      clientX: 50, clientY: 60, pointerId: 2, pointerType: "touch",
+    });
+    fireEvent.pointerMove(handle, {
+      clientX: 90, clientY: 160, pointerId: 2, pointerType: "touch",
+    });
+    fireEvent.pointerUp(handle, { pointerId: 2 });
+    const el = card as HTMLElement;
+    expect(el.style.left).toBe("40px");
+    expect(el.style.top).toBe("100px");
+  });
+
+  it("screen se bahar nahi jata — kinare par ruk jata hai", async () => {
+    mockFetch([ev()]);
+    render(<FixBotCard />);
+    const card = await screen.findByLabelText("Fix bot status");
+    const handle = screen.getByTestId("fixbot-drag-handle");
+    fireEvent.pointerDown(handle, {
+      clientX: 100, clientY: 150, pointerId: 1,
+    });
+    fireEvent.pointerMove(handle, {
+      clientX: 99999, clientY: 99999, pointerId: 1,
+    });
+    const el = card as HTMLElement;
+    expect(parseInt(el.style.left, 10))
+      .toBeLessThanOrEqual(window.innerWidth);
+    expect(parseInt(el.style.top, 10))
+      .toBeLessThanOrEqual(window.innerHeight);
+    fireEvent.pointerMove(handle, {
+      clientX: -99999, clientY: -99999, pointerId: 1,
+    });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(el.style.left).toBe("0px");
+    expect(el.style.top).toBe("0px");
+  });
+
+  it("X/minimize par pointerdown se drag nahi hota, click kaam karta hai", async () => {
+    mockFetch([ev()]);
+    const { container } = render(<FixBotCard />);
+    const card = await screen.findByLabelText("Fix bot status");
+    const x = screen.getByRole("button", {
+      name: /close.*fix bot|hide.*fix bot/i,
+    });
+    fireEvent.pointerDown(x, {
+      clientX: 100, clientY: 150, pointerId: 1,
+    });
+    fireEvent.pointerMove(x, {
+      clientX: 400, clientY: 450, pointerId: 1,
+    });
+    fireEvent.pointerUp(x, { pointerId: 1 });
+    // Default jagah hi rahi (drag shuru hi nahi hua)
+    expect((card as HTMLElement).style.left).toBe("0px");
+    fireEvent.click(x);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("minimize click drag ke baad bhi kaam karta hai, % dikhta hai", async () => {
+    mockFetch([ev({ progress_percent: 33, stage_index: 2 })]);
+    render(<FixBotCard />);
+    await screen.findByLabelText("Fix bot status");
+    const handle = screen.getByTestId("fixbot-drag-handle");
+    fireEvent.pointerDown(handle, {
+      clientX: 100, clientY: 150, pointerId: 1,
+    });
+    fireEvent.pointerMove(handle, {
+      clientX: 200, clientY: 250, pointerId: 1,
+    });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    fireEvent.click(screen.getByRole("button", {
+      name: /make the fix bot card smaller/i,
+    }));
+    expect(screen.getByText(/33%/)).toBeTruthy();
+  });
+});
