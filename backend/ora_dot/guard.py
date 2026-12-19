@@ -445,6 +445,11 @@ def _expand(token: str) -> str:
         # this, `Get-ChildItem $HOME\project` looked like an
         # uncheckable run-time path (screenshot 2026-12-18 20:31).
         env = {k.lower(): v for k, v in os.environ.items()}
+        if name.lower() in ("_", "psitem"):
+            # Pipeline automatic variable hai, env var nahi —
+            # expand karne se $_\..\secret jaisa traversal token
+            # dynamic hi nahi lagta tha aur wall se nikal jata tha.
+            return m.group(0)
         if name.lower() == "home":
             return (env.get("home") or env.get("userprofile")
                     or os.path.expanduser("~"))
@@ -541,6 +546,77 @@ def _dynamic_expansions(token: str,
     return out
 
 
+_TRAVERSAL = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+_PIPELINE_VARS = {"_", "psitem"}
+
+
+def _pipeline_derived_vars(command: str,
+                           literals: dict[str, list[str]]
+                           ) -> set[str]:
+    """Variables whose EVERY assignment comes only from the pipeline
+    item itself: `$p = $_.FullName`, `$name = $_.Name`,
+    `$p = Join-Path $_.FullName 'engine'`, `"$base\\$name"` chains.
+
+    2026-12-18 23:37 red: `(Get-ChildItem ... | ForEach-Object
+    { $p = $_.FullName; Get-Content $p\\x.py })` refused as a
+    run-time path, halanke source listing pehle hi wall se guzar
+    chuki thi aur $p usi ke andar ka path hai. Aisi variable read
+    step me $_ jaisi hi hai. Koi aur assignment (`$p = Get-Content
+    ...`, `$p += ...`, `..` traversal wala RHS) variable ko poison
+    kar deta hai — phir refusal barkarar."""
+    derived: set[str] = set()
+    poisoned: set[str] = set()
+    text = str(command or "")
+    for m in _ASSIGN_RE.finditer(text):
+        name, op = m.group(1).lower(), m.group(2)
+        rest = text[m.end():]
+        rhs = re.split(r"[;|\n]", rest, maxsplit=1)[0].strip()
+        rhs = rhs.rstrip("}").strip()
+        names = [n.lower() for n in
+                 re.findall(r"\$([A-Za-z_]\w*)", rhs)]
+        # Quoted literals aur variable/property hisse hatao; peeche
+        # sirf Join-Path, uske flags, bracket/comma bache to RHS
+        # pipeline se hi bana hai, koi chhupa command nahi.
+        skeleton = _LITERAL_RE.sub("", rhs)
+        skeleton = re.sub(r"\$[A-Za-z_]\w*(?:\.\w+)*", "", skeleton)
+        skeleton = re.sub(r"(?i)\bjoin-path\b|-(?:path|childpath)\b",
+                          "", skeleton)
+        ok = (op == "=" and name not in poisoned
+              and not _TRAVERSAL.search(rhs) and "`" not in rhs
+              and any(n in _PIPELINE_VARS or n in derived
+                      for n in names)
+              and all(n in _PIPELINE_VARS or n in derived
+                      or n in literals for n in names)
+              and not re.search(r"[A-Za-z]", skeleton))
+        if ok:
+            derived.add(name)
+        else:
+            poisoned.add(name)
+            derived.discard(name)
+    return derived
+
+
+def _is_pipeline_path(token: str, literals: dict[str, list[str]],
+                      derived: set[str]) -> bool:
+    """Dynamic path token jo sirf pipeline item / usse bane
+    variable / literal variable se bana hai, bina `..` traversal
+    ke. Source listing wall-checked hai, isliye read step me ye
+    $_ wali chhoot ke layak hai; mutate step par nahi."""
+    t = token.strip().strip("\"'")
+    if _TRAVERSAL.search(t) or "`" in t:
+        return False
+    # $($_.FullName) / $($p) property print hai, chhupa command
+    # nahi; koi aur $(...) bache to run-time hi hai.
+    t = re.sub(r"\$\(\s*\$[A-Za-z_]\w*(?:\.\w+)*\s*\)", "", t)
+    if "$(" in t:
+        return False
+    names = [n.lower() for n in re.findall(r"\$([A-Za-z_]\w*)", t)]
+    return bool(names) and \
+        any(n in _PIPELINE_VARS or n in derived for n in names) and \
+        all(n in _PIPELINE_VARS or n in derived or n in literals
+            for n in names)
+
+
 def _is_dynamic_path(token: str) -> bool:
     """A path-like token that still holds an unresolved variable or a
     command substitution after expansion: its real value only exists
@@ -561,11 +637,13 @@ def _variants(token: str) -> list[str]:
 
 
 def _scope_step(settings, step: str, cwd: Path, depth: int,
-                literals: dict[str, list[str]] | None = None
+                literals: dict[str, list[str]] | None = None,
+                derived: set[str] | None = None
                 ) -> tuple[dict | None, Path]:
     inner = _unwrap(step) if depth < 4 else None
     if inner is not None:
-        return _scope_text(settings, inner, cwd, depth + 1)
+        return _scope_text(settings, inner, cwd, depth + 1,
+                           literals, derived)
     word, args = _first_word(step)
     # A read-only pipeline printing each item it was handed
     # (`Get-ChildItem ... | ForEach-Object { Write-Host
@@ -577,7 +655,8 @@ def _scope_step(settings, step: str, cwd: Path, depth: int,
     seen: set[str] = set()
     for tok in _tokens(step):
         if _is_dynamic_path(tok):
-            if read_step and ("$_" in tok or "$PSItem" in tok):
+            if read_step and _is_pipeline_path(
+                    tok, literals or {}, derived or set()):
                 continue
             expansions = _dynamic_expansions(tok, literals or {})
             if expansions is None:
@@ -616,12 +695,17 @@ def _scope_step(settings, step: str, cwd: Path, depth: int,
     return None, cwd
 
 
-def _scope_text(settings, command: str, cwd: Path, depth: int
+def _scope_text(settings, command: str, cwd: Path, depth: int,
+                literals: dict[str, list[str]] | None = None,
+                derived: set[str] | None = None
                 ) -> tuple[dict | None, Path]:
-    literals = _literal_assignments(command)
+    literals = {**(literals or {}),
+                **_literal_assignments(command)}
+    derived = (derived or set()) | _pipeline_derived_vars(
+        command, literals)
     for step in split_chain(command):
         refusal, cwd = _scope_step(settings, step, cwd, depth,
-                                   literals)
+                                   literals, derived)
         if refusal is not None:
             return refusal, cwd
     return None, cwd
