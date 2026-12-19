@@ -627,8 +627,75 @@ def verify_reply(reply: str, actions) -> tuple[str, list[dict]]:
     return "\n".join(out_lines), claims
 
 
+# File-truth claims (2026-12-18 comparator incident): the guard only
+# knew English first-person claims ("I saved ..."), so a Hinglish /
+# status claim — "comparator.py save ho gaya (B3 CODE EXISTS)" —
+# sailed through when the card had actually written billing.py, and
+# Dot then read its own invented file. A named file + a done-word
+# (either order) now needs a matching ok write/read/list result for
+# THAT filename in this turn (approval_status rows expand too).
+_FILE_NAME_RE = re.compile(
+    r"([A-Za-z0-9_.\-]+\.[A-Za-z0-9]{1,8})\b")
+_FILE_DONE_RE = re.compile(
+    r"(save ho gaya|save hua|save kar diya|ban gaya|bana diya|"
+    r"likh diya|code exists|executed|created|written|saved)",
+    re.IGNORECASE)
+_FILE_NOT_CLAIM_RE = re.compile(
+    r"(nahi|banana|banayega|banega|hoga|padega|karna hai|pending|"
+    r"will|plan)",
+    re.IGNORECASE)
+_FILE_PROOF_TOOLS = ("write_file", "save_document", "save_note",
+                     "read_file", "list_dir")
+
+
+def _file_claim_proven(name: str, actions) -> bool:
+    want = name.lower()
+    for a in _ok_actions(actions):
+        args = a.get("args") or {}
+        result = a.get("result") or {}
+        if a.get("tool") == "shell":
+            # A shell step proves only the file it actually named.
+            hay = (str(args.get("command") or "") + " "
+                   + str(result.get("stdout") or "")).lower()
+            if want in hay:
+                return True
+            continue
+        if a.get("tool") not in _FILE_PROOF_TOOLS:
+            continue
+        for raw in (args.get("path"), result.get("path")):
+            if raw and str(raw).replace("\\", "/").rsplit(
+                    "/", 1)[-1].lower() == want:
+                return True
+        for entry in result.get("entries") or []:
+            if str(entry).rstrip("/").lower() == want:
+                return True
+    return False
+
+
+def _file_claim_check(sentence: str, actions, claims: list):
+    """Rewritten sentence for an unproven named-file claim, else None."""
+    if not _FILE_DONE_RE.search(sentence or ""):
+        return None
+    if _FILE_NOT_CLAIM_RE.search(sentence or ""):
+        return None
+    for m in _FILE_NAME_RE.finditer(sentence or ""):
+        name = m.group(1)
+        if _file_claim_proven(name, actions):
+            continue
+        claims.append({"sentence": sentence,
+                       "verb": f"file-claim:{name}",
+                       "outcome": "rewritten"})
+        return (f"{name} abhi disk par verify nahi hua — is turn ke "
+                f"tool result me uska save/read proof nahi hai, "
+                f"isliye save hone ka claim nahi kar sakta.")
+    return None
+
+
 def _verify_unit(sentence: str, actions, claims: list) -> str:
     """One sentence (or clause): its text after verification."""
+    rewritten = _file_claim_check(sentence, actions, claims)
+    if rewritten is not None:
+        return rewritten
     if _HIDDEN_BROWSER_RE.search(sentence):
         claims.append({"sentence": sentence, "verb": "hidden-browser",
                        "outcome": "reframed"})

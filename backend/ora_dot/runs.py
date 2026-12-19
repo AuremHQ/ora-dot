@@ -211,14 +211,17 @@ class Run:
             })
             return len(self.tool_trace) - 1
 
-    def trace_finish(self, index: int, ok: bool, error: str | None = None) -> None:
+    def trace_finish(self, index: int, ok: bool, error: str | None = None,
+                     status: str | None = None) -> None:
         """Mark a traced call done or failed (failed keeps the plain
-        error, truncated — never a result dump)."""
+        error, truncated — never a result dump). status="missing"
+        is a file that does not exist yet: quiet, with its note."""
         with self._lock:
             if 0 <= index < len(self.tool_trace):
                 entry = self.tool_trace[index]
-                entry["status"] = "done" if ok else "failed"
-                entry["error"] = (error or "")[:200] if not ok else None
+                entry["status"] = status or ("done" if ok else "failed")
+                entry["error"] = ((error or "")[:200]
+                                  if entry["status"] != "done" else None)
 
     # -- stage ------------------------------------------------------------
     def set_stage(self, stage: str) -> None:

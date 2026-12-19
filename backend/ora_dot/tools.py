@@ -926,6 +926,17 @@ def _read_file(db: Database, settings: Settings, args: dict) -> dict:
         return {"ok": False, "error": "path cannot be resolved"}
     if _is_protected(settings, path):
         return {"ok": False, "error": "this file is never readable through tools"}
+    if not path.is_file():
+        # Missing is not a crash (2026-12-18 comparator incident):
+        # Dot read a file it had only claimed to save, and the raw
+        # Errno landed on screen in red. Say the plain truth and
+        # the next step; the trace shows a quiet "not created yet".
+        return {"ok": False, "missing": True, "path": str(path),
+                "error": f"file does not exist yet: {path} — it has "
+                         f"not been created. Create it with "
+                         f"write_file first, then read it. Never "
+                         f"claim a file exists without a write/read "
+                         f"result for that exact path."}
     try:
         content = path.read_text(encoding="utf-8")
     except (OSError, ValueError) as e:
@@ -951,9 +962,20 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
         return {"ok": False, "error": "path cannot be resolved"}
     if _is_protected(settings, path):
         return {"ok": False, "error": "this file is never writable through tools"}
+    content = str(args.get("content", ""))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(str(args.get("content", "")), encoding="utf-8")
+        path.write_text(content, encoding="utf-8")
+        # Verify on disk before anyone may say "save ho gaya"
+        # (2026-12-18 comparator incident): size + exact bytes
+        # read back. A mismatch is a failed write, never ok.
+        on_disk = path.read_bytes()
+        if on_disk != content.encode("utf-8"):
+            return {"ok": False, "path": str(path),
+                    "error": f"write verify failed for {path}: "
+                             f"{len(on_disk)} bytes on disk, "
+                             f"{len(content.encode('utf-8'))} expected "
+                             f"— the file was NOT saved correctly"}
         # Autonomy A1 call-site: artifact auto-save + ledger.
         # Flags OFF / kill-switch par kuch save nahi hota; personal
         # aur chat is raaste se kabhi nahi jate (kind=file fixed).
@@ -961,10 +983,11 @@ def _write_file(db: Database, settings: Settings, args: dict) -> dict:
             from . import autonomy_wiring
             autonomy_wiring.save_tool_artifact(
                 db, settings.data_dir / "autonomy", "tool-write",
-                path.name, str(args.get("content", "")), kind="file")
+                path.name, content, kind="file")
         except Exception:
             pass  # auto-save kabhi asal write ko fail nahi karega
-        return {"ok": True, "path": str(path), "bytes": len(str(args.get("content", "")))}
+        return {"ok": True, "path": str(path),
+                "bytes": len(on_disk), "verified": True}
     except (OSError, ValueError) as e:
         return {"ok": False, "error": f"cannot write {path}: {e}"}
 
@@ -1075,13 +1098,25 @@ def _approval_status(db: Database, settings: Settings,
             status = "executed" if ap["result_ok"] else "failed"
         raw = ap.get("result")
         res: dict = raw if isinstance(raw, dict) else {}
+        # Name the REAL target, never the file body: full content
+        # in args is what let the model call card #158 (billing.py)
+        # "comparator save ho gaya" (2026-12-18). Path + verified
+        # size only, so a claim can only name what actually ran.
+        clean_args = {k: v for k, v in (ap.get("args") or {}).items()
+                      if k not in ("content", "body")}
         entry = {"id": ap["id"], "tool": ap["tool"], "status": status,
                  "what": str(ap.get("what") or "")[:200],
-                 "args": ap.get("args") or {}}
+                 "args": clean_args}
         if status == "executed":
-            entry["result"] = str(
-                res.get("stdout") or res.get("message")
-                or res.get("path") or "ok")[:300]
+            if res.get("path"):
+                entry["result"] = (
+                    f"{res['path']} ({res.get('bytes', '?')} bytes"
+                    f"{', verified on disk' if res.get('verified') else ''})"
+                )[:300]
+            else:
+                entry["result"] = str(
+                    res.get("stdout") or res.get("message")
+                    or "ok")[:300]
         elif status == "failed":
             entry["error"] = str(res.get("error") or "failed")[:300]
         out.append(entry)

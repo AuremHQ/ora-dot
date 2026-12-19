@@ -2146,7 +2146,8 @@ async def _run_chat_async_core(
                     gate=gate, skill=skill.name, audit_events=persist)
                 if run is not None and trace_id is not None:
                     failed, err = trace.is_failure_result(result)
-                    run.trace_finish(trace_id, not failed, err)
+                    run.trace_finish(trace_id, not failed, err,
+                                     status=trace.result_status(result))
                 _sim_after_tool_call(name, args, _sim_entry, result)
                 actions.append({"tool": name, "args": args, "result": result})
                 # v2 gate: a change without approval does not run — the
@@ -2573,7 +2574,9 @@ async def _run_chat_async_core(
                         actor=actor, gate=gate, audit_events=persist)
                     if run is not None and rtrace_id is not None:
                         failed, err = trace.is_failure_result(rresult)
-                        run.trace_finish(rtrace_id, not failed, err)
+                        run.trace_finish(
+                            rtrace_id, not failed, err,
+                            status=trace.result_status(rresult))
                     _sim_after_tool_call(rname, rargs, _rsim_entry,
                                          rresult)
                     actions.append({"tool": rname, "args": rargs,
