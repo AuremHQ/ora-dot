@@ -102,11 +102,23 @@ def build_arch_facts(data: dict) -> str:
         "(scan/lint/schema/probe) ke baad naya skill register karta "
         "hai; gate fail to nahi."
     )
+    gate_mode = data.get("gate_mode") or ""
+    if gate_mode == "run-everything":
+        approvals_txt = (
+            "AUTO (gate=run-everything): shell/write bina card khud "
+            "chalte hain, approve mat mango; hard gates (delete, "
+            "save, credential, public, payment) par card aayega")
+    elif gate_mode:
+        approvals_txt = (
+            f"gate={gate_mode}: mutation/change par approval card "
+            "aayega")
+    else:
+        approvals_txt = "approval card ke baad hi chalte hain"
     lines.append(
         f"Approvals: mutation/change wale tools "
-        f"({len(data.get('mutating_tools') or [])}) approval card ke "
-        f"baad hi chalte hain; read tools "
-        f"({len(data.get('read_tools') or [])}) bina card chalte hain."
+        f"({len(data.get('mutating_tools') or [])}) {approvals_txt}; "
+        f"read tools ({len(data.get('read_tools') or [])}) bina card "
+        f"chalte hain."
     )
     lines.append(
         "External agents (Muse, Claude) Dot ke bahar hain unless "
@@ -154,7 +166,12 @@ def collect_live(db, settings, registry=None) -> dict:
         ]
     except Exception:  # noqa: BLE001
         connectors = []
+    try:
+        gate_mode = gates.get_autonomy_mode(db)
+    except Exception:  # noqa: BLE001
+        gate_mode = ""
     return {
+        "gate_mode": gate_mode,
         "bots": roster,
         "default_model": getattr(settings, "model", ""),
         "main_bot_id": bots_mod.MAIN_BOT_ID,
