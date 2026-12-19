@@ -2979,14 +2979,27 @@ async def run_chat_async(*args, **kwargs) -> dict:
     switch OFF sach), end par detailed report system banata hai.
     "dot status" state se jawab deta hai, "dot resume [id]" bacha
     kaam wahi se chalata hai. Purana loose state (bina acceptance
-    specs) purane Phase 4 raaste par hi rehta hai."""
+    specs) purane Phase 4 raaste par hi rehta hai.
+
+    Auto-detect: bada task (multi-step/build/fix-all/continue-till-
+    done) bina "mission:" bole bhi pehchana jata hai — deterministic
+    heuristic, detection par model call nahi — checklist khud banti
+    hai aur mission end tak khud chalta hai. Chhoti chat/sawaal par
+    planner nahi chalta. "no mission"/rok par kabhi mission nahi
+    (active mission par bhi us turn normal chat, state as-is).
+    Auto-detect par pehle se active mission ho to naya plan uspar
+    overwrite nahi hota, wahi mission aage chalta hai."""
     persist0 = kwargs.get("persist", True)
     actor0 = kwargs.get("actor", "ora-dot")
     if (persist0 and len(args) >= 4 and not kwargs.get("member_ctx")
             and actor0 not in ("schedule", "browser-agent")):
         db0, settings0, adapter0, message0 = args[:4]
         state_path = mission_budget.state_path_for(settings0)
-        _cmd = mission_wire.command_kind(message0)
+        _detect = mission_wire.detect_mission(message0)
+        _cmd = ((_detect["decision"], _detect["goal"])
+                if _detect["decision"] in ("status", "resume",
+                                           "start") else None)
+        _opt_out = _detect["source"] == "opt_out"
         _root0 = mission_wire.root_for(settings0)
         _wire_state, _wire_error = None, None
         try:
@@ -2996,8 +3009,18 @@ async def run_chat_async(*args, **kwargs) -> dict:
         _wire_active = bool(
             _wire_state and mission_wire.is_wireable(_wire_state)
             and mission_budget.is_active(_wire_state))
-        if _cmd or _wire_active or mission_budget.is_active(
-                mission_budget.read_state(state_path)):
+        _loose_active = mission_budget.is_active(
+            mission_budget.read_state(state_path))
+        if (_detect["source"] == "auto"
+                or _detect.get("via") == "phrase") and (
+                _wire_active or _loose_active):
+            # Bada message / "mission chalao", par mission pehle se
+            # active hai: naya plan overwrite nahi, wahi mission
+            # end tak chalega. Sirf "mission: <naya goal>" explicit
+            # naya plan mangta hai (active ho to exact error).
+            _cmd = None
+        if not _opt_out and (_cmd or _wire_active
+                             or _loose_active):
             cid0 = args[4] if len(args) > 4 else kwargs.get(
                 "conversation_id")
             bot0 = kwargs.get("bot")
@@ -3086,8 +3109,20 @@ async def run_chat_async(*args, **kwargs) -> dict:
                               _wire_out.get("detailed_report"),
                           "verify": [v.get("status") for v in
                                      _wire_out.get("verify") or []],
-                          "boot": _wire_out.get("boot")}
+                          "boot": _wire_out.get("boot"),
+                          "auto_detect": {
+                              "source": _detect["source"],
+                              "reason": _detect["reason"],
+                              "score": _detect["score"],
+                              "signals": _detect["signals"]}}
                 reply = _wire_out["reply"]
+                if _detect["source"] == "auto" and \
+                        _wire_out["status"] != "failed":
+                    reply = ("Mission auto-detect: bada task "
+                             "pehchana ("
+                             + ", ".join(_detect["signals"])
+                             + ") — checklist khud bani, end tak "
+                               "khud chalega.\n\n" + reply)
                 last = collected.get("last") or {}
             else:
                 report = await mission_budget.run_self_continue(
@@ -3101,6 +3136,12 @@ async def run_chat_async(*args, **kwargs) -> dict:
                         report["status"] in ("budget_exhausted",
                                              "escalated_no_progress"):
                     reply = last["reply"] + "\n\n" + report["reply"]
+            if "auto_detect" not in report:
+                report = {**report, "auto_detect": {
+                    "source": _detect["source"],
+                    "reason": _detect["reason"],
+                    "score": _detect["score"],
+                    "signals": _detect["signals"]}}
             save_message(db0, cid, "assistant", reply)
             result = {"actions": [], "skill": "mission",
                       "citations": [], "citations_invalid": [],

@@ -29,11 +29,16 @@ hard gates executor turn ke andar as-is (approval card aaye to
 mission blocked_on_user rukta hai), colours untouched, downloads
 nahi, Qwen4/model choice caller ki as-is, autonomy AUTO as-is.
 
-Sach wali seema: mission tabhi shuru hota hai jab user saaf bole
-("mission: ...", "goal: ...", "/mission ...") ya .dot/state.json
-me active mission pehle se ho. Har aam chat par planner call nahi
-chalti (Qwen slow hai, galat trigger ka risk) — auto-detect abhi
-nahi hai, ye jaan-boojh kar bachi hui list me hai.
+Auto-detect (detect_mission): bada task khud pehchana jata hai —
+deterministic heuristic, detection par model call NAHI (Qwen slow
+hai). Multi-step / build / fix-all / continue-till-done signals ka
+score threshold paar kare to planner checklist khud banti hai aur
+mission end tak khud chalta hai; user ko "mission:" bolna ya
+"continue" kehna nahi padta. Chhoti chat, sirf sawaal, ek file
+padhna, samjhna = normal chat, planner nahi chalta. User
+"mission:" bole to hamesha mission; "no mission" / rok bole to
+kabhi nahi (rok explicit se bhi upar hai, active mission par bhi
+us turn mission nahi chalta, state as-is rehta hai).
 """
 
 from __future__ import annotations
@@ -113,6 +118,234 @@ def command_kind(message: str) -> tuple[str, str] | None:
     if m and m.group(1).strip():
         return ("start", m.group(1).strip())
     return None
+
+
+# ---------------------------------------------------------------------------
+# Auto-detect: bada task khud pehchano, chhoti chat par planner nahi
+# ---------------------------------------------------------------------------
+# Deterministic heuristic — detection par model call kabhi nahi.
+# Score >= 3 = mission. Ek bada signal akela kaafi hai
+# (continue-till-done / fix-all / badi cheez build = 3); chhote
+# signals jud kar threshold paar karte hain. Galat trigger rokne ke
+# guard score se upar hain: rok/no-mission, sirf sawaal/samjhna,
+# sirf padhna — ye normal chat hi rehte hain.
+
+_OPT_OUT_RES = [re.compile(p, re.IGNORECASE) for p in (
+    r"\bno\s+mission\b", r"\bnot\s+a\s+mission\b",
+    r"\bmission\s+(mat|nahi|na|band|rok|stop)\b",
+    r"\bbina\s+mission\b", r"\bwithout\s+(a\s+)?mission\b",
+    r"\b(planner|checklist)\s+mat\b",
+    r"\bsirf\s+jawab\b", r"\bjust\s+answer\b",
+    r"\bnormal\s+chat\b",
+    r"\brok\s+do\b", r"\bruk\s+jao\b", r"\bband\s+kar\s+do\b",
+    r"\bstop\s+(it|karo|please)\b",
+    r"^\s*(rok|ruk|stop|band\s+karo)[.! ]*$",
+)]
+
+_EXPLICIT_PHRASE_RE = re.compile(
+    r"\bmission\s+(shuru|start|chalao|banao|begin|mode)\b",
+    re.IGNORECASE)
+
+_CONTINUE_RES = [re.compile(p, re.IGNORECASE | re.DOTALL) for p in (
+    r"\b(till|until)\s+(the\s+)?(end|done|complete|finished)\b",
+    r"\bend\s+tak\b", r"\bkhatam\s+hone\s+tak\b",
+    r"\bpoora\s+(khatam|complete)\s+kar",
+    r"\brukna\s+(mat|nahi)\b", r"\bbina\s+ruke\b",
+    r"\bbeech\s+mein?\s+(mat\s+)?(ruk|chhod)",
+    r"\baadha\s+mat\s+chhod",
+    r"\bjab\s+tak\b.*\b(na|nahi)\b",
+    r"\bkeep\s+going\b", r"\bdon'?t\s+stop\b",
+    r"\bcontinue\s+(karte\s+raho|karo|rakho)\b",
+    r"\bhar\s+haal\s+mein?\s+poora\b",
+    r"\bfinish\s+(it\s+)?(completely|fully)\b",
+)]
+
+_FIX_ALL_RES = [re.compile(p, re.IGNORECASE) for p in (
+    (r"\b(fix|theek|sudhar|solve|resolve)\w*\s+(karo\s+)?"
+    r"(all|everything|sab|saare|saari|sabhi)\b"),
+    (r"\b(saare|saari|sabhi|all|every|har)\b[^.!?\n]{0,60}"
+    r"\b(fix|theek|sudhar|solve|resolve|pass|green)\b"),
+    (r"\b(poora|poori|whole|entire|full)\s+"
+    r"(project|repo|app|website|system|codebase)\b[^.!?\n]{0,40}"
+    r"\b(fix|theek|sudhar|banao|build|check|audit|test|deploy|live)\b"),
+    (r"\b(fix|theek|audit|check|test|banao|build|deploy)\w*\b"
+    r"[^.!?\n]{0,40}\b(poora|poori|whole|entire|full)\s+"
+    r"(project|repo|app|website|system|codebase)\b"),
+    r"\bsab\s+kuch\s+(fix|theek|banao|kar\s+do)\b",
+)]
+
+_BUILD_VERB_RE = re.compile(
+    r"\b(banao|bana\s+do|bana\s+sakte|banana\s+hai|banani\s+hai|"
+    r"build|create|develop)\b", re.IGNORECASE)
+_BIG_NOUN_RE = re.compile(
+    r"\b(website|web\s*app|app|application|dashboard|platform|"
+    r"system|portal|software|game|tool)\b", re.IGNORECASE)
+_MEDIUM_NOUN_RE = re.compile(
+    r"\b(api|backend|frontend|feature|page|form|login|signup|"
+    r"database|script|bot)\b", re.IGNORECASE)
+_SMALL_SCOPE_RE = re.compile(
+    r"\b(chhoti|chhota|chhoti\s+si|small|tiny|sirf\s+ek|ek\s+page|"
+    r"one\s+page|hello|demo|sample|example)\b", re.IGNORECASE)
+_SEQUENCE_RE = re.compile(
+    r"\bpehle\b.*\bphir\b|\bfirst\b.*\bthen\b|\buske\s+baad\b|"
+    r"\bstep\s+by\s+step\b|\bek\s+ek\s+karke\b|\bphase\s+(mein?|wise)\b",
+    re.IGNORECASE | re.DOTALL)
+_REFACTOR_RE = re.compile(
+    r"\b(refactor|migrate|migration|rewrite|overhaul)\b|"
+    r"\bdobara\s+banao\b|\bnaye\s+sire\s+se\b", re.IGNORECASE)
+
+# Action verb groups (imperative-leaning, taaki "fix kaise hota hai"
+# jaisa sawaal action na gine).
+_ACTION_GROUPS = [(name, re.compile(p, re.IGNORECASE)) for name, p in (
+    ("build", r"\b(banao|bana\s+do|banana\s+hai|build|create|develop)\b"),
+    ("fix", (r"\bfix\s+(karo|kar|it|all|the|this)\b|"
+            r"\btheek\s+(karo|kar\s+do)\b|\bsudharo\b|\bsolve\s+karo\b")),
+    ("test", (r"\btest\s+(karo|chalao|karke|bhi)\b|\brun\s+tests?\b|"
+             r"\bverify\s+karo\b|\bcheck\s+karo\b")),
+    ("deploy", r"\bdeploy\b|\blive\s+karo\b|\bpublish\s+karo\b"),
+    ("write", r"\b(likho|likh\s+do|write)\b"),
+    ("add", r"\b(jodo|add\s+karo|lagao|integrate)\b"),
+    ("remove", r"\b(hatao|remove\s+karo|delete\s+karo)\b"),
+    ("update", r"\b(update\s+karo|badlo|change\s+karo)\b"),
+    ("audit", r"\b(audit\s+karo|review\s+karo)\b"),
+    ("report", r"\breport\s+(do|banao|dena)\b"),
+)]
+
+_INFO_QUESTION_RE = re.compile(
+    r"\b(kaise|kyun|kab|kahan|kaun|kitna|kitni)\b|"
+    r"\bhow\s+(to|does|do|much|many)\b|"
+    r"\bwhat\s+(is|are|does)\b|\bwhy\b|\bwhen\b|\bwhere\b|\bwho\b|"
+    r"\bkya\s+(hota|hai|matlab)\b", re.IGNORECASE)
+# "is/are/can" yahan nahi: Hinglish me "is error ko fix karo" ka
+# "is" sawaal nahi hai; English sawaal "?" se pakda jata hai.
+_QUESTION_START_RE = re.compile(
+    r"^\s*(kya|kaise|kyun|kab|kahan|kaun|kitna|what|how|why|when|"
+    r"where|which|who)\b", re.IGNORECASE)
+_READ_RE = re.compile(
+    r"\b(padho|padh\s+kar|padh\s+ke|read\s+(karo|kar|this|the)|"
+    r"summary|summarize|dekho\s+aur\s+batao)\b", re.IGNORECASE)
+_EXPLAIN_RE = re.compile(
+    r"\b(samjhao|samjha\s+do|explain|matlab\s+batao|meaning)\b",
+    re.IGNORECASE)
+
+
+def _any(patterns, text: str) -> bool:
+    return any(p.search(text) for p in patterns)
+
+
+def detect_mission(message: str) -> dict:
+    """Mission chalana hai ya normal chat — deterministic faisla,
+    model call nahi.
+
+    Returns {decision: start|status|resume|normal,
+    source: explicit|auto|opt_out|question|small|chat|command,
+    goal, reason, score, signals}.
+
+    Order pakka hai: status/resume command, phir rok/no-mission
+    (kabhi nahi — explicit mission: se bhi upar), phir explicit
+    mission: (hamesha), phir bada-task score, guards ke saath.
+    """
+    text = (message or "").strip()
+    lower = text.lower()
+    base = {"decision": "normal", "source": "chat", "goal": "",
+            "reason": "", "score": 0, "signals": [], "via": ""}
+    if not text:
+        return {**base, "source": "small", "reason": "khali message"}
+    cmd = command_kind(text)
+    if cmd and cmd[0] in ("status", "resume"):
+        return {**base, "decision": cmd[0], "source": "command",
+                "goal": cmd[1], "reason": f"{cmd[0]} command"}
+    if _any(_OPT_OUT_RES, lower):
+        return {**base, "source": "opt_out",
+                "reason": "user ne no mission / rok bola"}
+    if cmd and cmd[0] == "start":
+        return {**base, "decision": "start", "source": "explicit",
+                "goal": cmd[1], "via": "command",
+                "reason": "user ne mission:/goal: bola"}
+    question = text.endswith("?") or bool(
+        _QUESTION_START_RE.search(lower))
+    if _EXPLICIT_PHRASE_RE.search(lower) and not (
+            question and _INFO_QUESTION_RE.search(lower)):
+        return {**base, "decision": "start", "source": "explicit",
+                "goal": text, "via": "phrase",
+                "reason": "user ne mission shuru/chalao bola"}
+
+    words = re.findall(r"\w+", lower, flags=re.UNICODE)
+    actions = [name for name, rx in _ACTION_GROUPS
+               if rx.search(lower)]
+    signals: list[str] = []
+    score = 0
+
+    def add(name: str, points: int) -> None:
+        nonlocal score
+        signals.append(name)
+        score += points
+
+    if _any(_CONTINUE_RES, lower) and (actions or len(words) >= 6):
+        add("continue_till_done", 3)
+    if _any(_FIX_ALL_RES, lower):
+        add("fix_all", 3)
+    if _BUILD_VERB_RE.search(lower):
+        if _BIG_NOUN_RE.search(lower):
+            # Chhoti/demo scope wali build akeli mission nahi.
+            add("build_big", 1 if _SMALL_SCOPE_RE.search(lower)
+                else 3)
+        elif _MEDIUM_NOUN_RE.search(lower):
+            add("build_medium", 2)
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    enumerated = sum(1 for ln in lines
+                     if re.match(r"\s*(?:[-*•]|\d+[.)])\s+", ln))
+    if enumerated >= 3 and actions:
+        add("multi_step_list", 3)
+    elif enumerated == 2 and actions:
+        add("multi_step_list", 2)
+    elif _SEQUENCE_RE.search(lower) and actions:
+        add("multi_step_sequence", 2)
+    commas = text.count(",")
+    if actions and commas >= 3 and len(words) >= 12:
+        add("many_deliverables", 2)
+    elif actions and commas == 2 and len(words) >= 14:
+        add("many_deliverables", 1)
+    if len(actions) >= 3:
+        add("multi_action", 2)
+    elif len(actions) == 2:
+        add("multi_action", 1)
+    if _REFACTOR_RE.search(lower):
+        add("refactor_migrate", 2)
+    if re.search(r"\b(test|verify|proof|evidence)\b", lower) and \
+            re.search(r"\b(report|proof|evidence|batao|dikhao)\b",
+                      lower):
+        add("verify_report", 1)
+    if actions and len(words) >= 70:
+        add("long_spec", 2)
+    elif actions and len(words) >= 35:
+        add("long_spec", 1)
+
+    # Guards: sirf sawaal/samjhna/padhna kabhi mission nahi, chahe
+    # bade shabd aa jayein — jab tak asal build/fix order na ho.
+    doing = {"build", "fix", "deploy", "add", "remove", "update"}
+    read_only = bool(_READ_RE.search(lower)) and not (
+        doing & set(actions))
+    explain_only = bool(_EXPLAIN_RE.search(lower)) and not (
+        {"build", "fix", "deploy"} & set(actions))
+    info_question = question and bool(
+        _INFO_QUESTION_RE.search(lower)) and not (
+        {"continue_till_done", "fix_all"} & set(signals))
+
+    if score >= 3 and not (read_only or explain_only
+                           or info_question):
+        return {**base, "decision": "start", "source": "auto",
+                "goal": text, "score": score, "signals": signals,
+                "reason": "bada task signals: "
+                          + ", ".join(signals)}
+    if read_only or explain_only or info_question or question:
+        source, reason = "question", "sirf sawaal/padhna/samjhna"
+    elif len(words) <= 12:
+        source, reason = "small", "chhota message, bada signal nahi"
+    else:
+        source, reason = "chat", "bada-task threshold paar nahi"
+    return {**base, "source": source, "reason": reason,
+            "score": score, "signals": signals}
 
 
 def root_for(settings) -> Path:
