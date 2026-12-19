@@ -1593,14 +1593,21 @@ async def _run_chat_async_core(
         if bits:
             context_parts.append(" ".join(bits))
     if rag_mode:
-        docs = documents.list_documents(db)[:30]
+        # Docs list sirf document/RAG mode me jati hai, har turn nahi
+        # (review 2026-12-18). Newest 10 + total count; purana doc
+        # list me na ho to bhi search se milega — safety line lazmi.
+        docs = documents.list_documents(db, limit=10)
         if docs:
+            total_docs = documents.count_documents(db)
             lines = "\n".join(
                 f"- [{d['id']}] {d['title']} ({d['path']})" for d in docs
             )
             context_parts.append(
-                "Documents in the store — use search_documents to find "
-                "one, read_file to read it:\n" + lines
+                f"Documents in the store (newest {len(docs)} of "
+                f"{total_docs}) — use search_documents to find one, "
+                "read_file to read it. Not in this list does NOT mean "
+                "it does not exist. Search search_documents first:\n"
+                + lines
             )
     if not _member:
         # Vision link (2026-12-16): attached image asal me tool tak
@@ -1616,15 +1623,20 @@ async def _run_chat_async_core(
             if _vision_block:
                 context_parts.append(_vision_block)
     if not _member and skill.name in ("notes-organize", "workspace-plan"):
-        note_rows = notes.list_notes(db)[:30]
+        # Notes list sirf notes skills me jati hai, har turn nahi.
+        note_rows = notes.list_notes(db, limit=10)
         if note_rows:
+            total_notes = notes.count_notes(db)
             lines = "\n".join(
                 f"- [{n['id']}] {n['title']}"
                 + (f" (tags: {n['tags']})" if n["tags"] else "")
                 for n in note_rows
             )
             context_parts.append(
-                "Notes — use search_notes to find one:\n" + lines
+                f"Notes (newest {len(note_rows)} of {total_notes}) — "
+                "use search_notes to find one. Not in this list does "
+                "NOT mean it does not exist. Search search_notes "
+                "first:\n" + lines
             )
     if context_parts:
         system_prompt += "\n\n" + "\n\n".join(context_parts)

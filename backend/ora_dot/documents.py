@@ -265,13 +265,27 @@ def get_document(db: Database, doc_id: int) -> dict | None:
     return doc
 
 
-def list_documents(db: Database) -> list[dict]:
-    """All documents, newest first (rows only — no file reads)."""
-    rows = db.query(
+def list_documents(db: Database, limit: int | None = None) -> list[dict]:
+    """Documents, newest first (rows only — no file reads).
+
+    limit caps the rows in SQL (the per-turn context list uses 10);
+    None keeps the old all-rows behaviour for other callers.
+    """
+    sql = (
         "SELECT id, title, path, managed, created_at, updated_at"
         " FROM documents ORDER BY id DESC"
     )
+    if limit is not None:
+        rows = db.query(sql + " LIMIT ?", (int(limit),))
+    else:
+        rows = db.query(sql)
     return [row_to_dict(r) for r in rows]
+
+
+def count_documents(db: Database) -> int:
+    """Total document count (cheap COUNT(*), for "showing 10 of N")."""
+    rows = db.query("SELECT COUNT(*) AS n FROM documents")
+    return int(rows[0]["n"]) if rows else 0
 
 
 def _like_escape(word: str) -> str:

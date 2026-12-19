@@ -103,10 +103,25 @@ def get_note(db: Database, note_id: int) -> dict | None:
     return row_to_dict(row) if row is not None else None
 
 
-def list_notes(db: Database) -> list[dict]:
-    """All notes, newest first."""
-    rows = db.query("SELECT * FROM notes ORDER BY id DESC")
+def list_notes(db: Database, limit: int | None = None) -> list[dict]:
+    """Notes, newest first.
+
+    limit caps the rows in SQL (the per-turn context list uses 10);
+    None keeps the old all-rows behaviour for other callers.
+    """
+    if limit is not None:
+        rows = db.query(
+            "SELECT * FROM notes ORDER BY id DESC LIMIT ?", (int(limit),)
+        )
+    else:
+        rows = db.query("SELECT * FROM notes ORDER BY id DESC")
     return [row_to_dict(r) for r in rows]
+
+
+def count_notes(db: Database) -> int:
+    """Total note count (cheap COUNT(*), for "showing 10 of N")."""
+    rows = db.query("SELECT COUNT(*) AS n FROM notes")
+    return int(rows[0]["n"]) if rows else 0
 
 
 def search_notes(db: Database, query: str) -> list[dict]:
