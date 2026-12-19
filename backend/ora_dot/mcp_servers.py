@@ -33,6 +33,7 @@ import os
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -244,7 +245,7 @@ def list_servers(settings: Settings) -> list[dict]:
 # version exact pinned hai, tools mcp__<server>__<tool> namespace me
 # aate hain, result RESULT_CAP se capped hai, aur native Dot tools
 # (shell/browser/files/memory/vision/web_search) duplicate nahi hote.
-_PRESETS = (
+_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "time",
         "name": "time",

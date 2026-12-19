@@ -151,7 +151,8 @@ def set_flags(db: Database, conversation_id: str, pinned=None,
     row = _conversation_row(db, conversation_id)
     if row is None:
         return {"ok": False, "error": f"conversation {conversation_id} not found"}
-    sets, params = [], []
+    sets: list[str] = []
+    params: list = []
     if pinned is not None:
         sets.append("pinned = ?")
         params.append(1 if pinned else 0)

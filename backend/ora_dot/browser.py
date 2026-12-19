@@ -56,6 +56,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
 from . import audit
@@ -82,7 +83,8 @@ _BLOCKED_NETWORKS = (
 )
 
 
-def _is_blocked_address(ip: ipaddress._BaseAddress) -> bool:
+def _is_blocked_address(
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     # An IPv4-mapped / 6to4 IPv6 address reaches the embedded IPv4
     # address, so judge it by that address, not by the wrapper.
     if isinstance(ip, ipaddress.IPv6Address):
@@ -967,9 +969,9 @@ def delete_bot_sandbox(settings: Settings, bot_id: str) -> dict:
 # and the audit events do not change. The browser-use driver stays
 # behind this switch until it proves out live on a real PC.
 
-_BU_DRIVER = None  # main bot's driver (legacy alias)
+_BU_DRIVER: Any = None  # main bot's driver (legacy alias)
 _BU_CONFIG: dict = {}  # main bot's config (legacy alias)
-_BU_DRIVERS: dict[str, object] = {}
+_BU_DRIVERS: dict[str, Any] = {}
 _BU_CONFIGS: dict[str, dict] = {}
 
 

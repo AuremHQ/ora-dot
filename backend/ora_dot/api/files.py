@@ -67,8 +67,9 @@ def _resolve_servable(settings: Settings, raw_path: str) -> tuple[Path | None, s
 def download_file(path: str, request: Request):
     settings = _settings(request)
     resolved, error = _resolve_servable(settings, path)
-    if error is not None:
-        return JSONResponse({"error": error}, status_code=403)
+    if error is not None or resolved is None:
+        return JSONResponse({"error": error or "not servable"},
+                            status_code=403)
     if not resolved.is_file():
         return JSONResponse({"error": "file not found"}, status_code=404)
     return FileResponse(
@@ -82,8 +83,9 @@ def download_file(path: str, request: Request):
 def file_info(path: str, request: Request):
     settings = _settings(request)
     resolved, error = _resolve_servable(settings, path)
-    if error is not None:
-        return JSONResponse({"error": error}, status_code=403)
+    if error is not None or resolved is None:
+        return JSONResponse({"error": error or "not servable"},
+                            status_code=403)
     if not resolved.is_file():
         return {"name": resolved.name, "path": str(resolved),
                 "size_bytes": 0, "exists": False}

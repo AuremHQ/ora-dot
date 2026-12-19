@@ -44,6 +44,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from . import page_truth as _truth
@@ -105,10 +106,10 @@ def _resolve_obscura_binary(obscura_path: str) -> str:
         if not (os.path.isfile(found) and os.access(found, os.X_OK)):
             raise ObscuraError(f"obscura binary not found: {found}")
         return os.path.abspath(found)
-    found = shutil.which("obscura")
-    if not found:
+    on_path = shutil.which("obscura")
+    if not on_path:
         raise ObscuraError("obscura binary not found on PATH")
-    return found
+    return on_path
 
 
 def _check_obscura_version(binary: str) -> str:
@@ -600,8 +601,11 @@ def main() -> int:
         print(f"browser worker: playwright is not installed: {e}", file=sys.stderr)
         return 2
 
-    context = None
-    page = None
+    # Playwright objects: None until the "start" command succeeds. They are
+    # typed Any (playwright has no stubs here) so the command branches that
+    # run after start do not need a None check at every call.
+    context: Any = None
+    page: Any = None
     pw = None
     headed = False
     engine = "chromium"

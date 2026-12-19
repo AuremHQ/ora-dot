@@ -23,6 +23,7 @@ import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from .config import Settings
 
@@ -164,8 +165,8 @@ def _number(value, name: str) -> float | dict:
     return number
 
 
-def resize_image(settings: Settings, path: str, width: int,
-                 height: int) -> dict:
+def resize_image(settings: Settings, path: str, width: Any,
+                 height: Any) -> dict:
     """Resize an image with FFmpeg. Output: <data_dir>/media/images/."""
     missing = _check_ffmpeg()
     if missing:
@@ -182,15 +183,15 @@ def resize_image(settings: Settings, path: str, width: int,
                 "error": "width and height must each be between 16 and 8192"}
     out = _unique_path(media_dir(settings) / "images",
                        f"{src.stem}-{width}x{height}", src.suffix.lower())
-    rc, err = _run([_ffmpeg(), "-y", "-i", str(src), "-vf",
+    rc, err = _run([str(_ffmpeg()), "-y", "-i", str(src), "-vf",
                     f"scale={width}:{height}", str(out)])
     if rc != 0 or not out.is_file():
         return {"ok": False, "error": f"ffmpeg resize failed: {err[-500:]}"}
     return {"ok": True, "path": str(out), "width": width, "height": height}
 
 
-def trim_video(settings: Settings, path: str, start_seconds: float,
-               duration_seconds: float) -> dict:
+def trim_video(settings: Settings, path: str, start_seconds: Any,
+               duration_seconds: Any) -> dict:
     """Trim a clip: keep ``duration_seconds`` starting at ``start_seconds``."""
     missing = _check_ffmpeg()
     if missing:
@@ -210,7 +211,7 @@ def trim_video(settings: Settings, path: str, start_seconds: float,
                          "duration_seconds must be > 0"}
     out = _unique_path(media_dir(settings) / "videos",
                        f"{src.stem}-trim", ".mp4")
-    rc, err = _run([_ffmpeg(), "-y", "-ss", str(start), "-i", str(src),
+    rc, err = _run([str(_ffmpeg()), "-y", "-ss", str(start), "-i", str(src),
                     "-t", str(duration), "-c:v", "libx264", "-pix_fmt",
                     "yuv420p", "-c:a", "aac", "-movflags", "+faststart",
                     str(out)])
@@ -230,7 +231,7 @@ def vertical_video(settings: Settings, path: str) -> dict:
         return src
     out = _unique_path(media_dir(settings) / "videos",
                        f"{src.stem}-reel", ".mp4")
-    rc, err = _run([_ffmpeg(), "-y", "-i", str(src), "-vf",
+    rc, err = _run([str(_ffmpeg()), "-y", "-i", str(src), "-vf",
                     "crop=ih*9/16:ih,scale=720:1280",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-movflags", "+faststart", str(out)])
@@ -241,9 +242,9 @@ def vertical_video(settings: Settings, path: str) -> dict:
             "format": "9:16 vertical"}
 
 
-def trim_audio(settings: Settings, path: str, start_seconds: float,
-               duration_seconds: float,
-               fade_out_seconds: float = 0) -> dict:
+def trim_audio(settings: Settings, path: str, start_seconds: Any,
+               duration_seconds: Any,
+               fade_out_seconds: Any = 0) -> dict:
     """Trim an audio file, with an optional fade-out at the end."""
     missing = _check_ffmpeg()
     if missing:
@@ -266,7 +267,7 @@ def trim_audio(settings: Settings, path: str, start_seconds: float,
                          "and fade_out_seconds must be < duration_seconds"}
     out = _unique_path(media_dir(settings) / "audio",
                        f"{src.stem}-trim", src.suffix.lower())
-    cmd = [_ffmpeg(), "-y", "-ss", str(start), "-i", str(src),
+    cmd = [str(_ffmpeg()), "-y", "-ss", str(start), "-i", str(src),
            "-t", str(duration)]
     if fade > 0:
         cmd += ["-af", f"afade=t=out:st={duration - fade}:d={fade}"]

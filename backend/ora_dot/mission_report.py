@@ -109,7 +109,7 @@ def _verify_entries(verify_results) -> list[dict]:
         return []
     if isinstance(verify_results, dict):
         return list(verify_results.get("results") or [])
-    entries = []
+    entries: list = []
     for item in verify_results:
         if isinstance(item, dict) and "results" in item:
             entries.extend(item.get("results") or [])
